@@ -2,7 +2,6 @@
 
 Desktop app that brings together:
 
-- Slack
 - Jira
 - GitHub PRs
 - T3 Code / Claude sessions

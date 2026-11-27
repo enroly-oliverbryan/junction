@@ -4,7 +4,6 @@
 
 Junction is a desktop application that brings together:
 
-- Slack
 - Jira
 - GitHub PRs
 - T3 Code / Claude sessions
@@ -20,8 +19,10 @@ The project is at an early stage. Layout:
   - `store.rs` - SQLite cache at `~/Library/Application Support/Junction/junction.db`
   - `sync.rs` - background worker thread (tokio) that runs sources and reports to the UI via `poll`
   - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`; `google.rs`: Calendar API, desktop OAuth client from `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`, refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `t3.rs` + `t3_sessions.sql`: T3 Code sessions read-only from `~/.t3/userdata/statev2.sqlite`, guarded on its projection `schema_version`)
-- `examples/spike_*.rs` - M0 spikes: Atlassian MCP OAuth + Jira (`spike_jira`) and Slack Socket Mode (`spike_slack`). Spike-only crates are dev-dependencies
+- `examples/spike_jira.rs` - M0 spike: Atlassian MCP OAuth + Jira. Spike-only crates are dev-dependencies
 - `docs/m0/` - M0 findings, e.g. the T3 session classification query
+
+Slack was planned and dropped; see the end of `PLAN.md`.
 
 Secrets for local development live in `.env` (gitignored).
 
