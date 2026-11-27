@@ -12,6 +12,8 @@ Junction is a desktop application that brings together:
 
 The project is at an early stage. The source layout hasn't been set up yet. Update this file once it is.
 
+See [`PLAN.md`](PLAN.md) for scope, layout, integrations and milestones.
+
 ## Stack
 
 Junction is a Rust app built on [Rune](https://github.com/anomalyco/rune), a native GPU-rendered UI framework (macOS, Windows, Linux, iOS, web) with its own renderer, text, layout and springs.
