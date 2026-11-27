@@ -9,7 +9,7 @@ Junction is a desktop application that brings together:
 - T3 Code / Claude sessions
 - Google Calendar
 
-The project is at an early stage. Layout:
+Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
   - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`; `--window note --scene typed`)
@@ -21,6 +21,7 @@ The project is at an early stage. Layout:
   - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`; `google.rs`: Calendar API, desktop OAuth client from `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`, refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `t3.rs` + `t3_sessions.sql`: T3 Code sessions read-only from `~/.t3/userdata/statev2.sqlite`, guarded on its projection `schema_version`)
 - `examples/spike_jira.rs` - M0 spike: Atlassian MCP OAuth + Jira. Spike-only crates are dev-dependencies
 - `docs/m0/` - M0 findings, e.g. the T3 session classification query
+- `todo.md` - known gaps and next steps
 
 Slack was planned and dropped; see the end of `PLAN.md`.
 
@@ -87,7 +88,6 @@ Rune doesn't accept pull requests. Report bugs or missing features as issues on 
   - Credentials come from `gh auth token --user hex248` via the repo-local credential helper.
 - Check `git config --local user.name` before committing. Never commit with a work identity.
 - When using `gh`, run it as `hex248` (for example `GH_TOKEN="$(gh auth token --user hex248)" gh ...`).
-- The local branch is currently `master` and nothing has been pushed to `origin` yet. Confirm the default branch name before the first push.
 
 ## Conventions
 
