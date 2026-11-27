@@ -146,6 +146,32 @@ impl State {
         self.update_settings(|s| s.zoom = next);
     }
 
+    /// Sizes the sidebar and the detail pane as they were last dragged.
+    fn restore_pane_widths(&mut self) {
+        if let Some(w) = self.settings.sidebar_width {
+            self.sidebar.set_width(w);
+        }
+        if let Some(w) = self.settings.inspector_width {
+            self.inspector.set_width(w);
+        }
+    }
+
+    /// Saves the panes' widths once a drag on an edge (or a double-click resetting one) ends.
+    fn save_pane_widths(&mut self) {
+        if self.sidebar.is_resizing() || self.inspector.is_resizing() {
+            return;
+        }
+        let (side, insp) = (Some(self.sidebar.width()), Some(self.inspector.width()));
+        if self.settings.sidebar_width.or(Some(self.sidebar.default_width())) != side
+            || self.settings.inspector_width.or(Some(self.inspector.default_width())) != insp
+        {
+            self.update_settings(|st| {
+                st.sidebar_width = side;
+                st.inspector_width = insp;
+            });
+        }
+    }
+
     pub fn select(&mut self, key: &str) {
         if self.selected.as_deref() == Some(key) && self.inspector.is_open() {
             self.inspector.set_open(false);
@@ -312,6 +338,7 @@ fn init() -> State {
                 s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
                 s.settings = db.setting(settings::STORE_KEY).ok().flatten().map(|j| Settings::from_json(&j)).unwrap_or_default();
                 s.form = Form::new(&s.settings);
+                s.restore_pane_widths();
                 for src in [Source::Jira, Source::GitHub, Source::Calendar] {
                     let st = db.sync_state(src.store_key()).unwrap_or_default();
                     s.status(src).last_ok = st.last_ok;
@@ -343,6 +370,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::from_millis(100));
         }
     }
+    s.save_pane_widths();
     let Some(link) = &s.link else { return false };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = !events.is_empty();
@@ -564,6 +592,25 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"));
         assert!(rt.state.inspector.is_open());
         assert!(rt.find("open-in-jira").is_some());
+    }
+
+    #[test]
+    fn dragged_pane_widths_are_saved_and_restored() {
+        let mut s = init();
+        s.save_pane_widths();
+        assert_eq!(s.settings.sidebar_width, None, "untouched panes save nothing");
+        s.sidebar.drag_to(333.4);
+        s.inspector.drag_to(400.0);
+        s.save_pane_widths();
+        assert_eq!(s.settings.sidebar_width, Some(333.0));
+        assert_eq!(s.settings.inspector_width, Some(400.0));
+
+        let mut next = init();
+        next.settings = s.settings.clone();
+        next.restore_pane_widths();
+        assert_eq!(next.sidebar.width(), 333.0);
+        assert_eq!(next.inspector.width(), 400.0);
+        assert!(!next.inspector.is_open(), "restoring a width doesn't open the detail pane");
     }
 
     #[test]
