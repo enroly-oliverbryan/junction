@@ -28,6 +28,23 @@ fn yes() -> bool {
     true
 }
 
+/// A quick note from the global hotkey. Local only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub id: i64,
+    pub text: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub done: bool,
+}
+
+/// Notes in display order: open ones newest first, then done ones newest first.
+pub fn sorted_notes(notes: &[Note]) -> Vec<&Note> {
+    let mut v: Vec<&Note> = notes.iter().collect();
+    v.sort_by(|a, b| a.done.cmp(&b.done).then(b.created_at.cmp(&a.created_at)).then(b.id.cmp(&a.id)));
+    v
+}
+
 /// A GitHub pull request I authored, reviewed or was asked to review.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PullRequest {
@@ -311,6 +328,14 @@ mod tests {
         assert_eq!(column_for(&ticket("ENROLY-1", "Blocked by vendor", "In Progress")), Column::Doing);
         assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do")), Column::Todo);
         assert_eq!(column_for(&ticket("ENROLY-1", "Epic Complete", "Done")), Column::Release);
+    }
+
+    #[test]
+    fn notes_sort_open_first_then_newest() {
+        let n = |id, created_at, done| Note { id, text: String::new(), created_at, done };
+        let notes = [n(1, 10, false), n(2, 30, true), n(3, 20, false), n(4, 40, true)];
+        let ids: Vec<i64> = sorted_notes(&notes).iter().map(|n| n.id).collect();
+        assert_eq!(ids, [3, 1, 4, 2]);
     }
 
     #[test]
