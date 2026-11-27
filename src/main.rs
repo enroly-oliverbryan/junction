@@ -1,5 +1,7 @@
-#![forbid(unsafe_code)]
+// `login.rs` calls ServiceManagement and allows it there; nothing else may.
+#![deny(unsafe_code)]
 
+mod login;
 mod model;
 mod quick_note;
 mod sources;
@@ -47,6 +49,8 @@ pub struct State {
     pub now: i64,
     /// Notes on top, today's calendar below.
     pub sidebar: PaneState,
+    /// AppKit restores the window frame from the last run once this is set (`rune_mac`).
+    framed: bool,
     /// The UI's own connection, for notes and settings. None in headless runs and tests.
     db: Option<store::Store>,
     link: Option<sync::Link>,
@@ -202,6 +206,7 @@ fn init() -> State {
         calendar: SourceStatus::default(),
         now: chrono::Utc::now().timestamp(),
         sidebar: PaneState::new(260.0).range(200.0, 420.0),
+        framed: false,
         db: None,
         link: None,
     };
@@ -244,6 +249,12 @@ fn setup(s: &mut State, wake: rune::Waker) {
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    if live() && !s.framed {
+        s.framed = rune_mac::remember_frame(WINDOW_NAME);
+        if !s.framed {
+            tx.wake_after(std::time::Duration::from_millis(100));
+        }
+    }
     let Some(link) = &s.link else { return false };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = !events.is_empty();
@@ -317,7 +328,14 @@ fn scene_sign_in(s: &mut State) {
     s.jira.needs_sign_in = true;
 }
 
+/// The main window's saved-frame name.
+const WINDOW_NAME: &str = "Junction";
+const DEFAULT_SIZE: (f32, f32) = (1480.0, 880.0);
+
 fn main() {
+    // A relaunch by `scripts/install-app` while Junction isn't in front stays behind.
+    rune_mac::launch();
+    let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
         scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in)],
@@ -325,12 +343,15 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((960.0, 560.0)),
-        ..AppSpec::new("Junction", (1480.0, 880.0), init, view::view)
+        ..AppSpec::new("Junction", size, init, view::view)
     };
     // Closing the board hides it and keeps the app (and the note hotkey) running; the Dock icon
     // brings it back.
-    let main_app = App::new(main_spec).chrome(chrome).keep_running();
+    let mut main_app = App::new(main_spec).chrome(chrome).keep_running();
     let main_handle = main_app.handle();
+    if live() && login::bundled() {
+        main_app = main_app.menu_item(login::menu_item(main_handle.clone()));
+    }
 
     let note_spec = AppSpec::<QuickNote> {
         scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
