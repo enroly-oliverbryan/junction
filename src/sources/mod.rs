@@ -5,3 +5,4 @@ pub mod github;
 pub mod google;
 pub mod jira;
 pub mod oauth;
+pub mod t3;

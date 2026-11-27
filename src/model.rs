@@ -28,6 +28,80 @@ fn yes() -> bool {
     true
 }
 
+/// A T3 Code (Claude / Codex) session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub id: String,
+    pub title: String,
+    /// "Claude", "Codex", ...
+    pub provider: String,
+    pub project: String,
+    pub branch: Option<String>,
+    pub state: SessionState,
+    /// First ENROLY key in the title, else the branch, else the first prompt.
+    pub ticket_key: Option<String>,
+    /// RFC 3339.
+    pub last_activity: String,
+    /// `t3code://threads/<environment>/<thread>`: opens this thread in T3.
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionState {
+    WaitingApproval,
+    WaitingInput,
+    /// The agent finished and I haven't looked since.
+    Finished,
+    Failed,
+    Running,
+    Idle,
+}
+
+impl SessionState {
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionState::WaitingApproval => "Waiting for approval",
+            SessionState::WaitingInput => "Waiting for input",
+            SessionState::Finished => "Finished, not reviewed",
+            SessionState::Failed => "Errored",
+            SessionState::Running => "Running",
+            SessionState::Idle => "Idle",
+        }
+    }
+
+    pub fn needs_me(self) -> bool {
+        matches!(self, SessionState::WaitingApproval | SessionState::WaitingInput | SessionState::Finished | SessionState::Failed)
+    }
+}
+
+/// Something on a ticket waiting for me.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need<'a> {
+    Pr(&'a PullRequest, Reason),
+    Session(&'a Session),
+}
+
+impl Need<'_> {
+    /// For ordering Needs me: when it last changed.
+    fn updated(&self) -> &str {
+        match self {
+            Need::Pr(pr, _) => &pr.updated,
+            Need::Session(s) => &s.last_activity,
+        }
+    }
+}
+
+/// Sessions that need me but have no ticket on the board: they show in the sidebar instead.
+pub fn unlinked_sessions<'a>(tickets: &[Ticket], sessions: &'a [Session]) -> Vec<&'a Session> {
+    let mut v: Vec<&Session> = sessions
+        .iter()
+        .filter(|s| s.state.needs_me())
+        .filter(|s| !s.ticket_key.as_ref().is_some_and(|k| tickets.iter().any(|t| &t.key == k)))
+        .collect();
+    v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    v
+}
+
 /// A calendar event today.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CalEvent {
@@ -187,21 +261,34 @@ pub struct Card<'a> {
     pub ticket: &'a Ticket,
     /// Most recently updated first.
     pub prs: Vec<&'a PullRequest>,
-    /// Why this ticket is in Needs me: each attached pull request that needs me, and why.
-    pub needs: Vec<(&'a PullRequest, Reason)>,
+    /// Sessions linked to this ticket, most recently active first.
+    pub sessions: Vec<&'a Session>,
+    /// Why this ticket is in Needs me, most recent first.
+    pub needs: Vec<Need<'a>>,
 }
 
 /// Every column's cards, in display order. A ticket with a pull request that needs me moves to
 /// Needs me and goes back to its status column once nothing does. Other people's tickets show in
 /// the status columns only with `show_others`; in Needs me they always show, since something on
 /// them is waiting for me.
-pub fn board<'a>(tickets: &'a [Ticket], prs: &'a [PullRequest], show_others: bool) -> Vec<(Column, Vec<Card<'a>>)> {
+pub fn board<'a>(
+    tickets: &'a [Ticket],
+    prs: &'a [PullRequest],
+    sessions: &'a [Session],
+    show_others: bool,
+) -> Vec<(Column, Vec<Card<'a>>)> {
     let mut by_recent: Vec<&PullRequest> = prs.iter().collect();
     by_recent.sort_by(|a, b| b.updated.cmp(&a.updated));
+    let mut sessions_recent: Vec<&Session> = sessions.iter().collect();
+    sessions_recent.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
     let card = |t: &'a Ticket| {
         let prs: Vec<&PullRequest> = by_recent.iter().copied().filter(|pr| pr.ticket_keys.contains(&t.key)).collect();
-        let needs = prs.iter().flat_map(|pr| needs_me(pr).into_iter().map(move |r| (*pr, r))).collect();
-        Card { ticket: t, prs, needs }
+        let sessions: Vec<&Session> =
+            sessions_recent.iter().copied().filter(|s| s.ticket_key.as_deref() == Some(t.key.as_str())).collect();
+        let mut needs: Vec<Need> = prs.iter().flat_map(|pr| needs_me(pr).into_iter().map(move |r| Need::Pr(pr, r))).collect();
+        needs.extend(sessions.iter().filter(|s| s.state.needs_me()).map(|s| Need::Session(s)));
+        needs.sort_by(|a, b| b.updated().cmp(a.updated()));
+        Card { ticket: t, prs, sessions, needs }
     };
 
     Column::ALL
@@ -210,7 +297,7 @@ pub fn board<'a>(tickets: &'a [Ticket], prs: &'a [PullRequest], show_others: boo
             let cards: Vec<Card> = if col == Column::NeedsMe {
                 // Most recent activity on the pull request that needs me first.
                 let mut v: Vec<Card> = tickets.iter().map(card).filter(|c| !c.needs.is_empty()).collect();
-                v.sort_by(|a, b| b.needs[0].0.updated.cmp(&a.needs[0].0.updated));
+                v.sort_by(|a, b| b.needs[0].updated().cmp(a.needs[0].updated()));
                 v
             } else {
                 tickets_in(tickets, col)
@@ -441,7 +528,7 @@ mod tests {
         let mut lone_failing = pr(13, "spike");
         lone_failing.ci = Ci::Failing;
         let prs = [linked, failing, lone, lone_failing];
-        let b = board(&tickets, &prs, false);
+        let b = board(&tickets, &prs, &[], false);
         let keys = |col: Column| -> Vec<&str> {
             b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect()
         };
@@ -450,7 +537,7 @@ mod tests {
         assert!(keys(Column::Waiting).is_empty(), "ENROLY-2 left its status column for Needs me");
         let needs = &b[0].1[0].needs;
         assert_eq!(needs.len(), 1);
-        assert_eq!((needs[0].0.number, needs[0].1), (11, Reason::CiFailing));
+        assert!(matches!(needs[0], Need::Pr(p, Reason::CiFailing) if p.number == 11));
         let doing = &b.iter().find(|(c, _)| *c == Column::Doing).unwrap().1[0];
         assert_eq!(doing.prs.len(), 1);
     }
@@ -467,12 +554,50 @@ mod tests {
         review.review_requested = true;
         let prs = [review];
         let keys = |show: bool, col: Column| -> Vec<String> {
-            let b = board(&tickets, &prs, show);
+            let b = board(&tickets, &prs, &[], show);
             b.into_iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.clone()).collect()
         };
         assert_eq!(keys(false, Column::Doing), ["ENROLY-1"]);
         assert_eq!(keys(true, Column::Doing).len(), 2);
         assert_eq!(keys(false, Column::NeedsMe), ["ENROLY-4"]);
+    }
+
+    pub fn session(id: &str, state: SessionState, key: Option<&str>) -> Session {
+        Session {
+            id: id.into(),
+            title: id.into(),
+            provider: "Claude".into(),
+            project: "cas-shield".into(),
+            branch: None,
+            state,
+            ticket_key: key.map(String::from),
+            last_activity: "2026-11-27T10:00:00Z".into(),
+            url: None,
+        }
+    }
+
+    #[test]
+    fn sessions_attach_to_tickets_and_waiting_ones_need_me() {
+        let tickets = [ticket("ENROLY-1", "In Progress", "In Progress"), ticket("ENROLY-2", "In Progress", "In Progress")];
+        let sessions = [
+            session("waiting", SessionState::WaitingInput, Some("ENROLY-1")),
+            session("running", SessionState::Running, Some("ENROLY-2")),
+            session("orphan", SessionState::Failed, None),
+            session("elsewhere", SessionState::Finished, Some("ENROLY-999")),
+            session("quiet", SessionState::Idle, None),
+        ];
+        let b = board(&tickets, &[], &sessions, false);
+        let keys = |col: Column| -> Vec<&str> {
+            b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect()
+        };
+        assert_eq!(keys(Column::NeedsMe), ["ENROLY-1"]);
+        assert_eq!(keys(Column::Doing), ["ENROLY-2"]);
+        let doing = &b.iter().find(|(c, _)| *c == Column::Doing).unwrap().1[0];
+        assert_eq!(doing.sessions.len(), 1);
+        assert!(doing.needs.is_empty(), "a running session doesn't need me");
+        let unlinked: Vec<&str> = unlinked_sessions(&tickets, &sessions).iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(unlinked.len(), 2);
+        assert!(unlinked.contains(&"orphan") && unlinked.contains(&"elsewhere"));
     }
 
     #[test]

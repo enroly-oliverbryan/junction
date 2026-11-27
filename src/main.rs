@@ -10,7 +10,7 @@ mod view;
 use rune::{App, AppSpec, Chrome, KeyEvent, Tx, WindowOptions, WindowSpec};
 use rune_kit::shell::{self, PaneState};
 
-use crate::model::{CalEvent, Note, PullRequest, Ticket};
+use crate::model::{CalEvent, Note, PullRequest, Session, Ticket};
 use crate::quick_note::QuickNote;
 use crate::sync::{Command, Event, Source};
 
@@ -37,6 +37,9 @@ pub struct State {
     pub jira: SourceStatus,
     pub github: SourceStatus,
     pub notes: Vec<Note>,
+    /// T3 Code sessions (settled ones excluded).
+    pub sessions: Vec<Session>,
+    pub t3: SourceStatus,
     /// Today's calendar events, by start.
     pub events: Vec<CalEvent>,
     pub calendar: SourceStatus,
@@ -110,6 +113,7 @@ impl State {
             Source::Jira => &mut self.jira,
             Source::GitHub => &mut self.github,
             Source::Calendar => &mut self.calendar,
+            Source::T3 => &mut self.t3,
         }
     }
 
@@ -146,6 +150,10 @@ impl State {
                 st.signing_in = false;
                 st.needs_sign_in = true;
             }
+            Event::Sessions(sessions) => {
+                self.sessions = sessions;
+                self.t3 = SourceStatus { last_ok: Some(chrono::Utc::now().timestamp()), ..SourceStatus::default() };
+            }
             Event::Events { events, at } => {
                 self.events = events;
                 self.calendar = SourceStatus { last_ok: Some(at), ..SourceStatus::default() };
@@ -174,7 +182,7 @@ const SHOW_OTHERS: &str = "show_others";
 
 /// Whether this run may touch the real cache, Keychain and network. Headless runs (snapshots,
 /// scripts) and unit tests never do: `rune::is_headless()` is false under `cargo test`.
-fn live() -> bool {
+pub fn live() -> bool {
     !cfg!(test) && !rune::is_headless()
 }
 
@@ -188,6 +196,8 @@ fn init() -> State {
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         notes: Vec::new(),
+        sessions: Vec::new(),
+        t3: SourceStatus::default(),
         events: Vec::new(),
         calendar: SourceStatus::default(),
         now: chrono::Utc::now().timestamp(),
@@ -267,6 +277,7 @@ fn scene_board(s: &mut State) {
     s.tickets = view::fixtures();
     s.prs = view::pr_fixtures();
     s.notes = view::note_fixtures();
+    s.sessions = view::session_fixtures();
     s.jira.last_ok = Some(1_795_780_000);
     s.github.last_ok = Some(1_795_780_030);
     s.now = view::FIXTURE_NOW;

@@ -8,7 +8,8 @@ use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
 use crate::model::{
-    CalEvent, Card, Ci, Column, Note, PullRequest, Review, Ticket, board, countdown, is_done, needs_me, next_event, sorted_notes,
+    CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown, is_done,
+    needs_me, next_event, sorted_notes, unlinked_sessions,
 };
 use crate::sources::google;
 use crate::quick_note;
@@ -25,6 +26,8 @@ static OPEN_EXTERNAL: Icon = Icon {
 const COLUMN_MIN: f32 = 150.0;
 /// Pull requests listed on a ticket card before "+N more".
 const CARD_PRS: usize = 3;
+/// Sessions listed on a ticket card before "+N more".
+const CARD_SESSIONS: usize = 2;
 
 /// Every text button in the app starts here: Outline is the house style.
 pub fn button(label: impl Into<String>) -> Button {
@@ -48,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let c = &k.c;
 
-    let board = board(&s.tickets, &s.prs, s.show_others)
+    let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others)
         .into_iter()
         .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0), |r, (col_, cards)| {
             r.child(column(s, col_, &cards, &k))
@@ -102,8 +105,109 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .padding(12.0)
         .gap(12.0)
         .child(notes)
+        .child(sidebar_sessions(s, k))
         .child(Divider::horizontal().build(k))
         .child(today(s, k))
+}
+
+/// Sessions that need me but have no ticket on the board. Nothing at all when there are none.
+fn sidebar_sessions(s: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let sessions = unlinked_sessions(&s.tickets, &s.sessions);
+    let error = s.t3.error.as_ref();
+    if sessions.is_empty() && error.is_none() {
+        return el().key("sessions");
+    }
+    let mut section = col().key("sessions").w_full().shrink().gap(8.0).child(Divider::horizontal().build(k)).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .px(4.0)
+            .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
+            .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint)),
+    );
+    if let Some(err) = error {
+        section = section.child(text(err.clone()).font(k.ty.small).color(blocked_red().1).wrap().px(4.0));
+    }
+    let mut list = col().w_full().max_h(240.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    for sess in sessions {
+        list = list.child(session_row(sess, k));
+    }
+    section.child(list)
+}
+
+/// A session with its state, opening T3 on click.
+fn session_row(sess: &Session, k: &Kit) -> El {
+    let c = &k.c;
+    let row_ = row()
+        .key(format!("session-{}", sess.id))
+        .role("button")
+        .label(format!("{} {}: {}", sess.provider, sess.state.label(), sess.title))
+        .w_full()
+        .items_start()
+        .px(4.0)
+        .py(4.0)
+        .gap(8.0)
+        .radius(k.radius.sm)
+        .child(el().pt(6.0).child(state_dot(sess.state, k)))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .w(0.0)
+                .gap(2.0)
+                .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                .child(
+                    text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
+                        .font(k.ty.small)
+                        .color(c.text_faint)
+                        .truncate(),
+                ),
+        )
+        .on_press(open_session(sess));
+    k.interactive(row_)
+}
+
+fn session_color(state: SessionState, k: &Kit) -> Color {
+    match state {
+        SessionState::WaitingApproval | SessionState::WaitingInput => amber(),
+        SessionState::Failed => blocked_red().1,
+        SessionState::Finished => green(),
+        SessionState::Running => oklch(0.75, 0.12, 250.0),
+        SessionState::Idle => k.c.text_faint,
+    }
+}
+
+fn state_dot(state: SessionState, k: &Kit) -> El {
+    el().size(7.0, 7.0).radius(3.5).fill(session_color(state, k))
+}
+
+/// One linked session on a ticket card: state dot, provider and state.
+fn session_line(sess: &Session, k: &Kit) -> El {
+    row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(state_dot(sess.state, k))
+        .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k)).truncate())
+}
+
+/// Opens the session's thread in T3 Code, or just brings T3 forward when there's no link.
+/// `Tx::open_url` only takes http(s) and mailto, so this goes through `open` directly (the
+/// link is one argument, never a shell string).
+fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
+    let url = sess.url.clone().filter(|u| u.starts_with("t3code://threads/"));
+    move |_: &mut State| {
+        if !crate::live() {
+            return;
+        }
+        let args: Vec<&str> = match &url {
+            Some(url) => vec![url.as_str()],
+            None => vec!["-b", "com.t3tools.t3code"],
+        };
+        let _ = std::process::Command::new("open").args(args).spawn();
+    }
 }
 
 /// Today's agenda: setup or errors, the next meeting with its countdown and Join, then the day.
@@ -404,7 +508,7 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         .child(text(meta.join(" · ")).font(k.ty.small).color(c.text_faint).truncate());
     // Pull requests that need me first, so they're never behind "+N more".
     let mut prs = card.prs.clone();
-    prs.sort_by_key(|pr| !card.needs.iter().any(|(p, _)| p.id == pr.id));
+    prs.sort_by_key(|pr| !card.needs.iter().any(|n| matches!(n, Need::Pr(p, _) if p.id == pr.id)));
     if !prs.is_empty() {
         let mut list = col().w_full().gap(4.0).pt(2.0);
         for pr in prs.iter().take(CARD_PRS) {
@@ -415,29 +519,39 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         }
         body = body.child(Divider::horizontal().build(k)).child(list);
     }
+    // Active sessions: ones that need me first, then running. Idle ones only show in the detail.
+    let mut sessions: Vec<&Session> = card.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
+    sessions.sort_by_key(|s| !s.state.needs_me());
+    if !sessions.is_empty() {
+        let mut list = col().w_full().gap(4.0).pt(2.0);
+        for sess in sessions.iter().take(CARD_SESSIONS) {
+            list = list.child(session_line(sess, k));
+        }
+        if sessions.len() > CARD_SESSIONS {
+            list = list.child(text(format!("+{} more", sessions.len() - CARD_SESSIONS)).font(k.ty.small).color(c.text_faint));
+        }
+        body = body.child(Divider::horizontal().build(k)).child(list);
+    }
     if is_done(t) { body.opacity(0.5) } else { body }
 }
 
 /// "#8994 CI failing, changes requested · #9002 review requested", or None when nothing needs me.
 fn needs_summary(card: &Card) -> Option<String> {
-    let mut parts: Vec<(u64, Vec<&str>)> = Vec::new();
-    for (pr, reason) in &card.needs {
-        match parts.iter_mut().find(|(n, _)| *n == pr.number) {
-            Some((_, rs)) => rs.push(reason.label()),
-            None => parts.push((pr.number, vec![reason.label()])),
+    // Pull request reasons grouped per PR, sessions one each, in the order they came.
+    let mut parts: Vec<(String, Vec<String>)> = Vec::new();
+    for need in &card.needs {
+        match need {
+            Need::Pr(pr, reason) => {
+                let head = format!("#{}", pr.number);
+                match parts.iter_mut().find(|(h, _)| *h == head) {
+                    Some((_, rs)) => rs.push(reason.label().to_lowercase()),
+                    None => parts.push((head, vec![reason.label().to_string()])),
+                }
+            }
+            Need::Session(sess) => parts.push((sess.provider.clone(), vec![sess.state.label().to_lowercase()])),
         }
     }
-    (!parts.is_empty()).then(|| {
-        parts
-            .into_iter()
-            .map(|(n, rs)| {
-                let rs: Vec<String> =
-                    rs.iter().enumerate().map(|(i, r)| if i == 0 { r.to_string() } else { r.to_lowercase() }).collect();
-                format!("#{n} {}", rs.join(", "))
-            })
-            .collect::<Vec<_>>()
-            .join(" · ")
-    })
+    (!parts.is_empty()).then(|| parts.into_iter().map(|(h, rs)| format!("{h} {}", rs.join(", "))).collect::<Vec<_>>().join(" · "))
 }
 
 /// One attached pull request on a ticket card: number, then its state.
@@ -547,6 +661,47 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
         .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k))
         .child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+
+    let sessions: Vec<&Session> = s.sessions.iter().filter(|x| x.ticket_key.as_deref() == Some(t.key.as_str())).collect();
+    if !sessions.is_empty() {
+        let mut list = col().w_full().gap(8.0).child(text("Sessions").font(k.ty.small).color(c.text_faint));
+        for sess in sessions {
+            let open = IconButton::new(&OPEN_EXTERNAL)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Open in T3 Code")
+                .help("Open in T3 Code")
+                .on_press(open_session(sess))
+                .build(k)
+                .key(format!("open-session-{}", sess.id));
+            list = list.child(
+                row()
+                    .key(format!("detail-session-{}", sess.id))
+                    .w_full()
+                    .items_start()
+                    .padding(8.0)
+                    .gap(8.0)
+                    .radius(k.radius.sm)
+                    .border(1.0, c.border_muted)
+                    .child(el().pt(6.0).child(state_dot(sess.state, k)))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .w(0.0)
+                            .gap(4.0)
+                            .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                            .child(
+                                text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
+                                    .font(k.ty.small)
+                                    .color(session_color(sess.state, k))
+                                    .wrap(),
+                            ),
+                    )
+                    .child(open),
+            );
+        }
+        pane = pane.child(list);
+    }
 
     let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
     if !prs.is_empty() {
@@ -718,6 +873,27 @@ pub fn event_fixtures() -> Vec<CalEvent> {
         declined,
         e("one-to-one", "1:1 with Michael", at(260), at(290), Some("https://enroly.zoom.us/j/123")),
         e("demo", "Sprint demo", at(350), at(410), None),
+    ]
+}
+
+/// Sample T3 sessions for headless scenes and tests.
+pub fn session_fixtures() -> Vec<Session> {
+    let s = |id: &str, title: &str, state: SessionState, key: Option<&str>| Session {
+        id: id.into(),
+        title: title.into(),
+        provider: "Claude".into(),
+        project: "cas-shield".into(),
+        branch: None,
+        state,
+        ticket_key: key.map(String::from),
+        last_activity: "2026-11-27T11:40:00Z".into(),
+        url: Some(format!("t3code://threads/env/{id}")),
+    };
+    vec![
+        s("t1", "Plan the offer letter preview fix", SessionState::WaitingInput, Some("ENROLY-6880")),
+        s("t2", "Tag catalog archived filter", SessionState::Running, Some("ENROLY-6268")),
+        s("t3", "Investigate flaky SITS import test", SessionState::Finished, None),
+        s("t4", "Draft CDK migration notes", SessionState::Idle, None),
     ]
 }
 

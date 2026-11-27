@@ -7,16 +7,19 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::{CalEvent, PullRequest, Ticket};
+use crate::model::{CalEvent, PullRequest, Session, Ticket};
 use crate::sources::github::GitHub;
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira};
+use crate::sources::t3::T3;
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
 const JIRA_EVERY: Duration = Duration::from_secs(120);
 /// One GraphQL query a minute: 60 of GitHub's 5,000 points an hour.
 const GITHUB_EVERY: Duration = Duration::from_secs(60);
+/// T3's database is local: a cheap change check every 2 s, a full query only when it moved.
+const T3_EVERY: Duration = Duration::from_secs(2);
 /// Today's agenda changes rarely; the countdown ticks locally.
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 
@@ -32,6 +35,7 @@ pub enum Source {
     Jira,
     GitHub,
     Calendar,
+    T3,
 }
 
 impl Source {
@@ -40,6 +44,7 @@ impl Source {
             Source::Jira => "jira",
             Source::GitHub => "github",
             Source::Calendar => "calendar",
+            Source::T3 => "t3",
         }
     }
 
@@ -48,6 +53,7 @@ impl Source {
             Source::Jira => "Jira",
             Source::GitHub => "GitHub",
             Source::Calendar => "Calendar",
+            Source::T3 => "T3",
         }
     }
 }
@@ -58,6 +64,7 @@ pub enum Event {
     Tickets { tickets: Vec<Ticket>, at: i64 },
     Prs { prs: Vec<PullRequest>, at: i64 },
     Events { events: Vec<CalEvent>, at: i64 },
+    Sessions(Vec<Session>),
     Failed(Source, String),
     /// No stored session for this source.
     NeedsSignIn(Source),
@@ -78,7 +85,7 @@ pub fn spawn(store: Store, wake: rune::Waker) -> Link {
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
             let involved = involved_keys(&store.prs().unwrap_or_default());
-            rt.block_on(Worker { store, out: ev_tx, wake, jira: None, github: None, calendar: None, involved }.run(cmd_rx));
+            rt.block_on(Worker { store, out: ev_tx, wake, jira: None, github: None, calendar: None, t3: None, last_t3_error: None, involved }.run(cmd_rx));
         })
         .expect("spawn sync thread");
     Link { commands: cmd_tx, events: ev_rx }
@@ -100,6 +107,8 @@ struct Worker {
     jira: Option<Jira>,
     github: Option<GitHub>,
     calendar: Option<Calendar>,
+    t3: Option<T3>,
+    last_t3_error: Option<String>,
     involved: Vec<String>,
 }
 
@@ -113,6 +122,8 @@ impl Worker {
         let mut jira_tick = tokio::time::interval(JIRA_EVERY);
         let mut github_tick = tokio::time::interval(GITHUB_EVERY);
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
+        let mut t3_tick = tokio::time::interval(T3_EVERY);
+        t3_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // GitHub first: its pull requests decide which tickets Jira fetches.
         self.sync_github().await;
         github_tick.reset();
@@ -121,6 +132,7 @@ impl Worker {
                 _ = github_tick.tick() => self.sync_github().await,
                 _ = jira_tick.tick() => self.sync_jira().await,
                 _ = calendar_tick.tick() => self.sync_calendar().await,
+                _ = t3_tick.tick() => self.sync_t3(),
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
                         self.sync_github().await;
@@ -167,6 +179,36 @@ impl Worker {
                 self.github = None;
                 self.fail(Source::GitHub, e.to_string());
             }
+        }
+    }
+
+    /// Quiet unless something changed: no Syncing event every 2 s.
+    fn sync_t3(&mut self) {
+        if self.t3.is_none() {
+            match T3::open() {
+                Ok(t) => self.t3 = Some(t),
+                Err(e) => return self.fail_once(Source::T3, e.to_string()),
+            }
+        }
+        match self.t3.as_mut().expect("opened above").changed_sessions() {
+            Ok(Some(sessions)) => {
+                self.last_t3_error = None;
+                self.send(Event::Sessions(sessions));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                self.t3 = None;
+                self.fail_once(Source::T3, e.to_string());
+            }
+        }
+    }
+
+    /// Reports an error only when it differs from the last one (a missing T3 would otherwise
+    /// report every 2 s).
+    fn fail_once(&mut self, source: Source, msg: String) {
+        if self.last_t3_error.as_deref() != Some(msg.as_str()) {
+            self.fail(source, msg.clone());
+            self.last_t3_error = Some(msg);
         }
     }
 
