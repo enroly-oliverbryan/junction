@@ -552,8 +552,8 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
         .radius(k.radius.md)
         .fill(if selected { c.layer_02 } else { c.layer_01 })
         .border(
-            if outline.is_some() { 1.5 } else { 1.0 },
-            outline.unwrap_or(if selected { c.border_strong } else { c.border_muted }),
+            if selected || outline.is_some() { 1.5 } else { 1.0 },
+            if selected { c.bg_accent } else { outline.unwrap_or(c.border_muted) },
         )
         .on_press(move |s: &mut State| s.select(&id_));
     k.interactive(body)

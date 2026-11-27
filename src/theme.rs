@@ -3,7 +3,7 @@
 //! from. Presets are starting points the theme maker in Settings offers.
 
 use rune::Color;
-use rune_kit::{Hsv, Kit, PaletteSeed};
+use rune_kit::{Hsv, Kit, PaletteFocus, PaletteSeed};
 use serde::{Deserialize, Serialize};
 
 /// A custom theme: `#rrggbb` codes. Light when `fg` is darker than `bg`.
@@ -94,11 +94,16 @@ pub fn presets() -> Vec<(&'static str, Option<Theme>)> {
     ]
 }
 
-/// The kit for `theme`: the default kit when None, or when a code doesn't parse.
+/// The kit for `theme`: the default kit when None, or when a code doesn't parse. Focus rings
+/// are the accent either way.
 pub fn kit(theme: Option<&Theme>) -> Kit {
     match theme.and_then(Theme::seed) {
-        Some(seed) => Kit::from_palette(seed),
-        None => Kit::neutral(true),
+        Some(seed) => Kit::from_palette_focus(seed, PaletteFocus::Accent),
+        None => {
+            let mut k = Kit::neutral(true);
+            k.c.border_focus = k.c.bg_accent;
+            k
+        }
     }
 }
 
@@ -118,6 +123,14 @@ mod tests {
         let bad = Theme::new("#zzz", "#ffffff", "#ff0000");
         assert_eq!(kit(Some(&bad)).c.bg_base, Kit::neutral(true).c.bg_base);
         assert_eq!(bad.contrast(), None);
+    }
+
+    #[test]
+    fn focus_rings_are_the_accent() {
+        let ember = presets().into_iter().find(|(n, _)| *n == "Ember").and_then(|(_, t)| t).unwrap();
+        for k in [kit(None), kit(Some(&ember))] {
+            assert_eq!(k.c.border_focus, k.c.bg_accent);
+        }
     }
 
     #[test]
