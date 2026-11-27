@@ -23,20 +23,61 @@ const KEYCHAIN_SERVICE: &str = "dev.junction.atlassian-mcp";
 const REDIRECT_PORT: u16 = 47_821;
 const SCOPES: &[&str] =
     &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface"];
-const FLAGGED_FIELD: &str = "customfield_10026";
-/// Current-sprint ENROLY tickets assigned to me, or named by a pull request I'm involved in, that
-/// aren't done (or went done today). Keys come from `model::ticket_keys`, so they are always
-/// `ENROLY-<digits>`; Jira ignores keys that don't exist.
-pub fn jql(involved: &[String]) -> String {
+/// The custom field Jira's "Flag" action sets. Its id differs per site, so it's found by name.
+const FLAGGED_NAME: &str = "Flagged";
+
+/// What the board shows: tickets in the project (its open sprints, for a Scrum board) assigned to
+/// me, or named by a pull request I'm involved in, that aren't done (or went done today). Keys
+/// come from `model::ticket_keys`, so they are always `<PROJECT>-<digits>`; Jira ignores keys that
+/// don't exist.
+pub fn jql(project: &str, sprints: bool, involved: &[String]) -> String {
     let who = if involved.is_empty() {
         "assignee = currentUser()".to_string()
     } else {
         format!("(assignee = currentUser() OR key in ({}))", involved.iter().take(100).cloned().collect::<Vec<_>>().join(", "))
     };
+    let sprint = if sprints { " AND sprint in openSprints()" } else { "" };
     format!(
-        "project = ENROLY AND sprint in openSprints() AND {who} \
+        "project = {project}{sprint} AND {who} \
          AND (statusCategory != Done OR statusCategoryChangedDate >= startOfDay()) ORDER BY updated DESC"
     )
+}
+
+/// An Atlassian site the signed-in account can read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    /// `https://enroly.atlassian.net`, no trailing slash.
+    pub url: String,
+    pub name: String,
+    pub cloud_id: String,
+}
+
+pub fn parse_sites(v: &Value) -> Vec<Site> {
+    v["data"]["resources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let url = r["url"].as_str()?.trim_end_matches('/').to_string();
+            Some(Site {
+                name: r["name"].as_str().map(String::from).unwrap_or_else(|| url.clone()),
+                cloud_id: r["cloudId"].as_str()?.to_string(),
+                url,
+            })
+        })
+        .collect()
+}
+
+/// The site setup suggests: Enroly's, else the first.
+pub fn default_site(sites: &[Site]) -> Option<&Site> {
+    sites.iter().find(|s| s.url.contains("enroly")).or(sites.first())
+}
+
+/// Which tickets to fetch: `Settings`' Jira part.
+pub struct Query<'a> {
+    pub site_url: &'a str,
+    pub project: &'a str,
+    pub sprints: bool,
 }
 
 pub use super::oauth::Error;
@@ -94,13 +135,14 @@ pub async fn sign_in() -> Result<AuthorizationManager, Error> {
     Ok(state.into_authorization_manager().ok_or("sign-in did not complete")?)
 }
 
-/// A connected MCP session plus the Jira site it reads.
+/// A connected MCP session and the sites it can read.
 pub struct Jira {
     mcp: RunningService<RoleClient, ()>,
-    cloud_id: String,
-    site_url: String,
+    sites: Vec<Site>,
     /// My Atlassian account id, to tell my tickets from ones I'm only involved in.
     me: String,
+    /// The Flagged field's id, per (cloud id, project) it was looked up for.
+    flagged: Option<((String, String), Option<String>)>,
 }
 
 impl Jira {
@@ -109,41 +151,48 @@ impl Jira {
         let transport =
             StreamableHttpClientTransport::with_client(client, StreamableHttpClientTransportConfig::with_uri(MCP_URL));
         let mcp = ().serve(transport).await?;
-        let resources = call(&mcp, "getAccessibleAtlassianResources", json!({})).await?;
-        let site = resources["data"]["resources"]
-            .as_array()
-            .and_then(|a| a.iter().find(|r| r["url"].as_str().is_some_and(|u| u.contains("enroly"))).or(a.first()))
-            .ok_or("no accessible Atlassian site")?;
+        let sites = parse_sites(&call(&mcp, "getAccessibleAtlassianResources", json!({})).await?);
+        if sites.is_empty() {
+            return Err("this Atlassian account can't read any site".into());
+        }
         let me = call(&mcp, "atlassianUserInfo", json!({})).await?["data"]["accountId"]
             .as_str()
             .ok_or("atlassianUserInfo has no accountId")?
             .to_string();
-        Ok(Jira {
-            me,
-            cloud_id: site["cloudId"].as_str().ok_or("site has no cloudId")?.to_string(),
-            site_url: site["url"].as_str().unwrap_or("https://enroly.atlassian.net").trim_end_matches('/').to_string(),
-            mcp,
-        })
+        Ok(Jira { mcp, sites, me, flagged: None })
     }
 
-    pub async fn tickets(&self, involved: &[String]) -> Result<Vec<Ticket>, Error> {
-        let jql = jql(involved);
+    pub fn sites(&self) -> &[Site] {
+        &self.sites
+    }
+
+    pub async fn tickets(&mut self, q: &Query<'_>, involved: &[String]) -> Result<Vec<Ticket>, Error> {
+        let site = self
+            .sites
+            .iter()
+            .find(|s| s.url == q.site_url)
+            .ok_or_else(|| format!("this account can't read {}", q.site_url))?
+            .clone();
+        let flagged = self.flagged_field(&site, q.project).await?;
+        let jql = jql(q.project, q.sprints, involved);
+        let mut fields = vec!["summary", "status", "updated", "issuetype", "priority", "assignee"];
+        fields.extend(flagged.as_deref());
         let mut out = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
             let mut args = json!({
-                "cloudId": self.cloud_id,
+                "cloudId": site.cloud_id,
                 "jql": jql,
                 "maxResults": 100,
                 // `full` keeps the assignee's account id.
                 "view": "full",
-                "fields": ["summary", "status", "updated", "issuetype", "priority", "assignee", FLAGGED_FIELD],
+                "fields": fields,
             });
             if let Some(t) = &page_token {
                 args["nextPageToken"] = json!(t);
             }
             let page = call(&self.mcp, "searchJiraIssuesUsingJql", args).await?;
-            let (tickets, next) = parse_search(&page, &self.site_url, &self.me)?;
+            let (tickets, next) = parse_search(&page, &site.url, &self.me)?;
             out.extend(tickets);
             match next {
                 Some(t) if out.len() < 1000 => page_token = Some(t),
@@ -151,6 +200,32 @@ impl Jira {
             }
         }
     }
+
+    /// The Flagged field's id on this site, read off one of the project's issues with every
+    /// field (`evidence` lists custom fields by name). None when the project has no issues yet
+    /// or the site has no such field. Looked up once per site and project.
+    async fn flagged_field(&mut self, site: &Site, project: &str) -> Result<Option<String>, Error> {
+        let key = (site.cloud_id.clone(), project.to_string());
+        if let Some((k, id)) = &self.flagged
+            && *k == key
+        {
+            return Ok(id.clone());
+        }
+        let page = call(
+            &self.mcp,
+            "searchJiraIssuesUsingJql",
+            json!({ "cloudId": site.cloud_id, "jql": format!("project = {project} ORDER BY updated DESC"), "maxResults": 1, "view": "evidence" }),
+        )
+        .await?;
+        let id = flagged_id(&page);
+        self.flagged = Some((key, id.clone()));
+        Ok(id)
+    }
+}
+
+/// The Flagged field's id from a search page fetched with `view: evidence`.
+pub fn flagged_id(page: &Value) -> Option<String> {
+    page["data"]["issues"][0]["fields"]["customFields"][FLAGGED_NAME]["id"].as_str().map(String::from)
 }
 
 /// Calls a tool and parses its first text block as JSON.
@@ -173,13 +248,7 @@ pub fn parse_search(page: &Value, site_url: &str, me: &str) -> Result<(Vec<Ticke
         .filter_map(|i| {
             let key = i["key"].as_str()?.to_string();
             let f = &i["fields"];
-            let flagged = f["customFields"]
-                .as_object()
-                .into_iter()
-                .flat_map(|m| m.values())
-                .find(|v| v["id"] == FLAGGED_FIELD)
-                .and_then(|v| v["value"].as_array())
-                .is_some_and(|a| !a.is_empty());
+            let flagged = f["customFields"][FLAGGED_NAME]["value"].as_array().is_some_and(|a| !a.is_empty());
             let name = |v: &Value| v["name"].as_str().map(String::from);
             Some(Ticket {
                 url: format!("{site_url}/browse/{key}"),
@@ -239,9 +308,42 @@ mod tests {
 
     #[test]
     fn jql_includes_involved_keys() {
-        assert!(jql(&[]).contains("AND assignee = currentUser() AND"));
-        let q = jql(&["ENROLY-1".into(), "ENROLY-2".into()]);
+        assert!(jql("ENROLY", true, &[]).contains("AND assignee = currentUser() AND"));
+        let q = jql("ENROLY", true, &["ENROLY-1".into(), "ENROLY-2".into()]);
         assert!(q.contains("(assignee = currentUser() OR key in (ENROLY-1, ENROLY-2))"));
+    }
+
+    #[test]
+    fn jql_follows_project_and_board_type() {
+        assert!(jql("ENROLY", true, &[]).starts_with("project = ENROLY AND sprint in openSprints() AND"));
+        let kanban = jql("ABC", false, &[]);
+        assert!(kanban.starts_with("project = ABC AND assignee"));
+        assert!(!kanban.contains("sprint"));
+    }
+
+    #[test]
+    fn sites_and_the_default() {
+        let v = json!({"data": {"resources": [
+            {"cloudId": "1", "url": "https://other.atlassian.net/", "name": "other"},
+            {"cloudId": "2", "url": "https://enroly.atlassian.net", "name": "enroly"},
+            {"url": "https://no-id.atlassian.net"}
+        ]}});
+        let sites = parse_sites(&v);
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0].url, "https://other.atlassian.net");
+        assert_eq!(default_site(&sites).unwrap().cloud_id, "2");
+        assert_eq!(default_site(&sites[..1]).unwrap().cloud_id, "1");
+        assert!(default_site(&[]).is_none());
+    }
+
+    #[test]
+    fn finds_the_flagged_field_by_name() {
+        let page = json!({"data": {"issues": [{"fields": {"customFields": {
+            "Story Points": {"id": "customfield_10028", "value": 2},
+            "Flagged": {"id": "customfield_10026", "value": []}
+        }}}]}});
+        assert_eq!(flagged_id(&page).as_deref(), Some("customfield_10026"));
+        assert_eq!(flagged_id(&json!({"data": {"issues": []}})), None);
     }
 
     #[test]

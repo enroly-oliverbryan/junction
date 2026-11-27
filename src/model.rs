@@ -38,7 +38,7 @@ pub struct Session {
     pub project: String,
     pub branch: Option<String>,
     pub state: SessionState,
-    /// First ENROLY key in the title, else the branch, else the first prompt.
+    /// First ticket key in the title, else the branch, else the first prompt.
     pub ticket_key: Option<String>,
     /// RFC 3339.
     pub last_activity: String,
@@ -266,25 +266,29 @@ pub fn feature_envs<'a>(prs: impl IntoIterator<Item = &'a PullRequest>) -> Vec<S
     out
 }
 
-/// `ENROLY-123` keys in `text`, case-insensitive, upper-cased, deduplicated, in order.
-pub fn ticket_keys(text: &str) -> Vec<String> {
-    const PREFIX: &str = "enroly-";
+/// `<PROJECT>-123` keys in `text`, case-insensitive, upper-cased, deduplicated, in order.
+pub fn ticket_keys(text: &str, project: &str) -> Vec<String> {
+    let prefix = format!("{}-", project.to_ascii_lowercase());
+    let upper = project.to_ascii_uppercase();
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let mut from = 0;
-    while let Some(i) = lower[from..].find(PREFIX).map(|i| i + from) {
-        let start_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        let digits = bytes[i + PREFIX.len()..].iter().take_while(|b| b.is_ascii_digit()).count();
-        let end = i + PREFIX.len() + digits;
+    if project.is_empty() {
+        return out;
+    }
+    while let Some(i) = lower[from..].find(&prefix).map(|i| i + from) {
+        let start_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let digits = bytes[i + prefix.len()..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let end = i + prefix.len() + digits;
         let end_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
         if start_ok && digits > 0 && end_ok {
-            let key = format!("ENROLY-{}", &lower[i + PREFIX.len()..end]);
+            let key = format!("{upper}-{}", &lower[i + prefix.len()..end]);
             if !out.contains(&key) {
                 out.push(key);
             }
         }
-        from = i + PREFIX.len();
+        from = i + prefix.len();
     }
     out
 }
@@ -311,6 +315,7 @@ pub fn board<'a>(
     prs: &'a [PullRequest],
     sessions: &'a [Session],
     show_others: bool,
+    columns: &StatusColumns,
 ) -> Vec<(Column, Vec<Card<'a>>)> {
     let mut by_recent: Vec<&PullRequest> = prs.iter().collect();
     by_recent.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -335,7 +340,7 @@ pub fn board<'a>(
                 v.sort_by(|a, b| b.needs[0].updated().cmp(a.needs[0].updated()));
                 v
             } else {
-                tickets_in(tickets, col)
+                tickets_in(tickets, col, columns)
                     .into_iter()
                     .filter(|t| t.mine || show_others)
                     .map(card)
@@ -347,7 +352,8 @@ pub fn board<'a>(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Column {
     NeedsMe,
     Todo,
@@ -382,21 +388,47 @@ impl Column {
 
 /// Where a ticket sits. Statuses are matched by name first (case-insensitive), then by Jira's
 /// status category so a new workflow status still lands somewhere sensible.
-pub fn column_for(t: &Ticket) -> Column {
-    match t.status.to_ascii_lowercase().as_str() {
-        "to do" | "backlog" | "idea" | "awaiting discovery" | "awaiting prioritisation" | "selected for development" => {
-            Column::Todo
-        }
-        "in progress" => Column::Doing,
-        "code review" | "awaiting testing" | "testing" => Column::Waiting,
-        "awaiting release" => Column::Release,
-        _ => match t.status_category.as_str() {
-            "To Do" => Column::Todo,
-            "Done" => Column::Release,
-            _ => Column::Doing,
-        },
+pub fn column_for(t: &Ticket, columns: &StatusColumns) -> Column {
+    column_for_status(&t.status, &t.status_category, columns)
+}
+
+/// A status's column: the user's override, else Enroly's default, else by category.
+pub fn column_for_status(status: &str, category: &str, columns: &StatusColumns) -> Column {
+    let status = status.to_ascii_lowercase();
+    if let Some(&col) = columns.get(&status) {
+        return col;
+    }
+    if let Some(&(_, col)) = DEFAULT_COLUMNS.iter().find(|(s, _)| *s == status) {
+        return col;
+    }
+    match category {
+        "To Do" => Column::Todo,
+        "Done" => Column::Release,
+        _ => Column::Doing,
     }
 }
+
+/// A user's status overrides: lower-case status name to column (`Settings::columns`).
+pub type StatusColumns = std::collections::BTreeMap<String, Column>;
+
+/// Enroly's workflow statuses. Anything else goes by its category: To Do to Todo, Done to
+/// Release, the rest to Doing.
+pub const DEFAULT_COLUMNS: &[(&str, Column)] = &[
+    ("to do", Column::Todo),
+    ("backlog", Column::Todo),
+    ("idea", Column::Todo),
+    ("selected for development", Column::Todo),
+    ("in progress", Column::Doing),
+    ("awaiting discovery", Column::Todo),
+    ("awaiting prioritisation", Column::Todo),
+    ("code review", Column::Waiting),
+    ("awaiting testing", Column::Waiting),
+    ("testing", Column::Waiting),
+    ("awaiting release", Column::Release),
+];
+
+/// The columns a status can map to (Needs me is decided by what needs me, not by status).
+pub const STATUS_COLUMNS: [Column; 4] = [Column::Todo, Column::Doing, Column::Waiting, Column::Release];
 
 /// Done tickets only reach the store when they moved to Done today (the JQL filters the rest);
 /// they show dimmed in Release.
@@ -405,8 +437,8 @@ pub fn is_done(t: &Ticket) -> bool {
 }
 
 /// Tickets for a column, in display order: blocked first, then most recently updated, done last.
-pub fn tickets_in(tickets: &[Ticket], col: Column) -> Vec<&Ticket> {
-    let mut v: Vec<&Ticket> = tickets.iter().filter(|t| column_for(t) == col).collect();
+pub fn tickets_in<'a>(tickets: &'a [Ticket], col: Column, columns: &StatusColumns) -> Vec<&'a Ticket> {
+    let mut v: Vec<&Ticket> = tickets.iter().filter(|t| column_for(t, columns) == col).collect();
     v.sort_by(|a, b| {
         (is_done(a), !a.flagged)
             .cmp(&(is_done(b), !b.flagged))
@@ -450,7 +482,7 @@ pub fn pr(number: u64, title: &str) -> PullRequest {
         conflicts: false,
         coderabbit: None,
         review_requested: false,
-        ticket_keys: ticket_keys(title),
+        ticket_keys: ticket_keys(title, "ENROLY"),
         updated: "2026-11-27T10:00:00Z".into(),
     }
 }
@@ -473,15 +505,15 @@ mod tests {
             ("Released", "Done", Column::Release),
         ];
         for (status, cat, col) in cases {
-            assert_eq!(column_for(&ticket("ENROLY-1", status, cat)), col, "{status}");
+            assert_eq!(column_for(&ticket("ENROLY-1", status, cat), &StatusColumns::new()), col, "{status}");
         }
     }
 
     #[test]
     fn unknown_statuses_fall_back_to_category() {
-        assert_eq!(column_for(&ticket("ENROLY-1", "Blocked by vendor", "In Progress")), Column::Doing);
-        assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do")), Column::Todo);
-        assert_eq!(column_for(&ticket("ENROLY-1", "Epic Complete", "Done")), Column::Release);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Blocked by vendor", "In Progress"), &StatusColumns::new()), Column::Doing);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do"), &StatusColumns::new()), Column::Todo);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Epic Complete", "Done"), &StatusColumns::new()), Column::Release);
     }
 
     fn ev(id: &str, start: i64, end: i64) -> CalEvent {
@@ -528,11 +560,28 @@ mod tests {
     }
 
     #[test]
+    fn overrides_win_over_defaults() {
+        let mut columns = StatusColumns::new();
+        columns.insert("code review".into(), Column::Doing);
+        columns.insert("parked".into(), Column::Waiting);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Code Review", "In Progress"), &columns), Column::Doing);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do"), &columns), Column::Waiting);
+        assert_eq!(column_for(&ticket("ENROLY-1", "Awaiting Testing", "In Progress"), &columns), Column::Waiting);
+    }
+
+    #[test]
+    fn ticket_keys_follow_the_project() {
+        assert_eq!(ticket_keys("ABC-1 and enroly-2, abc-3", "ABC"), ["ABC-1", "ABC-3"]);
+        assert!(ticket_keys("X_ABC-1", "ABC").is_empty());
+        assert!(ticket_keys("ABC-1", "").is_empty());
+    }
+
+    #[test]
     fn finds_ticket_keys() {
-        assert_eq!(ticket_keys("ENROLY-6248: email cadence"), ["ENROLY-6248"]);
-        assert_eq!(ticket_keys("feature/enroly-6781-tags"), ["ENROLY-6781"]);
-        assert_eq!(ticket_keys("Enroly-1 and enroly-1, ENROLY-22"), ["ENROLY-1", "ENROLY-22"]);
-        assert!(ticket_keys("XENROLY-1 enroly- ENROLY-12a BUG-3219").is_empty());
+        assert_eq!(ticket_keys("ENROLY-6248: email cadence", "ENROLY"), ["ENROLY-6248"]);
+        assert_eq!(ticket_keys("feature/enroly-6781-tags", "ENROLY"), ["ENROLY-6781"]);
+        assert_eq!(ticket_keys("Enroly-1 and enroly-1, ENROLY-22", "ENROLY"), ["ENROLY-1", "ENROLY-22"]);
+        assert!(ticket_keys("XENROLY-1 enroly- ENROLY-12a BUG-3219", "ENROLY").is_empty());
     }
 
     #[test]
@@ -588,7 +637,7 @@ mod tests {
         let mut lone_failing = pr(13, "spike");
         lone_failing.ci = Ci::Failing;
         let prs = [linked, failing, lone, lone_failing];
-        let b = board(&tickets, &prs, &[], false);
+        let b = board(&tickets, &prs, &[], false, &StatusColumns::new());
         let keys = |col: Column| -> Vec<&str> {
             b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect()
         };
@@ -614,7 +663,7 @@ mod tests {
         review.review_requested = true;
         let prs = [review];
         let keys = |show: bool, col: Column| -> Vec<String> {
-            let b = board(&tickets, &prs, &[], show);
+            let b = board(&tickets, &prs, &[], show, &StatusColumns::new());
             b.into_iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.clone()).collect()
         };
         assert_eq!(keys(false, Column::Doing), ["ENROLY-1"]);
@@ -646,7 +695,7 @@ mod tests {
             session("elsewhere", SessionState::Finished, Some("ENROLY-999")),
             session("quiet", SessionState::Idle, None),
         ];
-        let b = board(&tickets, &[], &sessions, false);
+        let b = board(&tickets, &[], &sessions, false, &StatusColumns::new());
         let keys = |col: Column| -> Vec<&str> {
             b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect()
         };
@@ -668,7 +717,7 @@ mod tests {
         let done = ticket("ENROLY-3", "Released", "Done");
         let plain = ticket("ENROLY-1", "Awaiting Release", "In Progress");
         let all = [done, plain, flagged];
-        let keys: Vec<_> = tickets_in(&all, Column::Release).iter().map(|t| t.key.as_str()).collect();
+        let keys: Vec<_> = tickets_in(&all, Column::Release, &StatusColumns::new()).iter().map(|t| t.key.as_str()).collect();
         assert_eq!(keys, ["ENROLY-2", "ENROLY-1", "ENROLY-3"]);
     }
 }

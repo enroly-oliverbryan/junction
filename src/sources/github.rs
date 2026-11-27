@@ -1,5 +1,6 @@
-//! GitHub pull requests through the GraphQL API, as the work account. The token comes from the
-//! `gh` CLI's keyring (`gh auth token --user ...`), so Junction stores no GitHub secret itself.
+//! GitHub pull requests through the GraphQL API, as the account picked in setup. The token comes
+//! from the `gh` CLI's keyring (`gh auth token --user ...`), so Junction stores no GitHub secret
+//! itself.
 
 use std::collections::BTreeMap;
 
@@ -8,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::model::{Ci, PullRequest, Review, ticket_keys};
 
-pub const ACCOUNT: &str = "enroly-oliverbryan";
 /// How far back merged pull requests stay attached to their tickets (unreleased work).
 const MERGED_DAYS: i64 = 14;
 
@@ -53,22 +53,69 @@ fn gh() -> &'static str {
     "gh"
 }
 
-pub fn token() -> Result<String, Error> {
-    let out = std::process::Command::new(gh()).args(["auth", "token", "--hostname", "github.com", "--user", ACCOUNT]).output()?;
+/// What setup says when `gh` isn't installed.
+pub const NO_GH: &str = "the GitHub CLI (gh) isn't installed";
+
+fn run_gh(args: &[&str]) -> Result<std::process::Output, Error> {
+    std::process::Command::new(gh()).args(args).output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => NO_GH.into(),
+        _ => e.into(),
+    })
+}
+
+pub fn token(account: &str) -> Result<String, Error> {
+    let out = run_gh(&["auth", "token", "--hostname", "github.com", "--user", account])?;
     if !out.status.success() {
         return Err(format!("gh auth token: {}", String::from_utf8_lossy(&out.stderr).trim()).into());
     }
     Ok(String::from_utf8(out.stdout)?.trim().to_string())
 }
 
+/// A github.com account `gh` is logged in to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub login: String,
+    /// `gh`'s active account.
+    pub active: bool,
+}
+
+/// The github.com accounts `gh` is logged in to, active first.
+pub fn accounts() -> Result<Vec<Account>, Error> {
+    let out = run_gh(&["auth", "status", "--hostname", "github.com", "--json", "hosts"])?;
+    if !out.status.success() {
+        return Err(format!("gh auth status: {}", String::from_utf8_lossy(&out.stderr).trim()).into());
+    }
+    Ok(parse_accounts(&serde_json::from_slice(&out.stdout)?))
+}
+
+pub fn parse_accounts(v: &Value) -> Vec<Account> {
+    let mut out: Vec<Account> = v["hosts"]["github.com"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["state"] == "success")
+        .filter_map(|a| Some(Account { login: a["login"].as_str()?.to_string(), active: a["active"].as_bool() == Some(true) }))
+        .collect();
+    out.sort_by_key(|a| !a.active);
+    out
+}
+
 pub struct GitHub {
     http: reqwest::Client,
     token: String,
+    account: String,
+    /// The Jira project key, to find ticket keys in titles and branches.
+    project: String,
 }
 
 impl GitHub {
-    pub fn new() -> Result<GitHub, Error> {
-        Ok(GitHub { http: reqwest::Client::new(), token: token()? })
+    pub fn new(account: &str, project: &str) -> Result<GitHub, Error> {
+        Ok(GitHub { http: reqwest::Client::new(), token: token(account)?, account: account.into(), project: project.into() })
+    }
+
+    /// Whether this client was made for these settings.
+    pub fn is_for(&self, account: &str, project: &str) -> bool {
+        self.account == account && self.project == project
     }
 
     pub async fn pull_requests(&self) -> Result<Vec<PullRequest>, Error> {
@@ -79,7 +126,7 @@ impl GitHub {
         for (alias, v) in [a, b, c, d] {
             data.insert(alias.to_string(), v);
         }
-        Ok(parse(&Value::Object(data)))
+        Ok(parse(&Value::Object(data), &self.account, &self.project))
     }
 
     /// One search, as `{ "nodes": [...] }`.
@@ -111,11 +158,11 @@ impl GitHub {
 }
 
 /// Every search's pull requests, merged by id.
-pub fn parse(data: &Value) -> Vec<PullRequest> {
+pub fn parse(data: &Value, account: &str, project: &str) -> Vec<PullRequest> {
     let mut by_id: BTreeMap<String, PullRequest> = BTreeMap::new();
     for alias in ["mine", "requested", "reviewed", "merged"] {
         for node in data[alias]["nodes"].as_array().into_iter().flatten() {
-            let Some(mut pr) = parse_pr(node) else { continue };
+            let Some(mut pr) = parse_pr(node, account, project) else { continue };
             pr.review_requested = alias == "requested";
             by_id
                 .entry(pr.id.clone())
@@ -126,7 +173,7 @@ pub fn parse(data: &Value) -> Vec<PullRequest> {
     by_id.into_values().collect()
 }
 
-fn parse_pr(n: &Value) -> Option<PullRequest> {
+fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
     let repo = n["repository"]["nameWithOwner"].as_str()?.to_string();
     let number = n["number"].as_u64()?;
     let title = n["title"].as_str().unwrap_or_default().to_string();
@@ -149,8 +196,8 @@ fn parse_pr(n: &Value) -> Option<PullRequest> {
         Some("REVIEW_REQUIRED") => Review::Required,
         _ => Review::None,
     };
-    let mut keys = ticket_keys(&title);
-    for k in ticket_keys(&branch) {
+    let mut keys = ticket_keys(&title, project);
+    for k in ticket_keys(&branch, project) {
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -158,7 +205,7 @@ fn parse_pr(n: &Value) -> Option<PullRequest> {
     Some(PullRequest {
         id: format!("{repo}#{number}"),
         url: n["url"].as_str().unwrap_or_default().to_string(),
-        mine: author.eq_ignore_ascii_case(ACCOUNT),
+        mine: author.eq_ignore_ascii_case(account),
         draft: n["isDraft"].as_bool().unwrap_or(false),
         merged: n["merged"].as_bool().unwrap_or(false),
         conflicts: n["mergeable"].as_str() == Some("CONFLICTING"),
@@ -201,7 +248,7 @@ mod tests {
             "reviewed": {"nodes": [node(2, "Someone's change", "jamie", "SUCCESS")]},
             "merged": {"nodes": []},
         });
-        let prs = parse(&data);
+        let prs = parse(&data, "enroly-oliverbryan", "ENROLY");
         assert_eq!(prs.len(), 2);
         let mine = &prs[0];
         assert_eq!(mine.id, "enroly/cas-shield#1");
@@ -220,7 +267,8 @@ mod tests {
     #[ignore]
     fn live_github() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let prs = rt.block_on(async { GitHub::new().unwrap().pull_requests().await.unwrap() });
+        let account = accounts().unwrap().into_iter().next().expect("a gh account").login;
+        let prs = rt.block_on(async { GitHub::new(&account, "ENROLY").unwrap().pull_requests().await.unwrap() });
         for p in &prs {
             println!(
                 "{} mine={} merged={} draft={} ci={:?} review={:?} conflicts={} requested={} cr={:?} keys={:?} needs={:?}",
@@ -229,6 +277,18 @@ mod tests {
             );
         }
         assert!(!prs.is_empty());
+    }
+
+    #[test]
+    fn parses_gh_accounts_active_first() {
+        let v = json!({"hosts": {"github.com": [
+            {"state": "success", "active": false, "login": "personal"},
+            {"state": "error", "active": false, "login": "expired"},
+            {"state": "success", "active": true, "login": "work"}
+        ], "ghe.example.com": [{"state": "success", "active": true, "login": "elsewhere"}]}});
+        let logins: Vec<_> = parse_accounts(&v).into_iter().map(|a| (a.login, a.active)).collect();
+        assert_eq!(logins, [("work".to_string(), true), ("personal".to_string(), false)]);
+        assert!(parse_accounts(&json!({})).is_empty());
     }
 
     #[test]

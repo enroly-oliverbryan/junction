@@ -8,9 +8,10 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::model::{CalEvent, PullRequest, Session, Ticket};
-use crate::sources::github::GitHub;
+use crate::settings::Settings;
+use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
-use crate::sources::jira::{self, Jira};
+use crate::sources::jira::{self, Jira, Site};
 use crate::sources::t3::T3;
 use crate::store::Store;
 
@@ -28,6 +29,10 @@ pub enum Command {
     Sync,
     /// Run the browser sign-in for a source (Jira or Calendar).
     SignIn(Source),
+    /// The settings changed: refetch whatever they affect.
+    Settings(Settings),
+    /// List the accounts `gh` is logged in to (answered with `Event::GhAccounts`).
+    GhAccounts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +74,11 @@ pub enum Event {
     /// No stored session for this source.
     NeedsSignIn(Source),
     SigningIn(Source),
+    /// Connected, with nothing to fetch yet (setup hasn't picked what).
+    Idle(Source),
+    /// The Atlassian sites the signed-in account can read, on every Jira connect.
+    JiraSites(Vec<Site>),
+    GhAccounts(Result<Vec<github::Account>, String>),
 }
 
 /// The UI's end of the worker.
@@ -77,7 +87,7 @@ pub struct Link {
     pub events: mpsc::Receiver<Event>,
 }
 
-pub fn spawn(store: Store, wake: rune::Waker) -> Link {
+pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
     let (cmd_tx, cmd_rx) = unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -85,7 +95,19 @@ pub fn spawn(store: Store, wake: rune::Waker) -> Link {
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
             let involved = involved_keys(&store.prs().unwrap_or_default());
-            rt.block_on(Worker { store, out: ev_tx, wake, jira: None, github: None, calendar: None, t3: None, last_t3_error: None, involved }.run(cmd_rx));
+            let worker = Worker {
+                store,
+                out: ev_tx,
+                wake,
+                settings,
+                jira: None,
+                github: None,
+                calendar: None,
+                t3: None,
+                last_t3_error: None,
+                involved,
+            };
+            rt.block_on(worker.run(cmd_rx));
         })
         .expect("spawn sync thread");
     Link { commands: cmd_tx, events: ev_rx }
@@ -104,6 +126,7 @@ struct Worker {
     store: Store,
     out: mpsc::Sender<Event>,
     wake: rune::Waker,
+    settings: Settings,
     jira: Option<Jira>,
     github: Option<GitHub>,
     calendar: Option<Calendar>,
@@ -150,6 +173,39 @@ impl Worker {
                         self.sign_in().await;
                         jira_tick.reset();
                     }
+                    Some(Command::GhAccounts) => {
+                        let accounts = github::accounts().map_err(|e| e.to_string());
+                        self.send(Event::GhAccounts(accounts));
+                    }
+                    Some(Command::Settings(next)) => {
+                        let prev = std::mem::replace(&mut self.settings, next);
+                        let s = &self.settings;
+                        let github_changed = prev.github_account != s.github_account || prev.jira_project != s.jira_project;
+                        let jira_changed = github_changed
+                            || prev.jira_site != s.jira_site
+                            || prev.jira_sprints != s.jira_sprints;
+                        let t3_changed = prev.t3 != s.t3 || prev.jira_project != s.jira_project;
+                        let calendar_on = s.calendar && !prev.calendar;
+                        if t3_changed {
+                            self.t3 = None;
+                            self.last_t3_error = None;
+                            if !self.settings.t3 {
+                                self.send(Event::Sessions(Vec::new()));
+                            }
+                        }
+                        if github_changed {
+                            self.sync_github().await;
+                            github_tick.reset();
+                        }
+                        if jira_changed {
+                            self.sync_jira().await;
+                            jira_tick.reset();
+                        }
+                        if calendar_on {
+                            self.sync_calendar().await;
+                            calendar_tick.reset();
+                        }
+                    }
                     None => return, // the UI went away
                 },
             }
@@ -157,9 +213,14 @@ impl Worker {
     }
 
     async fn sync_github(&mut self) {
+        let Some(account) = self.settings.github_account.clone() else { return };
+        let project = self.settings.jira_project.clone();
+        if self.github.as_ref().is_some_and(|g| !g.is_for(&account, &project)) {
+            self.github = None;
+        }
         self.send(Event::Syncing(Source::GitHub));
         if self.github.is_none() {
-            match GitHub::new() {
+            match GitHub::new(&account, &project) {
                 Ok(g) => self.github = Some(g),
                 Err(e) => return self.fail(Source::GitHub, e.to_string()),
             }
@@ -184,8 +245,11 @@ impl Worker {
 
     /// Quiet unless something changed: no Syncing event every 2 s.
     fn sync_t3(&mut self) {
+        if !self.settings.t3 {
+            return;
+        }
         if self.t3.is_none() {
-            match T3::open() {
+            match T3::open(&self.settings.jira_project) {
                 Ok(t) => self.t3 = Some(t),
                 Err(e) => return self.fail_once(Source::T3, e.to_string()),
             }
@@ -213,6 +277,9 @@ impl Worker {
     }
 
     async fn sync_calendar(&mut self) {
+        if !self.settings.calendar {
+            return;
+        }
         self.send(Event::Syncing(Source::Calendar));
         if self.calendar.is_none() {
             match Calendar::stored() {
@@ -253,6 +320,7 @@ impl Worker {
         match jira::sign_in().await {
             Ok(session) => match Jira::connect(session).await {
                 Ok(j) => {
+                    self.send(Event::JiraSites(j.sites().to_vec()));
                     self.jira = Some(j);
                     self.sync_jira().await;
                 }
@@ -270,14 +338,22 @@ impl Worker {
         if self.jira.is_none() {
             match jira::stored_session().await {
                 Ok(Some(session)) => match Jira::connect(session).await {
-                    Ok(j) => self.jira = Some(j),
+                    Ok(j) => {
+                        self.send(Event::JiraSites(j.sites().to_vec()));
+                        self.jira = Some(j);
+                    }
                     Err(e) => return self.fail(Source::Jira, e.to_string()),
                 },
                 Ok(None) => return self.send(Event::NeedsSignIn(Source::Jira)),
                 Err(e) => return self.fail(Source::Jira, e.to_string()),
             }
         }
-        let result = self.jira.as_ref().expect("connected above").tickets(&self.involved).await;
+        // Setup hasn't picked a site yet: connecting was enough (it listed the sites).
+        let Some(site_url) = self.settings.jira_site.clone() else {
+            return self.send(Event::Idle(Source::Jira));
+        };
+        let query = jira::Query { site_url: &site_url, project: &self.settings.jira_project, sprints: self.settings.jira_sprints };
+        let result = self.jira.as_mut().expect("connected above").tickets(&query, &self.involved).await;
         match result {
             Ok(tickets) => {
                 let at = chrono::Utc::now().timestamp();

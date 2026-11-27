@@ -1,9 +1,10 @@
 //! Google Calendar: today's events on the primary calendar. OAuth 2.0 desktop flow (loopback
 //! redirect + PKCE); the refresh token lives in the Keychain, the access token in memory.
 //!
-//! The OAuth client (a "Desktop app" client in Google Cloud) comes from `GOOGLE_CLIENT_ID` and
-//! `GOOGLE_CLIENT_SECRET`, read from the environment or the repo's `.env`. A desktop client's
-//! secret isn't confidential (Google says so), but it stays out of the repo.
+//! Each user brings their own OAuth client (a "Desktop app" client in Google Cloud), entered in
+//! setup and kept in the Keychain. `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the
+//! environment override it, for development. A desktop client's secret isn't confidential
+//! (Google says so), but it stays out of the repo.
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 use oauth2::{CsrfToken, PkceCodeChallenge};
@@ -13,6 +14,7 @@ use super::oauth::{self, Error};
 use crate::model::CalEvent;
 
 const KEYCHAIN_SERVICE: &str = "dev.junction.google";
+const CLIENT_SERVICE: &str = "dev.junction.google-client";
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/calendar.events.readonly";
@@ -23,19 +25,45 @@ struct Client {
     secret: String,
 }
 
-/// The OAuth client from the environment, falling back to the repo's `.env` (a `cargo run`
-/// from anywhere, or a Finder launch of a dev build).
+/// The OAuth client: the environment's, else the one saved in setup.
 fn client() -> Result<Client, Error> {
-    let _ = dotenvy::from_path(concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
     let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    match (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
-        (Some(id), Some(secret)) => Ok(Client { id, secret }),
+    if let (Some(id), Some(secret)) = (get("GOOGLE_CLIENT_ID"), get("GOOGLE_CLIENT_SECRET")) {
+        return Ok(Client { id, secret });
+    }
+    let bytes = oauth::read_secret(CLIENT_SERVICE)?.ok_or(NOT_CONFIGURED)?;
+    let v: Value = serde_json::from_slice(&bytes)?;
+    match (v["id"].as_str(), v["secret"].as_str()) {
+        (Some(id), Some(secret)) => Ok(Client { id: id.into(), secret: secret.into() }),
         _ => Err(NOT_CONFIGURED.into()),
     }
 }
 
-/// The error text when the OAuth client is missing; the UI shows setup help for it.
-pub const NOT_CONFIGURED: &str = "add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env";
+/// The client ID in use, if there is one (for setup to show).
+pub fn client_id() -> Option<String> {
+    client().ok().map(|c| c.id)
+}
+
+/// Saves the OAuth client from setup. A different client can't use the old refresh token, so
+/// that goes too. True when a sign-in is still stored (the same client was saved again).
+pub fn save_client(id: &str, secret: &str) -> Result<bool, Error> {
+    let (id, secret) = (id.trim(), secret.trim());
+    if !id.ends_with(".apps.googleusercontent.com") {
+        return Err("the client ID ends in .apps.googleusercontent.com".into());
+    }
+    if secret.is_empty() {
+        return Err("the client secret is empty".into());
+    }
+    if client().is_ok_and(|c| c.id != id) {
+        // Nothing stored is fine too.
+        let _ = oauth::delete_secret(KEYCHAIN_SERVICE);
+    }
+    oauth::write_secret(CLIENT_SERVICE, "client", serde_json::json!({ "id": id, "secret": secret }).to_string().as_bytes())?;
+    Ok(oauth::read_secret(KEYCHAIN_SERVICE)?.is_some())
+}
+
+/// The error text when there's no OAuth client; the UI shows setup help for it.
+pub const NOT_CONFIGURED: &str = "Calendar needs a Google OAuth client: add it in Settings";
 
 pub struct Calendar {
     http: reqwest::Client,

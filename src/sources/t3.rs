@@ -34,14 +34,21 @@ pub fn thread_url(environment: &str, thread: &str) -> String {
     format!("t3code://threads/{environment}/{thread}")
 }
 
+/// Whether T3 Code looks installed (its state database exists).
+pub fn installed() -> bool {
+    db_path().exists()
+}
+
 pub struct T3 {
     conn: Connection,
     last_sequence: Option<i64>,
     environment: Option<String>,
+    /// The Jira project key, to link sessions to tickets.
+    project: String,
 }
 
 impl T3 {
-    pub fn open() -> Result<T3, Error> {
+    pub fn open(project: &str) -> Result<T3, Error> {
         let path = db_path();
         if !path.exists() {
             return Err("T3 Code's state database isn't there (is T3 installed?)".into());
@@ -56,7 +63,7 @@ impl T3 {
         if version != SCHEMA_VERSION {
             return Err(format!("T3's data format changed (v{version}, expected v{SCHEMA_VERSION}); sessions need updating").into());
         }
-        Ok(T3 { conn, last_sequence: None, environment: environment_id() })
+        Ok(T3 { conn, last_sequence: None, environment: environment_id(), project: project.into() })
     }
 
     /// The projection's sequence number: it moves whenever any thread changes.
@@ -95,7 +102,7 @@ impl T3 {
         })?;
         let mut out = Vec::new();
         for row in rows {
-            if let Some(mut s) = row?.into_session() {
+            if let Some(mut s) = row?.into_session(&self.project) {
                 s.url = self.environment.as_deref().map(|env| thread_url(env, &s.id));
                 out.push(s);
             }
@@ -117,7 +124,7 @@ struct Row {
 
 impl Row {
     /// None for settled (archived) threads.
-    fn into_session(self) -> Option<Session> {
+    fn into_session(self, project: &str) -> Option<Session> {
         let state = match self.state.as_str() {
             "waiting:approval" => SessionState::WaitingApproval,
             "waiting:input" => SessionState::WaitingInput,
@@ -127,7 +134,7 @@ impl Row {
             "idle" => SessionState::Idle,
             _ => return None,
         };
-        let ticket_key = ticket_key(&self.title, self.branch.as_deref(), self.first_prompt.as_deref());
+        let ticket_key = ticket_key(&self.title, self.branch.as_deref(), self.first_prompt.as_deref(), project);
         Some(Session {
             title: if self.title.trim().is_empty() { "Untitled session".into() } else { self.title },
             provider: provider_name(&self.provider),
@@ -142,10 +149,10 @@ impl Row {
     }
 }
 
-/// The first ENROLY key in the title, else the branch, else the first prompt (a `/ticket <url>`
+/// The first ticket key in the title, else the branch, else the first prompt (a `/ticket <url>`
 /// prompt names its ticket first).
-fn ticket_key(title: &str, branch: Option<&str>, first_prompt: Option<&str>) -> Option<String> {
-    [Some(title), branch, first_prompt].into_iter().flatten().find_map(|t| ticket_keys(t).into_iter().next())
+fn ticket_key(title: &str, branch: Option<&str>, first_prompt: Option<&str>, project: &str) -> Option<String> {
+    [Some(title), branch, first_prompt].into_iter().flatten().find_map(|t| ticket_keys(t, project).into_iter().next())
 }
 
 fn provider_name(p: &str) -> String {
@@ -162,11 +169,11 @@ mod tests {
 
     #[test]
     fn ticket_key_priority() {
-        assert_eq!(ticket_key("ENROLY-1 fix", Some("enroly-2-x"), Some("ENROLY-3")).as_deref(), Some("ENROLY-1"));
-        assert_eq!(ticket_key("Fix", Some("feature/enroly-2-x"), Some("ENROLY-3")).as_deref(), Some("ENROLY-2"));
+        assert_eq!(ticket_key("ENROLY-1 fix", Some("enroly-2-x"), Some("ENROLY-3"), "ENROLY").as_deref(), Some("ENROLY-1"));
+        assert_eq!(ticket_key("Fix", Some("feature/enroly-2-x"), Some("ENROLY-3"), "ENROLY").as_deref(), Some("ENROLY-2"));
         let prompt = "/ticket https://enroly.atlassian.net/browse/ENROLY-6248 also see ENROLY-6190";
-        assert_eq!(ticket_key("Fix", Some("feature/oliver3"), Some(prompt)).as_deref(), Some("ENROLY-6248"));
-        assert_eq!(ticket_key("Fix", None, None), None);
+        assert_eq!(ticket_key("Fix", Some("feature/oliver3"), Some(prompt), "ENROLY").as_deref(), Some("ENROLY-6248"));
+        assert_eq!(ticket_key("Fix", None, None, "ENROLY"), None);
     }
 
     #[test]
@@ -186,8 +193,8 @@ mod tests {
             state: state.into(),
             last_activity: String::new(),
         };
-        assert!(row("idle:settled").into_session().is_none());
-        let s = row("waiting:input").into_session().unwrap();
+        assert!(row("idle:settled").into_session("ENROLY").is_none());
+        let s = row("waiting:input").into_session("ENROLY").unwrap();
         assert_eq!((s.state, s.provider.as_str(), s.project.as_str(), s.title.as_str()), (SessionState::WaitingInput, "Claude", "cas-shield", "Untitled session"));
     }
 
@@ -195,7 +202,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_t3() {
-        let mut t3 = T3::open().unwrap();
+        let mut t3 = T3::open("ENROLY").unwrap();
         let sessions = t3.changed_sessions().unwrap().unwrap();
         for s in &sessions {
             println!("{:?} {} key={:?} {} link={}", s.state, s.provider, s.ticket_key, s.last_activity, s.url.is_some());
