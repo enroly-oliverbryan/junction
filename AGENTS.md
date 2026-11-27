@@ -82,6 +82,8 @@ Debug builds include Rune's headless CLI. Use it to check your own work instead 
 
 Give interactive elements a `.key(..)`, and a `.role(..)` and `.label(..)` where relevant, so scripts and the tree can address them. After a UI change, render a PNG and inspect it before reporting the change as done.
 
+When a task is finished, present the relevant screenshot(s) to the user in your final message.
+
 ### Upstream issues
 
 Rune doesn't accept pull requests. Report bugs or missing features as issues on [anomalyco/rune](https://github.com/anomalyco/rune/issues). Ask the user before filing one.
