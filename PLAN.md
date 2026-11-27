@@ -45,13 +45,14 @@ Status columns organised by state across services, with a calendar side column.
 | Column | Source |
 |---|---|
 | Needs me | PRs where I'm a requested reviewer; my PRs with failing CI or changes requested; Claude sessions waiting on input/approval, finished awaiting review, or errored; Slack mentions, DMs and threads I'm in that need a reply from me (see [Slack](#slack)) |
-| Todo | Jira `TO DO` |
-| Doing | Jira `IN PROGRESS` |
-| Waiting | Jira `CODE REVIEW`, `AWAITING TESTING`, `TESTING` |
-| Release | Jira `AWAITING RELEASE`, plus `DONE` tickets transitioned today (dimmed) |
+| Todo | Jira `To Do`, `Backlog`, `Idea`, `Awaiting discovery`, `Awaiting Prioritisation` |
+| Doing | Jira `In Progress` |
+| Waiting | Jira `Code Review`, `Awaiting Testing`, `Testing` |
+| Release | Jira `Awaiting Release`, plus tickets that moved to the Done category (e.g. `Released`) today, dimmed |
 | Today (side) | Today's agenda, prominent next-meeting countdown with join link |
 
-- **Blocked**: Jira tickets with the flag set get a blocked badge in whichever column they sit in.
+- Unlisted statuses fall back to Jira's status category (To Do → Todo, In Progress → Doing, Done → Release). Mapping lives in `src/model.rs`.
+- **Blocked**: Jira tickets with the flag set (`customfield_10026`) get a blocked badge in whichever column they sit in.
 - **Ticket scope**: current sprint only. Tickets assigned to me, plus current-sprint tickets I'm involved in (I authored a linked PR or am a reviewer on one). Tickets outside the current sprint are ignored for now.
 - Merged PRs that aren't released yet show through their ticket in Release.
 
