@@ -10,7 +10,7 @@ mod view;
 use rune::{App, AppSpec, Chrome, KeyEvent, Tx, WindowOptions, WindowSpec};
 use rune_kit::shell::{self, PaneState};
 
-use crate::model::{Note, PullRequest, Ticket};
+use crate::model::{CalEvent, Note, PullRequest, Ticket};
 use crate::quick_note::QuickNote;
 use crate::sync::{Command, Event, Source};
 
@@ -37,7 +37,12 @@ pub struct State {
     pub jira: SourceStatus,
     pub github: SourceStatus,
     pub notes: Vec<Note>,
-    /// Notes now, the calendar below them from M4.
+    /// Today's calendar events, by start.
+    pub events: Vec<CalEvent>,
+    pub calendar: SourceStatus,
+    /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
+    pub now: i64,
+    /// Notes on top, today's calendar below.
     pub sidebar: PaneState,
     /// The UI's own connection, for notes and settings. None in headless runs and tests.
     db: Option<store::Store>,
@@ -104,6 +109,7 @@ impl State {
         match source {
             Source::Jira => &mut self.jira,
             Source::GitHub => &mut self.github,
+            Source::Calendar => &mut self.calendar,
         }
     }
 
@@ -133,11 +139,16 @@ impl State {
     fn apply(&mut self, ev: Event) {
         match ev {
             Event::Syncing(src) => self.status(src).syncing = true,
-            Event::SigningIn => self.jira.signing_in = true,
-            Event::NeedsSignIn => {
-                self.jira.syncing = false;
-                self.jira.signing_in = false;
-                self.jira.needs_sign_in = true;
+            Event::SigningIn(src) => self.status(src).signing_in = true,
+            Event::NeedsSignIn(src) => {
+                let st = self.status(src);
+                st.syncing = false;
+                st.signing_in = false;
+                st.needs_sign_in = true;
+            }
+            Event::Events { events, at } => {
+                self.events = events;
+                self.calendar = SourceStatus { last_ok: Some(at), ..SourceStatus::default() };
             }
             Event::Tickets { tickets, at } => {
                 self.tickets = tickets;
@@ -177,6 +188,9 @@ fn init() -> State {
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         notes: Vec::new(),
+        events: Vec::new(),
+        calendar: SourceStatus::default(),
+        now: chrono::Utc::now().timestamp(),
         sidebar: PaneState::new(260.0).range(200.0, 420.0),
         db: None,
         link: None,
@@ -187,8 +201,16 @@ fn init() -> State {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
                 s.notes = db.notes().unwrap_or_default();
+                // Yesterday's cached agenda isn't today's.
+                let today = chrono::Local::now().date_naive();
+                s.events = db
+                    .events()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|e| chrono::DateTime::from_timestamp(e.end, 0).is_some_and(|t| t.with_timezone(&chrono::Local).date_naive() >= today))
+                    .collect();
                 s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
-                for src in [Source::Jira, Source::GitHub] {
+                for src in [Source::Jira, Source::GitHub, Source::Calendar] {
                     let st = db.sync_state(src.store_key()).unwrap_or_default();
                     s.status(src).last_ok = st.last_ok;
                     s.status(src).error = st.last_error;
@@ -211,13 +233,20 @@ fn setup(s: &mut State, wake: rune::Waker) {
     }
 }
 
-fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let Some(link) = &s.link else { return false };
     let events: Vec<Event> = link.events.try_iter().collect();
-    let changed = !events.is_empty();
+    let mut changed = !events.is_empty();
     for ev in events {
         s.apply(ev);
     }
+    // The countdown moves a minute at a time: wake at the next minute boundary.
+    let now = chrono::Utc::now().timestamp();
+    if now / 60 != s.now / 60 {
+        changed = true;
+    }
+    s.now = now;
+    tx.wake_after(std::time::Duration::from_secs((60 - now % 60) as u64));
     changed
 }
 
@@ -240,6 +269,20 @@ fn scene_board(s: &mut State) {
     s.notes = view::note_fixtures();
     s.jira.last_ok = Some(1_795_780_000);
     s.github.last_ok = Some(1_795_780_030);
+    s.now = view::FIXTURE_NOW;
+    s.events = view::event_fixtures();
+    s.calendar.last_ok = Some(1_795_780_040);
+}
+
+fn scene_meeting_now(s: &mut State) {
+    scene_board(s);
+    s.now = view::FIXTURE_NOW + 50 * 60;
+}
+
+fn scene_calendar_sign_in(s: &mut State) {
+    scene_board(s);
+    s.events.clear();
+    s.calendar = SourceStatus { needs_sign_in: true, ..SourceStatus::default() };
 }
 
 fn scene_others(s: &mut State) {
@@ -266,7 +309,7 @@ fn scene_sign_in(s: &mut State) {
 fn main() {
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("sign-in", scene_sign_in)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

@@ -7,7 +7,10 @@ use rune::{Color, Cx, El, ScrollSpec, col, el, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
-use crate::model::{Card, Ci, Column, Note, PullRequest, Review, Ticket, board, is_done, needs_me, sorted_notes};
+use crate::model::{
+    CalEvent, Card, Ci, Column, Note, PullRequest, Review, Ticket, board, countdown, is_done, needs_me, next_event, sorted_notes,
+};
+use crate::sources::google;
 use crate::quick_note;
 use crate::sync::{Command, Source};
 use crate::{Selected, SourceStatus, State};
@@ -66,7 +69,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&k)
 }
 
-/// Notes on top; the calendar will sit below them (M4).
+/// Notes on top, today's calendar below.
 fn sidebar(s: &State, k: &Kit) -> El {
     let c = &k.c;
     let open = s.notes.iter().filter(|n| !n.done).count();
@@ -84,7 +87,140 @@ fn sidebar(s: &State, k: &Kit) -> El {
     for n in sorted_notes(&s.notes) {
         list = list.child(note_row(n, k));
     }
-    col().key("sidebar").w_full().h_full().padding(12.0).gap(10.0).child(header).child(list)
+    let notes = col().key("notes").w_full().grow(1.0).shrink().min_h(120.0).gap(10.0).child(header).child(list);
+    col()
+        .key("sidebar")
+        .w_full()
+        .h_full()
+        .padding(12.0)
+        .gap(12.0)
+        .child(notes)
+        .child(Divider::horizontal().build(k))
+        .child(today(s, k))
+}
+
+/// Today's agenda: setup or errors, the next meeting with its countdown and Join, then the day.
+fn today(s: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let date = Local.timestamp_opt(s.now, 0).single().map(|t| t.format("%a %-d %b").to_string()).unwrap_or_default();
+    let mut section = col().key("today").w_full().shrink().gap(10.0).child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .px(4.0)
+            .child(text("Today").font(k.ty.ui_medium).color(c.text_base))
+            .child(text(date).font(k.ty.small).color(c.text_faint)),
+    );
+    let st = &s.calendar;
+    if st.signing_in {
+        return section.child(text("Finish signing in to Google in your browser").font(k.ty.small).color(c.text_muted).wrap());
+    }
+    if st.error.as_deref() == Some(google::NOT_CONFIGURED) {
+        return section.child(
+            text("Calendar needs a Google OAuth client: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env")
+                .font(k.ty.small)
+                .color(c.text_faint)
+                .wrap(),
+        );
+    }
+    if let Some(err) = &st.error {
+        section = section.child(text(err.clone()).font(k.ty.small).color(blocked_red().1).wrap());
+    }
+    if st.needs_sign_in || st.error.is_some() {
+        let label = if st.needs_sign_in { "Connect Google Calendar" } else { "Reconnect" };
+        section = section.child(
+            button(label).on_press(|s: &mut State| s.send(Command::SignIn(Source::Calendar))).build(k).key("calendar-sign-in"),
+        );
+        if s.events.is_empty() {
+            return section;
+        }
+    }
+
+    if let Some(next) = next_event(&s.events, s.now) {
+        section = section.child(next_meeting(next, s.now, k));
+    }
+    let mut list = col().key("agenda").w_full().max_h(320.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    let all_day: Vec<&CalEvent> = s.events.iter().filter(|e| e.all_day && !e.declined).collect();
+    if !all_day.is_empty() {
+        let names = all_day.iter().map(|e| e.title.as_str()).collect::<Vec<_>>().join(" · ");
+        list = list.child(text(format!("All day: {names}")).font(k.ty.small).color(c.text_muted).wrap().px(4.0));
+    }
+    let timed: Vec<&CalEvent> = s.events.iter().filter(|e| !e.all_day).collect();
+    if timed.iter().all(|e| e.end <= s.now || e.declined) && st.last_ok.is_some() {
+        list = list.child(text("No more meetings today").font(k.ty.small).color(c.text_faint).px(4.0));
+    }
+    for e in timed {
+        list = list.child(agenda_row(e, s.now, k));
+    }
+    section.child(list)
+}
+
+fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
+    let c = &k.c;
+    let soon = e.start - now <= 5 * 60;
+    let mut card = col()
+        .key("next-meeting")
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(k.radius.md)
+        .fill(c.layer_01)
+        .border(1.0, if soon { amber() } else { c.border_muted })
+        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber() } else { c.text_base }))
+        .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+        .child(text(time_range(e)).font(k.ty.small).color(c.text_faint));
+    if let Some(url) = &e.join_url {
+        let url = url.clone();
+        card = card.child(
+            button("Join")
+                .on_press_tx(move |_: &mut State, tx| {
+                    let _ = tx.open_url(&url);
+                })
+                .build(k)
+                .key("join-meeting"),
+        );
+    }
+    card
+}
+
+fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
+    let c = &k.c;
+    let past = e.end <= now;
+    let on_now = e.start <= now && now < e.end && !e.declined;
+    let mut title = text(e.title.clone()).font(k.ty.ui).color(if e.declined { c.text_faint } else { c.text_base }).truncate();
+    if e.declined {
+        title = title.strike(0, e.title.len(), None);
+    }
+    let url = e.url.clone();
+    let row_ = row()
+        .key(format!("event-{}", e.id))
+        .role("button")
+        .label(format!("{} {}", clock_of(e.start), e.title))
+        .w_full()
+        .px(4.0)
+        .py(3.0)
+        .gap(8.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .fill(if on_now { c.layer_01 } else { Color::TRANSPARENT })
+        .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber() } else { c.text_muted }).w(38.0))
+        .child(col().grow(1.0).shrink().w(0.0).child(title))
+        .on_press_tx(move |_: &mut State, tx| {
+            let _ = tx.open_url(&url);
+        });
+    let row_ = k.interactive(row_);
+    if past { row_.opacity(0.45) } else { row_ }
+}
+
+/// "14:05".
+fn clock_of(unix: i64) -> String {
+    Local.timestamp_opt(unix, 0).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// "14:00–14:30".
+fn time_range(e: &CalEvent) -> String {
+    format!("{}–{}", clock_of(e.start), clock_of(e.end))
 }
 
 fn note_row(n: &Note, k: &Kit) -> El {
@@ -135,7 +271,7 @@ fn shortcut_label(chord: &str) -> String {
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
     let c = &k.c;
-    let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing;
+    let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing || s.calendar.syncing;
     let mut status = row().key("sync-status").center_y().gap(10.0);
 
     for (src, st) in [(Source::GitHub, &s.github), (Source::Jira, &s.jira)] {
@@ -148,7 +284,7 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
         status = status.child(text("Finish signing in to Jira in your browser").font(k.ty.small).color(c.text_muted));
     } else if s.jira.needs_sign_in || s.jira.error.is_some() {
         let label = if s.jira.needs_sign_in { "Connect Jira" } else { "Reconnect Jira" };
-        status = status.child(button(label).on_press(|s: &mut State| s.send(Command::SignIn)).build(k).key("jira-sign-in"));
+        status = status.child(button(label).on_press(|s: &mut State| s.send(Command::SignIn(Source::Jira))).build(k).key("jira-sign-in"));
     }
     let synced = [("Jira", &s.jira), ("GitHub", &s.github)]
         .iter()
@@ -527,6 +663,36 @@ pub fn fixtures() -> Vec<Ticket> {
         t("ENROLY-6190", "Interview invitations respect risk-region config", "Awaiting Release", "In Progress", "Story", false),
         involved,
         t("ENROLY-6938", "Fix typo in deposit reminder email", "Released", "Done", "Bug", false),
+    ]
+}
+
+/// "Now" for headless scenes: 27 Nov 2026, 10:40 UTC.
+pub const FIXTURE_NOW: i64 = 1_795_782_000;
+
+/// Sample calendar events around `FIXTURE_NOW`.
+pub fn event_fixtures() -> Vec<CalEvent> {
+    let at = |mins: i64| FIXTURE_NOW + mins * 60;
+    let e = |id: &str, title: &str, start: i64, end: i64, join: Option<&str>| CalEvent {
+        id: id.into(),
+        title: title.into(),
+        start,
+        end,
+        all_day: false,
+        join_url: join.map(String::from),
+        url: format!("https://calendar.google.com/event?eid={id}"),
+        declined: false,
+    };
+    let mut declined = e("lunch-talk", "Lunch & learn: CDK patterns", at(140), at(200), None);
+    declined.declined = true;
+    let mut all_day = e("release", "Release freeze", at(-640), at(800), None);
+    all_day.all_day = true;
+    vec![
+        all_day,
+        e("standup", "Team standup", at(-70), at(-55), Some("https://meet.google.com/abc-defg-hij")),
+        e("refinement", "Backlog refinement", at(20), at(80), Some("https://meet.google.com/xyz-abcd-efg")),
+        declined,
+        e("one-to-one", "1:1 with Michael", at(260), at(290), Some("https://enroly.zoom.us/j/123")),
+        e("demo", "Sprint demo", at(350), at(410), None),
     ]
 }
 

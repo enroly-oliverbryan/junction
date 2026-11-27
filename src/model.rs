@@ -28,6 +28,38 @@ fn yes() -> bool {
     true
 }
 
+/// A calendar event today.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CalEvent {
+    pub id: String,
+    pub title: String,
+    /// Unix seconds. All-day events span local midnight to midnight.
+    pub start: i64,
+    pub end: i64,
+    pub all_day: bool,
+    /// Meet, Zoom or Teams link.
+    pub join_url: Option<String>,
+    /// The event in Google Calendar.
+    pub url: String,
+    /// I declined it.
+    pub declined: bool,
+}
+
+/// The meeting the countdown is about: the one on now, else the next one today. Skips all-day
+/// and declined events.
+pub fn next_event(events: &[CalEvent], now: i64) -> Option<&CalEvent> {
+    events.iter().filter(|e| !e.all_day && !e.declined && e.end > now).min_by_key(|e| (e.start, e.end))
+}
+
+/// "in 12m", "in 1h 5m", "now · 20m left".
+pub fn countdown(e: &CalEvent, now: i64) -> String {
+    let fmt = |secs: i64| {
+        let mins = (secs + 59) / 60;
+        if mins >= 60 { format!("{}h {}m", mins / 60, mins % 60) } else { format!("{mins}m") }
+    };
+    if e.start <= now { format!("now · {} left", fmt(e.end - now)) } else { format!("in {}", fmt(e.start - now)) }
+}
+
 /// A quick note from the global hotkey. Local only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -328,6 +360,41 @@ mod tests {
         assert_eq!(column_for(&ticket("ENROLY-1", "Blocked by vendor", "In Progress")), Column::Doing);
         assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do")), Column::Todo);
         assert_eq!(column_for(&ticket("ENROLY-1", "Epic Complete", "Done")), Column::Release);
+    }
+
+    fn ev(id: &str, start: i64, end: i64) -> CalEvent {
+        CalEvent {
+            id: id.into(),
+            title: id.into(),
+            start,
+            end,
+            all_day: false,
+            join_url: None,
+            url: String::new(),
+            declined: false,
+        }
+    }
+
+    #[test]
+    fn next_event_skips_past_all_day_and_declined() {
+        let mut all_day = ev("all-day", 0, 86_400);
+        all_day.all_day = true;
+        let mut declined = ev("declined", 1_000, 2_000);
+        declined.declined = true;
+        let events = [ev("past", 100, 500), all_day, declined, ev("later", 3_000, 4_000), ev("soon", 1_500, 2_500)];
+        assert_eq!(next_event(&events, 1_000).unwrap().id, "soon");
+        assert_eq!(next_event(&events, 2_000).unwrap().id, "soon", "on now");
+        assert_eq!(next_event(&events, 2_600).unwrap().id, "later");
+        assert!(next_event(&events, 5_000).is_none());
+    }
+
+    #[test]
+    fn countdown_text() {
+        let e = ev("x", 10_000, 13_600);
+        assert_eq!(countdown(&e, 10_000 - 720), "in 12m");
+        assert_eq!(countdown(&e, 10_000 - 3_900), "in 1h 5m");
+        assert_eq!(countdown(&e, 10_000 - 30), "in 1m");
+        assert_eq!(countdown(&e, 12_400), "now · 20m left");
     }
 
     #[test]

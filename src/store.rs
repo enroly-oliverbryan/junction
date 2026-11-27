@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{Note, PullRequest, Ticket};
+use crate::model::{CalEvent, Note, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -51,6 +51,11 @@ impl Store {
                  data       TEXT NOT NULL,
                  fetched_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS events (
+                 id         TEXT PRIMARY KEY,
+                 data       TEXT NOT NULL,
+                 fetched_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS notes (
                  id         INTEGER PRIMARY KEY AUTOINCREMENT,
                  text       TEXT NOT NULL,
@@ -81,6 +86,20 @@ impl Store {
         let mut stmt = self.conn.prepare("SELECT data FROM prs ORDER BY id")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
+    }
+
+    pub fn events(&self) -> rusqlite::Result<Vec<CalEvent>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM events")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut v: Vec<CalEvent> = rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect();
+        v.sort_by_key(|e| (e.start, e.end));
+        Ok(v)
+    }
+
+    /// Replaces today's events with this fetch's result and records the sync.
+    pub fn replace_events(&mut self, events: &[CalEvent], now: i64) -> rusqlite::Result<()> {
+        let rows = events.iter().map(|e| (e.id.as_str(), serde_json::to_string(e).expect("CalEvent serialises")));
+        self.replace("events", "id", "calendar", rows, now)
     }
 
     /// Replaces every ticket with this fetch's result and records the sync.

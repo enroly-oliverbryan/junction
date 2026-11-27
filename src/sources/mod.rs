@@ -2,5 +2,6 @@
 //! off the UI thread and writes the results to the store.
 
 pub mod github;
+pub mod google;
 pub mod jira;
 pub mod oauth;

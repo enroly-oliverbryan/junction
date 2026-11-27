@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::{PullRequest, Ticket};
+use crate::model::{CalEvent, PullRequest, Ticket};
 use crate::sources::github::GitHub;
+use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira};
 use crate::store::Store;
 
@@ -16,18 +17,21 @@ use crate::store::Store;
 const JIRA_EVERY: Duration = Duration::from_secs(120);
 /// One GraphQL query a minute: 60 of GitHub's 5,000 points an hour.
 const GITHUB_EVERY: Duration = Duration::from_secs(60);
+/// Today's agenda changes rarely; the countdown ticks locally.
+const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 
 pub enum Command {
     /// Refresh every source now.
     Sync,
-    /// Run the browser sign-in for Jira.
-    SignIn,
+    /// Run the browser sign-in for a source (Jira or Calendar).
+    SignIn(Source),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Jira,
     GitHub,
+    Calendar,
 }
 
 impl Source {
@@ -35,6 +39,7 @@ impl Source {
         match self {
             Source::Jira => "jira",
             Source::GitHub => "github",
+            Source::Calendar => "calendar",
         }
     }
 
@@ -42,6 +47,7 @@ impl Source {
         match self {
             Source::Jira => "Jira",
             Source::GitHub => "GitHub",
+            Source::Calendar => "Calendar",
         }
     }
 }
@@ -51,10 +57,11 @@ pub enum Event {
     Syncing(Source),
     Tickets { tickets: Vec<Ticket>, at: i64 },
     Prs { prs: Vec<PullRequest>, at: i64 },
+    Events { events: Vec<CalEvent>, at: i64 },
     Failed(Source, String),
-    /// Jira has no stored session.
-    NeedsSignIn,
-    SigningIn,
+    /// No stored session for this source.
+    NeedsSignIn(Source),
+    SigningIn(Source),
 }
 
 /// The UI's end of the worker.
@@ -71,7 +78,7 @@ pub fn spawn(store: Store, wake: rune::Waker) -> Link {
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
             let involved = involved_keys(&store.prs().unwrap_or_default());
-            rt.block_on(Worker { store, out: ev_tx, wake, jira: None, github: None, involved }.run(cmd_rx));
+            rt.block_on(Worker { store, out: ev_tx, wake, jira: None, github: None, calendar: None, involved }.run(cmd_rx));
         })
         .expect("spawn sync thread");
     Link { commands: cmd_tx, events: ev_rx }
@@ -92,6 +99,7 @@ struct Worker {
     wake: rune::Waker,
     jira: Option<Jira>,
     github: Option<GitHub>,
+    calendar: Option<Calendar>,
     involved: Vec<String>,
 }
 
@@ -104,6 +112,7 @@ impl Worker {
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
         let mut jira_tick = tokio::time::interval(JIRA_EVERY);
         let mut github_tick = tokio::time::interval(GITHUB_EVERY);
+        let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         // GitHub first: its pull requests decide which tickets Jira fetches.
         self.sync_github().await;
         github_tick.reset();
@@ -111,14 +120,21 @@ impl Worker {
             tokio::select! {
                 _ = github_tick.tick() => self.sync_github().await,
                 _ = jira_tick.tick() => self.sync_jira().await,
+                _ = calendar_tick.tick() => self.sync_calendar().await,
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
                         self.sync_github().await;
                         self.sync_jira().await;
+                        self.sync_calendar().await;
                         github_tick.reset();
                         jira_tick.reset();
+                        calendar_tick.reset();
                     }
-                    Some(Command::SignIn) => {
+                    Some(Command::SignIn(Source::Calendar)) => {
+                        self.sign_in_calendar().await;
+                        calendar_tick.reset();
+                    }
+                    Some(Command::SignIn(_)) => {
                         self.sign_in().await;
                         jira_tick.reset();
                     }
@@ -154,8 +170,44 @@ impl Worker {
         }
     }
 
+    async fn sync_calendar(&mut self) {
+        self.send(Event::Syncing(Source::Calendar));
+        if self.calendar.is_none() {
+            match Calendar::stored() {
+                Ok(Some(c)) => self.calendar = Some(c),
+                Ok(None) => return self.send(Event::NeedsSignIn(Source::Calendar)),
+                Err(e) => return self.fail(Source::Calendar, e.to_string()),
+            }
+        }
+        let result = self.calendar.as_mut().expect("set above").today().await;
+        match result {
+            Ok(events) => {
+                let at = chrono::Utc::now().timestamp();
+                if let Err(e) = self.store.replace_events(&events, at) {
+                    eprintln!("junction: store write failed: {e}");
+                }
+                self.send(Event::Events { events, at });
+            }
+            Err(e) => self.fail(Source::Calendar, e.to_string()),
+        }
+    }
+
+    async fn sign_in_calendar(&mut self) {
+        self.send(Event::SigningIn(Source::Calendar));
+        match Calendar::sign_in().await {
+            Ok(c) => {
+                self.calendar = Some(c);
+                self.sync_calendar().await;
+            }
+            Err(e) => {
+                self.fail(Source::Calendar, format!("sign-in: {e}"));
+                self.send(Event::NeedsSignIn(Source::Calendar));
+            }
+        }
+    }
+
     async fn sign_in(&mut self) {
-        self.send(Event::SigningIn);
+        self.send(Event::SigningIn(Source::Jira));
         match jira::sign_in().await {
             Ok(session) => match Jira::connect(session).await {
                 Ok(j) => {
@@ -166,7 +218,7 @@ impl Worker {
             },
             Err(e) => {
                 self.fail(Source::Jira, format!("sign-in: {e}"));
-                self.send(Event::NeedsSignIn);
+                self.send(Event::NeedsSignIn(Source::Jira));
             }
         }
     }
@@ -179,7 +231,7 @@ impl Worker {
                     Ok(j) => self.jira = Some(j),
                     Err(e) => return self.fail(Source::Jira, e.to_string()),
                 },
-                Ok(None) => return self.send(Event::NeedsSignIn),
+                Ok(None) => return self.send(Event::NeedsSignIn(Source::Jira)),
                 Err(e) => return self.fail(Source::Jira, e.to_string()),
             }
         }
