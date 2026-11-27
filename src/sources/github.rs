@@ -19,14 +19,16 @@ const FIELDS: &str = "number title url isDraft merged updatedAt headRefName merg
   author { login }
   repository { nameWithOwner }";
 
-/// The rollup state alone, or with every check (to find CodeRabbit's). Checks are only asked for
-/// on my open pull requests: on every search the query is heavy enough for GitHub to time out.
+/// The rollup state alone, or with the check suites and commit statuses behind it (to find
+/// CodeRabbit's, and to work out CI without superseded or cancelled runs). Suites, one per workflow
+/// run or app, stay few where a matrix makes hundreds of check runs. They're only asked for on my
+/// open pull requests: on every search the query is heavy enough for GitHub to time out.
 fn rollup(with_checks: bool) -> &'static str {
     if with_checks {
-        "commits(last: 1) { nodes { commit { statusCheckRollup { state
-          contexts(first: 100) { nodes { __typename
-            ... on CheckRun { name conclusion }
-            ... on StatusContext { context state } } } } } } }"
+        "commits(last: 1) { nodes { commit { statusCheckRollup { state }
+          status { contexts { context state } }
+          checkSuites(first: 50) { totalCount nodes { status conclusion app { slug }
+            checkRuns(first: 0) { totalCount } workflowRun { createdAt workflow { name } } } } } } }"
     } else {
         "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }"
     }
@@ -179,16 +181,15 @@ fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
     let title = n["title"].as_str().unwrap_or_default().to_string();
     let branch = n["headRefName"].as_str().unwrap_or_default().to_string();
     let author = n["author"]["login"].as_str().unwrap_or_default().to_string();
-    let rollup = &n["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
-    let ci = match rollup["state"].as_str() {
+    let commit = &n["commits"]["nodes"][0]["commit"];
+    let ci = ci_from_checks(commit).unwrap_or_else(|| match commit["statusCheckRollup"]["state"].as_str() {
         Some("SUCCESS") => Ci::Passing,
         Some("FAILURE" | "ERROR") => Ci::Failing,
         Some("PENDING" | "EXPECTED") => Ci::Pending,
         _ => Ci::None,
-    };
-    let coderabbit = rollup["contexts"]["nodes"].as_array().into_iter().flatten().find_map(|c| {
-        let name = c["name"].as_str().or(c["context"].as_str())?;
-        name.to_ascii_lowercase().contains("coderabbit").then(|| c["conclusion"].as_str().or(c["state"].as_str()).unwrap_or("PENDING").to_string())
+    });
+    let coderabbit = checks(commit).find_map(|(key, _, state)| {
+        key.1.to_ascii_lowercase().contains("coderabbit").then(|| state.unwrap_or("PENDING").to_string())
     });
     let review = match n["reviewDecision"].as_str() {
         Some("APPROVED") => Review::Approved,
@@ -223,6 +224,56 @@ fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
     })
 }
 
+/// A commit's checks as ((workflow, name), started, conclusion or state): a check suite per
+/// workflow run (named by its workflow) or app (named by the app), and the commit statuses. A
+/// conclusion of `None` means still running.
+fn checks(commit: &Value) -> impl Iterator<Item = ((&str, &str), &str, Option<&str>)> {
+    let suites = commit["checkSuites"]["nodes"].as_array().into_iter().flatten().filter_map(|s| {
+        let run = &s["workflowRun"];
+        // Apps (codecov, claude) leave an empty queued suite on every push when they don't run.
+        if run.is_null() && s["checkRuns"]["totalCount"].as_u64() == Some(0) {
+            return None;
+        }
+        let key = match run["workflow"]["name"].as_str() {
+            Some(workflow) => (workflow, workflow),
+            None => ("", s["app"]["slug"].as_str()?),
+        };
+        let conclusion = (s["status"].as_str() == Some("COMPLETED")).then(|| s["conclusion"].as_str().unwrap_or("NEUTRAL"));
+        Some((key, run["createdAt"].as_str().unwrap_or_default(), conclusion))
+    });
+    let statuses = commit["status"]["contexts"].as_array().into_iter().flatten().filter_map(|c| {
+        let state = c["state"].as_str().filter(|s| !matches!(*s, "PENDING" | "EXPECTED"));
+        Some((("", c["context"].as_str()?), "", state))
+    });
+    suites.chain(statuses)
+}
+
+/// CI from the checks, when they were fetched in full. GitHub's rollup counts a cancelled run as a
+/// failure, including one a newer run of the same workflow replaced (a concurrency group
+/// cancelling the older of two `pull_request` events), while the pull request page shows it grey.
+/// So only the newest run of each workflow counts, and cancelled ones don't.
+fn ci_from_checks(commit: &Value) -> Option<Ci> {
+    let suites = &commit["checkSuites"];
+    let fetched = suites["nodes"].as_array()?.len() as u64;
+    if suites["totalCount"].as_u64().is_some_and(|n| n > fetched) {
+        return None;
+    }
+    let mut newest: BTreeMap<(&str, &str), (&str, Ci)> = BTreeMap::new();
+    for (key, started, conclusion) in checks(commit) {
+        let state = match conclusion {
+            None => Ci::Pending,
+            Some("SUCCESS" | "SKIPPED" | "NEUTRAL") => Ci::Passing,
+            Some("CANCELLED" | "STALE") => Ci::None,
+            Some(_) => Ci::Failing,
+        };
+        if newest.get(&key).is_none_or(|(seen, _)| started >= *seen) {
+            newest.insert(key, (started, state));
+        }
+    }
+    let states: Vec<Ci> = newest.into_values().map(|(_, s)| s).collect();
+    Some([Ci::Failing, Ci::Pending, Ci::Passing].into_iter().find(|s| states.contains(s)).unwrap_or(Ci::None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,10 +284,11 @@ mod tests {
             "isDraft": false, "merged": false, "updatedAt": "2026-11-27T10:00:00Z", "headRefName": "feature/enroly-6781-x",
             "mergeable": "CONFLICTING", "reviewDecision": "CHANGES_REQUESTED", "author": {"login": author},
             "repository": {"nameWithOwner": "enroly/cas-shield"},
-            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": rollup, "contexts": {"nodes": [
-                {"__typename": "CheckRun", "name": "cas / build", "conclusion": "SUCCESS"},
-                {"__typename": "CheckRun", "name": "CodeRabbit", "conclusion": "NEUTRAL"}
-            ]}}}}]}
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": rollup}, "checkSuites": {"totalCount": 2, "nodes": [
+                {"status": "COMPLETED", "conclusion": rollup, "app": {"slug": "github-actions"}, "checkRuns": {"totalCount": 3},
+                    "workflowRun": {"createdAt": "2026-11-27T10:00:00Z", "workflow": {"name": "CI"}}},
+                {"status": "COMPLETED", "conclusion": "NEUTRAL", "app": {"slug": "coderabbitai"}, "checkRuns": {"totalCount": 1}, "workflowRun": null}
+            ]}}}]}
         })
     }
 
@@ -260,6 +312,42 @@ mod tests {
         let theirs = &prs[1];
         assert!(!theirs.mine);
         assert!(theirs.review_requested, "requested survives being seen again under reviewed");
+    }
+
+    fn suite(workflow: &str, created: &str, status: &str, conclusion: Option<&str>) -> Value {
+        json!({"status": status, "conclusion": conclusion, "app": {"slug": "github-actions"}, "checkRuns": {"totalCount": 1},
+            "workflowRun": {"createdAt": created, "workflow": {"name": workflow}}})
+    }
+
+    fn commit(suites: Vec<Value>) -> Value {
+        json!({"checkSuites": {"totalCount": suites.len(), "nodes": suites}})
+    }
+
+    #[test]
+    fn ci_ignores_cancelled_and_superseded_runs() {
+        let ci = |suites: Vec<Value>| ci_from_checks(&commit(suites));
+        let build = suite("CI", "2026-11-27T16:35:14Z", "COMPLETED", Some("SUCCESS"));
+        // A concurrency group cancelled the older run, and the newer one skipped (#8985).
+        let cancelled = suite("Release", "2026-11-27T16:35:14Z", "COMPLETED", Some("CANCELLED"));
+        let skipped = suite("Release", "2026-11-27T16:35:18Z", "COMPLETED", Some("SKIPPED"));
+        assert_eq!(ci(vec![build.clone(), cancelled.clone(), skipped]), Some(Ci::Passing));
+        assert_eq!(ci(vec![build.clone(), cancelled]), Some(Ci::Passing));
+        // A failure a newer run of the same workflow fixed, in either order.
+        let failed = suite("Test", "2026-11-27T10:00:00Z", "COMPLETED", Some("FAILURE"));
+        let fixed = suite("Test", "2026-11-27T11:00:00Z", "COMPLETED", Some("SUCCESS"));
+        assert_eq!(ci(vec![failed.clone(), fixed.clone()]), Some(Ci::Passing));
+        assert_eq!(ci(vec![fixed, failed.clone()]), Some(Ci::Passing));
+        assert_eq!(ci(vec![build.clone(), failed.clone()]), Some(Ci::Failing));
+        assert_eq!(ci(vec![failed, suite("Test", "2026-11-27T12:00:00Z", "IN_PROGRESS", None)]), Some(Ci::Pending));
+        // An app's empty queued suite is ignored; a commit status still counts.
+        let empty = json!({"status": "QUEUED", "conclusion": null, "app": {"slug": "codecov"}, "checkRuns": {"totalCount": 0}, "workflowRun": null});
+        assert_eq!(ci(vec![build.clone(), empty]), Some(Ci::Passing));
+        let mut with_status = commit(vec![build]);
+        with_status["status"] = json!({"contexts": [{"context": "vercel", "state": "ERROR"}]});
+        assert_eq!(ci_from_checks(&with_status), Some(Ci::Failing));
+        // Not fetched, or truncated: fall back to the rollup.
+        assert_eq!(ci_from_checks(&Value::Null), None);
+        assert_eq!(ci_from_checks(&json!({"checkSuites": {"totalCount": 51, "nodes": []}})), None);
     }
 
     /// Hits the real API: `cargo test live_github -- --ignored --nocapture`.
