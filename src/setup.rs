@@ -1,6 +1,7 @@
 //! Setup and Settings: one page with a section per integration. It's the whole window on first
-//! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which adds
-//! the quick note shortcut and the status-to-column map.
+//! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which splits
+//! into tabs: Customisation (the quick note shortcut, the status-to-column map) and Connections
+//! (the integrations).
 
 use rune::{Cx, El, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -15,6 +16,25 @@ use crate::sources::jira::{self, Site};
 use crate::sync::{Command, Source};
 use crate::view::button;
 use crate::{SourceStatus, State};
+
+/// The Settings page's tabs. First-run setup has none: it's only connections.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    Customisation,
+    Connections,
+}
+
+impl SettingsTab {
+    const ALL: [SettingsTab; 2] = [SettingsTab::Customisation, SettingsTab::Connections];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Customisation => "Customisation",
+            SettingsTab::Connections => "Connections",
+        }
+    }
+}
 
 /// Setup's form state: text being typed, open menus, and what the sources reported.
 pub struct Form {
@@ -33,6 +53,7 @@ pub struct Form {
     pub accounts: Option<Result<Vec<Account>, String>>,
     pub hotkey: ShortcutRecorderState,
     pub t3_installed: bool,
+    pub tab: SettingsTab,
 }
 
 impl Form {
@@ -49,6 +70,7 @@ impl Form {
             accounts: None,
             hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
             t3_installed: false,
+            tab: SettingsTab::default(),
         }
     }
 }
@@ -175,15 +197,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .max_w(680.0)
         .gap(20.0)
-        .child(col().gap(6.0).child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base)).child(text(intro).font(k.ty.ui).color(c.text_muted).wrap()))
-        .child(jira_section(s, &k, &mut layer))
-        .child(github_section(s, &k, &mut layer))
-        .child(calendar_section(s, &k))
-        .child(t3_section(s, &k));
+        .child(col().gap(6.0).child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base)).child(text(intro).font(k.ty.ui).color(c.text_muted).wrap()));
+    let tab = if first_run { SettingsTab::Connections } else { s.form.tab };
     if !first_run {
-        page = page.child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer));
+        page = page.child(tabs(tab, &k));
     }
-    page = page.child(footer(s, first_run, &k));
+    let panel = col().key(PANEL).w_full().gap(20.0);
+    let panel = match tab {
+        SettingsTab::Customisation => panel.child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer)),
+        SettingsTab::Connections => panel
+            .child(jira_section(s, &k, &mut layer))
+            .child(github_section(s, &k, &mut layer))
+            .child(calendar_section(s, &k))
+            .child(t3_section(s, &k)),
+    };
+    page = page.child(panel).child(footer(s, first_run, &k));
 
     let body = col()
         .key("setup")
@@ -201,6 +229,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(row().w_full().justify_center().px(24.0).pb(32.0).child(page)),
         );
     rune_kit::root(body, layer)
+}
+
+/// The tab's content, which the tabs control.
+const PANEL: &str = "settings-panel";
+
+fn tabs(tab: SettingsTab, k: &Kit) -> El {
+    let labels = SettingsTab::ALL.map(SettingsTab::label);
+    let selected = SettingsTab::ALL.iter().position(|t| *t == tab);
+    let mut control = SegmentedControl::new(&labels, selected).label("Settings").as_tabs().fit();
+    for i in 0..SettingsTab::ALL.len() {
+        control = control.controls(i, PANEL);
+    }
+    let control = control
+        .on_pick(|s: &mut State, i, _| {
+            s.form.tab = SettingsTab::ALL[i];
+            s.form.open = None;
+        })
+        .build(k)
+        .key("settings-tabs");
+    left(control)
 }
 
 /// One integration: a title with its state on the right, then its controls.

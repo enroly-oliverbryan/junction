@@ -752,7 +752,15 @@ mod tests {
             }
         };
         tap(&mut rt, "open-settings");
-        assert!(rt.state.settings_open && rt.find("setup-columns").is_some());
+        assert!(rt.state.settings_open && rt.find("setup-columns").is_some(), "opens on Customisation");
+        assert!(rt.find("setup-jira").is_none());
+        let (x, y) = rt.find("segment1").expect("Connections tab");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("setup-jira").is_some() && rt.find("setup-columns").is_none());
         tap(&mut rt, "settings-done");
         assert!(!rt.state.settings_open && rt.find("board").is_some());
     }
