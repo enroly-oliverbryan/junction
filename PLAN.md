@@ -8,7 +8,7 @@ v1 is a **read-only work dashboard**. Acting on items (approving, transitioning,
 
 ## Constraints
 
-- Single user (me) for now: hardcoded choices are fine, no onboarding, no multi-tenant config. Opening it to other users is planned for later (see [Later](#later)); until then, new hardcoding is fine but keep it in one place so it can become a setting.
+- Single user (me) for now: hardcoded choices are fine, no onboarding, no multi-tenant config. Opening it to Enroly colleagues is planned as [M7](#m7---open-to-enroly-colleagues); until then, new hardcoding is fine but keep it in one place so it can become a setting.
 - macOS only.
 - Dark mode only.
 - Built with Rust + [Rune](https://github.com/anomalyco/rune). See `AGENTS.md`.
@@ -129,9 +129,48 @@ All sources also refresh immediately when the Sync button is pressed.
 ### M6 - App bundle
 - Release `.app` built with Rune's `scripts/mac-app`, signed with a stable identity so Keychain "Always Allow" survives rebuilds, launch at login. Details in `todo.md`.
 
+### M7 - Open to Enroly colleagues
+Make Junction usable by other Enroly engineers. Decisions:
+
+- **Audience:** Enroly colleagues first (same Jira site, GitHub org, Google Workspace). Enroly values stay as defaults; account-specific values become settings. Other companies are out of scope.
+- **Distribution:** build from source (`scripts/create-signing-identity` + `scripts/install-app`). No notarized DMG, no Apple Developer account.
+- **Configuration:** in-app onboarding plus a Settings window. No `.env`, no config file.
+- **Required integrations:** Jira and GitHub. Calendar and T3 are optional and the UI hides them when not connected.
+- **Google OAuth:** each user brings their own Desktop OAuth client, set up through in-app instructions.
+- **Repo location:** undecided (stay on `hex248` or move to the Enroly org). Out of scope here.
+
+#### 1. Settings foundation
+- One `Settings` struct holding everything hardcoded today:
+  - `jira.rs`: Atlassian site (the `"enroly"` URL match), project key and sprint filter in `jql()`, `FLAGGED_FIELD`.
+  - `github.rs`: `ACCOUNT`.
+  - `model.rs`: the `ENROLY-` ticket-key pattern (`ticket_keys`), status-to-column mapping (`column_for`).
+  - `quick_note.rs`: `HOTKEY`.
+- Non-secret values in a `settings` table in `junction.db`; secrets (Google client ID/secret) in the Keychain via `oauth.rs`.
+- Defaults reproduce today's behaviour, so the existing install keeps working unchanged.
+- Flagged field: look up the field id by name ("Flagged") from the site's field list instead of a setting.
+
+#### 2. Onboarding
+Shown on first run, and when a required integration was never set up.
+- **Jira:** run the MCP OAuth, pick the site from `getAccessibleAtlassianResources` (default: the Enroly site), set the project key, choose sprint (`sprint in openSprints()`) or kanban (no sprint filter).
+- **GitHub:** check `gh` is installed and logged in, pick an account from `gh auth status`. If not, show the install/login command and a retry button.
+- **Calendar (skippable):** step-by-step Google Cloud setup (create a project, enable the Calendar API, OAuth consent screen, Desktop app client, the `calendar.events.readonly` scope), then fields for the client ID and secret, then sign in.
+- **T3 (skippable):** auto-detected from `~/.t3/userdata/statev2.sqlite`; the step is a toggle.
+
+#### 3. Settings window
+- Everything from onboarding, editable later.
+- **Status-to-column map:** list the Jira statuses seen in fetched tickets, each with a column picker. Unmapped statuses keep the `statusCategory` fallback.
+- **Ticket-key pattern:** derived from the project key.
+- **Quick note hotkey:** rebindable. Check first that Rune's `global_shortcut` can be re-registered at runtime with an arbitrary binding.
+- A required integration that later loses auth (expired token, `gh` logged out) shows a banner with a reconnect button rather than sending the user back to onboarding.
+
+#### 4. Build-from-source polish
+- Remove the compile-time `.env` path and `GOOGLE_CLIENT_*` env reading in `google.rs` (keep an env override for development only if useful).
+- README install guide: Rust toolchain (Rune's pinned version), `rune-cli`, `gh`, `scripts/create-signing-identity`, `scripts/install-app`.
+- Update Constraints above (drop "single user" and "work accounts only"), `AGENTS.md`, and the sign-in copy that mentions `.env` (`view.rs`, `google.rs` `NOT_CONFIGURED`).
+- Test fixtures keep their `ENROLY` sample data.
+
 ## Later
 
-- **Open to other users.** In-app setup for each connection (instructions plus input fields, stored in the Keychain instead of `.env`; for Google, how to create the Cloud project and Desktop OAuth client), and settings for what's hardcoded today: Atlassian site, `gh` account, Jira project key and ticket-key pattern, status-to-column mapping, Flagged field id, quick note hotkey. Details in `todo.md`.
 - Command-center actions: launch a T3/Claude session from a ticket, approve PRs, transition Jira tickets.
 - Alternative layouts (dashboard grid, sidebar + views).
 - Keyboard navigation and a command palette.

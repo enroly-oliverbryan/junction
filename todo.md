@@ -3,20 +3,11 @@
 ## Next
 
 - display feature environment name on card and card & feature environment deployment link in details pane
+- tickets with merge conflicts should be in "Needs me"
 
-## Later: open to other users
+## Next after that: open to Enroly colleagues
 
-Junction is built for one person; `PLAN.md`'s constraints say "single user, hardcoded choices are fine, no onboarding". Opening it up means:
-
-- **Connections set up in the app.** Each integration gets a setup screen with instructions and input fields, stored in the Keychain instead of `.env`.
-  - Google Calendar: step-by-step Google Cloud setup (project, enable the Calendar API, OAuth consent screen, Desktop app client, the `calendar.events.readonly` scope), then fields for the client ID and secret.
-  - Jira: pick the Atlassian site instead of matching "enroly".
-  - GitHub: pick the `gh` account instead of `enroly-oliverbryan`.
-- **Hardcoded choices to make settings:**
-  - Jira project key (`ENROLY`) and the ticket-key pattern used for linking.
-  - The status-to-column mapping and the Flagged field id (`customfield_10026`).
-  - The quick note hotkey (⌃N).
-- **Update `PLAN.md`'s constraints** once this starts.
+Planned as M7 in `PLAN.md`: settings foundation, onboarding, Settings window, build-from-source polish. Not started.
 
 ## Gaps
 
