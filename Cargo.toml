@@ -1,0 +1,40 @@
+[package]
+name = "junction"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+
+# Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9791b53b6922cea4eb277cc430d773da435e07c2" }
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+[dev-dependencies]
+async-trait = "0.1.92"
+dotenvy = "0.15.7"
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
+rmcp = { version = "3.12.0", default-features = false, features = ["client", "auth", "transport-streamable-http-client-reqwest"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+
+# Spike only (examples/spike_hotkey.rs): Rune has no public global cursor-position query.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }
