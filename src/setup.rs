@@ -5,8 +5,8 @@
 
 use rune::{Cx, El, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    ColorPicker, Divider, Field, Hsv, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner,
-    Switch, TextInput,
+    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner,
+    Switch, TextInput, glyphs,
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
@@ -160,6 +160,15 @@ impl State {
         }
     }
 
+    /// Closes Settings (the close button, Escape). Everything else saved as it changed; a project
+    /// key still being typed saves now if it's valid, and goes back to the saved one if not.
+    pub fn close_settings(&mut self) {
+        self.commit_project();
+        self.form.project = TextEdit::new(&self.settings.jira_project);
+        self.form.open = None;
+        self.settings_open = false;
+    }
+
     /// Opens Settings (or brings setup up to date), asking `gh` for its accounts again.
     pub fn open_settings(&mut self) {
         self.settings_open = true;
@@ -256,11 +265,25 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         ("Settings", "Changes apply straight away.")
     };
 
-    let mut page = col()
-        .w_full()
-        .max_w(680.0)
-        .gap(20.0)
-        .child(col().gap(6.0).child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base)).child(text(intro).font(k.ty.ui).color(c.text_muted).wrap()));
+    let heading = col()
+        .grow(1.0)
+        .shrink()
+        .gap(6.0)
+        .child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base))
+        .child(text(intro).font(k.ty.ui).color(c.text_muted).wrap());
+    let mut head = row().w_full().items_start().gap(12.0).child(heading);
+    if !first_run {
+        head = head.child(
+            IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Close settings")
+                .help("Close (Esc)")
+                .on_press(|s: &mut State| s.close_settings())
+                .build(&k)
+                .key("settings-close"),
+        );
+    }
+    let mut page = col().w_full().max_w(680.0).gap(20.0).child(head);
     let tab = if first_run { SettingsTab::Connections } else { s.form.tab };
     if !first_run {
         page = page.child(tabs(tab, &k));
@@ -276,7 +299,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(calendar_section(s, &k))
             .child(t3_section(s, &k)),
     };
-    page = page.child(panel).child(footer(s, first_run, &k));
+    page = page.child(panel);
+    if first_run {
+        page = page.child(footer(s, &k));
+    }
 
     let body = col()
         .key("setup")
@@ -733,16 +759,13 @@ fn toggle(s: &mut State, key: &str) {
     s.form.open = if s.form.open.as_deref() == Some(key) { None } else { Some(key.to_string()) };
 }
 
-fn footer(s: &State, first_run: bool, k: &Kit) -> El {
+/// First-run setup's Finish button, with why it can't finish yet.
+fn footer(s: &State, k: &Kit) -> El {
     let mut r = row().w_full().center_y().justify_end().gap(12.0);
-    if first_run {
-        if let Some(why) = setup_blocker(s) {
-            r = r.child(note(why, k));
-        }
-        r.child(button("Finish setup").disabled(setup_blocker(s).is_some()).on_press(|s: &mut State| s.finish_setup()).build(k).key("finish-setup"))
-    } else {
-        r.child(button("Done").on_press(|s: &mut State| s.finish_setup()).build(k).key("settings-done"))
+    if let Some(why) = setup_blocker(s) {
+        r = r.child(note(why, k));
     }
+    r.child(button("Finish setup").disabled(setup_blocker(s).is_some()).on_press(|s: &mut State| s.finish_setup()).build(k).key("finish-setup"))
 }
 
 #[cfg(test)]

@@ -387,7 +387,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         return true;
     }
     if ev.key == rune::Key::Escape && s.settings_open && s.settings.ready() && s.form.open.is_none() {
-        s.settings_open = false;
+        s.close_settings();
         return true;
     }
     if ev.is_command('r') {
@@ -639,6 +639,21 @@ mod tests {
     }
 
     #[test]
+    fn closing_settings_saves_a_project_key_still_being_typed() {
+        let mut s = init();
+        s.settings_open = true;
+        s.form.project = rune::TextEdit::new("cas");
+        s.close_settings();
+        assert_eq!(s.settings.jira_project, "CAS");
+        assert!(!s.settings_open);
+
+        s.form.project = rune::TextEdit::new("not a key!");
+        s.close_settings();
+        assert_eq!(s.settings.jira_project, "CAS", "an invalid key isn't saved");
+        assert_eq!(s.form.project.text, "CAS", "the field goes back to the saved key");
+    }
+
+    #[test]
     fn sync_failure_keeps_tickets_and_shows_the_error() {
         let mut rt = runtime(scene_board);
         let n = rt.state.tickets.len();
@@ -776,8 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_open_from_the_toolbar_and_close_with_done() {
-        // Tall enough that Done, at the end of the page, is on screen.
+    fn settings_open_from_the_toolbar_and_close_from_the_top_right() {
         let mut s = init();
         scene_board(&mut s);
         let mut rt = Runtime::new(s, view::view, (1480.0, 2600.0), Env { system_dark: true, scale: 2.0 });
@@ -800,7 +814,8 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.find("setup-jira").is_some() && rt.find("setup-columns").is_none());
-        tap(&mut rt, "settings-done");
+        assert!(rt.find("settings-done").is_none(), "no Done button: changes save as they're made");
+        tap(&mut rt, "settings-close");
         assert!(!rt.state.settings_open && rt.find("board").is_some());
     }
 
