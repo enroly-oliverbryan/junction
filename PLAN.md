@@ -117,9 +117,10 @@ Pinned channel messages show in the detail pane / channel view and only enter Ne
 
 ## Quick notes
 
-- A system-wide hotkey (`App::global_shortcut`) opens a small note box near the cursor, like sticky notes.
+- A system-wide hotkey, ⌃N (`App::global_shortcut`), opens a small note box near the cursor, like sticky notes. It is kept inside the display the cursor is on.
 - Enter saves and dismisses, Escape cancels.
-- Notes appear in a notes list in the main window, where they can be marked done or deleted.
+- Notes appear in the main window's left sidebar (⇧⌘B toggles it), where they can be marked done or deleted. Open notes first, newest first. The calendar (M4) goes at the bottom of the same sidebar.
+- Closing the main window hides it and keeps the app running so the hotkey still works; the Dock icon brings it back.
 - Notes are stored in SQLite, local only.
 
 ## Architecture (initial)
