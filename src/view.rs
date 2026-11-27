@@ -3,7 +3,7 @@
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
-use rune::{Color, Cx, El, ScrollSpec, col, el, oklch, row, text};
+use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
@@ -14,6 +14,13 @@ use crate::sources::google;
 use crate::quick_note;
 use crate::sync::{Command, Source};
 use crate::{Selected, SourceStatus, State};
+
+/// Arrow out of a box: opens something outside Junction.
+static OPEN_EXTERNAL: Icon = Icon {
+    name: "junction-open-external",
+    view: 16.0,
+    body: r#"<path d="M9 3.5H12.5V7M12.5 3.5L7.5 8.5M11 9.5V12.5H3.5V5H6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
 
 const COLUMN_MIN: f32 = 150.0;
 /// Pull requests listed on a ticket card before "+N more".
@@ -546,17 +553,35 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint));
         for pr in prs {
             let id = pr.id.clone();
-            let row_ = col()
+            let url = pr.url.clone();
+            let open = IconButton::new(&OPEN_EXTERNAL)
+                .variant(IconButtonVariant::GhostMuted)
+                .label(format!("Open #{} on GitHub", pr.number))
+                .help("Open on GitHub")
+                .on_press_tx(move |_: &mut State, tx| {
+                    let _ = tx.open_url(&url);
+                })
+                .build(k)
+                .key(format!("open-pr-{}", pr.id));
+            let info = col()
+                .grow(1.0)
+                .shrink()
+                .w(0.0)
+                .gap(4.0)
+                .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                .child(pr_state(pr, k));
+            let row_ = row()
                 .key(format!("detail-pr-{}", pr.id))
                 .role("button")
                 .label(format!("#{} {}", pr.number, pr.title))
                 .w_full()
+                .items_start()
                 .padding(8.0)
-                .gap(4.0)
+                .gap(6.0)
                 .radius(k.radius.sm)
                 .border(1.0, c.border_muted)
-                .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                .child(pr_state(pr, k))
+                .child(info)
+                .child(open)
                 .on_press(move |s: &mut State| s.select(&id));
             list = list.child(k.interactive(row_));
         }

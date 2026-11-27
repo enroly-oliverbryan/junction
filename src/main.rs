@@ -449,6 +449,21 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_detail_pr_has_a_one_click_open_button() {
+        let mut rt = runtime(scene_detail);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = rt.find("open-pr-enroly/cas-shield#8985").expect("open button on the PR row");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"), "opening the PR doesn't also select it");
+    }
+
+    #[test]
     fn a_ticket_leaving_the_sprint_closes_its_detail() {
         let mut rt = runtime(scene_detail);
         rt.state.apply(Event::Tickets { tickets: vec![], at: 1 });
