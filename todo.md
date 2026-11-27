@@ -2,13 +2,7 @@
 
 ## Next
 
-- **App bundle.** Junction only runs through `cargo run`. Build a release `.app` so it can run all day and launch at login.
-  - A stable signature also fixes the Keychain prompt on every rebuild: "Always Allow" is tied to the binary's signature, and debug builds are re-signed each time.
-  - Rune ships `scripts/mac-app` for this (in the Rune checkout under `~/.cargo/git/checkouts/rune-*/9791b53/scripts/`; docs in `scripts/mac-app.md` and the "Relaunching a Mac app" section of `crates/rune/README.md`). It installs `~/Applications/NAME.app` from a release binary and relaunches it in place.
-  - The `rune-mac` crate holds the app side: `launch()` first in `main`, `remember_frame()` / `saved_size()` to keep the window's position and size.
-  - Sign with `MAC_APP_SIGN="<identity>"`. There's no code-signing identity on this machine yet; a self-signed one needs adding to the login keychain (asks for the Mac password).
-  - Launch at login still to decide.
-  - Check a Finder launch still finds `.env` (its path is baked in at compile time from `CARGO_MANIFEST_DIR`) and `gh` (looked up at `/opt/homebrew/bin` first).
+- **App icon.** The bundle has none; `scripts/install-app` passes extra args to `mac-app`, so add `--icon assets/icon.icns` once there is one.
 
 ## Later: open to other users
 
