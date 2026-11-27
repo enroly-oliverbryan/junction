@@ -1,0 +1,614 @@
+//! Setup and Settings: one page with a section per integration. It's the whole window on first
+//! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which adds
+//! the quick note shortcut and the status-to-column map.
+
+use rune::{Cx, El, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, row, text};
+use rune_kit::{
+    Divider, Field, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner, Switch, TextInput,
+};
+
+use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
+use crate::settings::{Settings, valid_project_key};
+use crate::sources::github::{self, Account};
+use crate::sources::google;
+use crate::sources::jira::{self, Site};
+use crate::sync::{Command, Source};
+use crate::view::button;
+use crate::{SourceStatus, State};
+
+/// Setup's form state: text being typed, open menus, and what the sources reported.
+pub struct Form {
+    pub project: TextEdit,
+    pub google_id: TextEdit,
+    pub google_secret: TextEdit,
+    pub google_error: Option<String>,
+    /// The Google client ID in use (None: none saved).
+    pub google_client: Option<String>,
+    /// Showing the steps and fields to swap the saved client for another.
+    pub replace_client: bool,
+    /// The `Select` that's open, by key.
+    pub open: Option<String>,
+    pub sites: Vec<Site>,
+    /// None until `gh` answered.
+    pub accounts: Option<Result<Vec<Account>, String>>,
+    pub hotkey: ShortcutRecorderState,
+    pub t3_installed: bool,
+}
+
+impl Form {
+    pub fn new(settings: &Settings) -> Form {
+        Form {
+            project: TextEdit::new(&settings.jira_project),
+            google_id: TextEdit::new(""),
+            google_secret: TextEdit::new(""),
+            google_error: None,
+            google_client: None,
+            replace_client: false,
+            open: None,
+            sites: Vec::new(),
+            accounts: None,
+            hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
+            t3_installed: false,
+        }
+    }
+}
+
+impl State {
+    /// Changes the settings, saves them and tells the sync worker.
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        let before = self.settings.clone();
+        f(&mut self.settings);
+        if self.settings == before {
+            return;
+        }
+        let json = self.settings.to_json();
+        self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
+        let next = self.settings.clone();
+        self.send(Command::Settings(next));
+    }
+
+    /// Takes the project key field's text when it's a valid key.
+    fn commit_project(&mut self) {
+        let key = self.form.project.text.trim().to_ascii_uppercase();
+        if valid_project_key(&key) {
+            self.update_settings(|s| s.jira_project = key);
+        }
+    }
+
+    /// Opens Settings (or brings setup up to date), asking `gh` for its accounts again.
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.refresh_setup();
+    }
+
+    /// What setup shows that isn't pushed by the worker: `gh`'s accounts, T3, the Google client.
+    pub fn refresh_setup(&mut self) {
+        self.send(Command::GhAccounts);
+        if crate::live() {
+            self.form.t3_installed = crate::sources::t3::installed();
+            self.form.google_client = google::client_id();
+        }
+    }
+
+    fn finish_setup(&mut self) {
+        self.commit_project();
+        if setup_blocker(self).is_none() {
+            self.update_settings(|s| s.onboarded = true);
+            self.settings_open = false;
+            self.form.open = None;
+        }
+    }
+
+    /// Jira listed its sites: keep them, and pick the suggested one if none is picked.
+    pub fn got_sites(&mut self, sites: Vec<Site>) {
+        if self.settings.jira_site.is_none()
+            && let Some(site) = jira::default_site(&sites)
+        {
+            let url = site.url.clone();
+            self.update_settings(|s| s.jira_site = Some(url));
+        }
+        self.form.sites = sites;
+    }
+
+    /// `gh` answered: keep its accounts, and pick the active one if none is picked.
+    pub fn got_accounts(&mut self, accounts: Result<Vec<Account>, String>) {
+        if self.settings.github_account.is_none()
+            && let Ok(list) = &accounts
+            && let Some(a) = list.first()
+        {
+            let login = a.login.clone();
+            self.update_settings(|s| s.github_account = Some(login));
+        }
+        self.form.accounts = Some(accounts);
+    }
+
+    fn save_google_client(&mut self) {
+        match google::save_client(&self.form.google_id.text, &self.form.google_secret.text) {
+            Ok(signed_in) => {
+                self.form.google_client = Some(self.form.google_id.text.trim().to_string());
+                self.form.google_id = TextEdit::new("");
+                self.form.google_secret = TextEdit::new("");
+                self.form.google_error = None;
+                self.form.replace_client = false;
+                self.calendar.error = None;
+                self.send(if signed_in { Command::Sync } else { Command::SignIn(Source::Calendar) });
+            }
+            Err(e) => self.form.google_error = Some(e.to_string()),
+        }
+    }
+
+    /// Swaps the global quick note shortcut: registers the new one before releasing the old, so
+    /// a refused chord keeps the old one working.
+    fn change_hotkey(&mut self, next: Option<&Shortcut>, _: &mut Tx) -> Result<(), ShortcutError> {
+        self.register_hotkey(next)?;
+        let value = next.map(|s| s.to_string()).unwrap_or_default();
+        self.update_settings(|s| s.hotkey = value);
+        Ok(())
+    }
+}
+
+/// Why setup can't finish yet, if it can't.
+fn setup_blocker(s: &State) -> Option<&'static str> {
+    if s.settings.jira_site.is_none() {
+        Some("Connect Jira to continue")
+    } else if !valid_project_key(&s.settings.jira_project) {
+        Some("Enter a Jira project key")
+    } else if s.settings.github_account.is_none() {
+        Some("Pick a GitHub account to continue")
+    } else {
+        None
+    }
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let k = Kit::neutral(true);
+    let c = &k.c;
+    let mut layer = Vec::new();
+    let first_run = !s.settings.ready();
+    let (title, intro) = if first_run {
+        ("Set up Junction", "Junction needs Jira and GitHub. Calendar and T3 Code are optional, and everything here can be changed later in Settings.")
+    } else {
+        ("Settings", "Changes apply straight away.")
+    };
+
+    let mut page = col()
+        .w_full()
+        .max_w(680.0)
+        .gap(20.0)
+        .child(col().gap(6.0).child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base)).child(text(intro).font(k.ty.ui).color(c.text_muted).wrap()))
+        .child(jira_section(s, &k, &mut layer))
+        .child(github_section(s, &k, &mut layer))
+        .child(calendar_section(s, &k))
+        .child(t3_section(s, &k));
+    if !first_run {
+        page = page.child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer));
+    }
+    page = page.child(footer(s, first_run, &k));
+
+    let body = col()
+        .key("setup")
+        .w_full()
+        .h_full()
+        .fill(c.bg_base)
+        .child(el().w_full().h(cx.titlebar_inset().max(28.0)).window_drag())
+        .child(
+            col()
+                .key("setup-scroll")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(row().w_full().justify_center().px(24.0).pb(32.0).child(page)),
+        );
+    rune_kit::root(body, layer)
+}
+
+/// One integration: a title with its state on the right, then its controls.
+fn section(key: &str, title: &str, state: Option<(String, rune::Color)>, k: &Kit) -> El {
+    let c = &k.c;
+    let mut head = row().w_full().center_y().justify_between().child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base));
+    if let Some((label, color)) = state {
+        head = head.child(text(label).font(k.ty.small_medium).color(color));
+    }
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .padding(16.0)
+        .gap(14.0)
+        .radius(k.radius.md)
+        .fill(c.layer_01)
+        .border(1.0, c.border_muted)
+        .child(head)
+}
+
+/// Keeps a button at its own width inside a column.
+fn left(e: El) -> El {
+    row().child(e)
+}
+
+fn note(msg: impl Into<String>, k: &Kit) -> El {
+    text(msg.into()).font(k.ty.caption()).color(k.c.text_muted).wrap()
+}
+
+fn error(msg: impl Into<String>, k: &Kit) -> El {
+    text(msg.into()).font(k.ty.caption()).color(crate::view::red()).wrap()
+}
+
+/// A shell command to copy, in the code face.
+fn command(cmd: &str, k: &Kit) -> El {
+    el().px(8.0).py(4.0).radius(k.radius.sm).fill(k.c.layer_02).child(
+        text(cmd.to_owned()).font(k.ty.mono).color(k.c.text_base).selectable(true).selection_color(k.selection()),
+    )
+}
+
+fn connected() -> Option<(String, rune::Color)> {
+    Some(("Connected".into(), crate::view::green()))
+}
+
+fn jira_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let st: &SourceStatus = &s.jira;
+    let state = if !s.form.sites.is_empty() || st.last_ok.is_some() {
+        connected()
+    } else if st.signing_in {
+        Some(("Signing in".into(), k.c.text_muted))
+    } else {
+        Some(("Not connected".into(), k.c.text_faint))
+    };
+    let mut sec = section("setup-jira", "Jira", state, k);
+    if let Some(err) = &st.error {
+        sec = sec.child(error(err.clone(), k));
+    }
+    if s.form.sites.is_empty() {
+        if st.signing_in {
+            return sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Finish signing in to Atlassian in your browser", k)));
+        }
+        if st.needs_sign_in || st.error.is_some() {
+            return sec.child(note("Sign in with your Atlassian account. Junction reads Jira through Atlassian's MCP server and keeps the sign-in in your Keychain.", k)).child(left(
+                button("Connect Jira").on_press(|s: &mut State| s.send(Command::SignIn(Source::Jira))).build(k).key("jira-sign-in")),
+            );
+        }
+        return sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Connecting to Jira", k)));
+    }
+
+    // Site: a menu when the account reads more than one.
+    let site_label = |site: &Site| site.url.trim_start_matches("https://").to_string();
+    let current = s.settings.jira_site.as_deref().and_then(|u| s.form.sites.iter().find(|x| x.url == u)).map(site_label);
+    let site = if s.form.sites.len() == 1 {
+        text(site_label(&s.form.sites[0])).font(k.ty.ui).color(k.c.text_base)
+    } else {
+        let labels: Vec<String> = s.form.sites.iter().map(site_label).collect();
+        let sites = s.form.sites.clone();
+        Select::new("jira-site", &labels)
+            .current(current.as_deref())
+            .placeholder("Pick a site")
+            .label("Atlassian site")
+            .open(s.form.open.as_deref() == Some("jira-site"))
+            .on_toggle(|s: &mut State| toggle(s, "jira-site"))
+            .on_close(|s: &mut State| s.form.open = None)
+            .on_choose(move |s: &mut State, label: &str, _: &mut Tx| {
+                let url = sites.iter().find(|x| site_label(x) == label).map(|x| x.url.clone());
+                s.form.open = None;
+                s.update_settings(|st| st.jira_site = url);
+            })
+            .build(k, layer)
+    };
+    let project_ok = valid_project_key(s.form.project.text.trim().to_ascii_uppercase().as_str());
+    let project = TextInput::new(&s.form.project)
+        .label("Project key")
+        .placeholder("ENROLY")
+        .width(Some(200.0))
+        .invalid(!project_ok)
+        .on_edit(|s: &mut State| &mut s.form.project)
+        .on_submit(|s: &mut State, _| s.commit_project())
+        .on_blur(|s: &mut State, _| s.commit_project())
+        .build(k)
+        .key("jira-project");
+    let project_help = if project_ok {
+        format!("Tickets come from this project, and pull requests and sessions link to tickets by key ({}-123).", s.form.project.text.trim().to_ascii_uppercase())
+    } else {
+        "A project key is letters, digits or underscores, starting with a letter".into()
+    };
+    let board = SegmentedControl::new(&["Scrum", "Kanban"], Some(if s.settings.jira_sprints { 0 } else { 1 }))
+        .label("Board type")
+        .on_pick(|s: &mut State, i: usize, _: &mut Tx| s.update_settings(|st| st.jira_sprints = i == 0))
+        .build(k)
+        .key("jira-board");
+    sec.child(Field::new().label("Site").control(site).build(k))
+        .child(Field::new().label("Project").control(project).suffix(project_help).build(k))
+        .child(Field::new().label("Board").control(board).suffix("Scrum shows the project's open sprints. Kanban shows every open ticket in the project.").build(k))
+}
+
+fn github_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let state = match (&s.form.accounts, &s.settings.github_account) {
+        (Some(Ok(list)), Some(a)) if list.iter().any(|x| &x.login == a) => connected(),
+        (None, _) => Some(("Checking".into(), k.c.text_muted)),
+        _ => Some(("Not connected".into(), k.c.text_faint)),
+    };
+    let mut sec = section("setup-github", "GitHub", state, k);
+    let retry = || left(button("Check again").on_press(|s: &mut State| s.send(Command::GhAccounts)).build(k).key("gh-retry"));
+    match &s.form.accounts {
+        None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Asking the GitHub CLI for its accounts", k))),
+        Some(Err(e)) if e == github::NO_GH => sec
+            .child(note("Junction reads pull requests with the GitHub CLI's sign-in. Install it, log in, then check again:", k))
+            .child(command("brew install gh", k))
+            .child(command("gh auth login", k))
+            .child(retry()),
+        Some(Err(e)) => sec.child(error(e.clone(), k)).child(note("Log in to github.com with the GitHub CLI, then check again:", k)).child(command("gh auth login", k)).child(retry()),
+        Some(Ok(list)) if list.is_empty() => sec
+            .child(note("The GitHub CLI isn't logged in to github.com. Log in, then check again:", k))
+            .child(command("gh auth login", k))
+            .child(retry()),
+        Some(Ok(list)) => {
+            let labels: Vec<String> = list.iter().map(|a| a.login.clone()).collect();
+            let picker = Select::new("gh-account", &labels)
+                .current(s.settings.github_account.as_deref())
+                .placeholder("Pick an account")
+                .label("GitHub account")
+                .open(s.form.open.as_deref() == Some("gh-account"))
+                .on_toggle(|s: &mut State| toggle(s, "gh-account"))
+                .on_close(|s: &mut State| s.form.open = None)
+                .on_choose(|s: &mut State, login: &str, _: &mut Tx| {
+                    let login = login.to_string();
+                    s.form.open = None;
+                    s.update_settings(|st| st.github_account = Some(login));
+                })
+                .build(k, layer);
+            if let Some(err) = &s.github.error {
+                sec = sec.child(error(err.clone(), k));
+            }
+            sec.child(
+                Field::new()
+                    .label("Account")
+                    .control(picker)
+                    .suffix("Pull requests you wrote, were asked to review or reviewed, from the accounts gh auth login added.")
+                    .build(k),
+            )
+        }
+    }
+}
+
+/// Google Cloud steps for a Desktop OAuth client, in order.
+const GOOGLE_STEPS: [&str; 6] = [
+    "In the Google Cloud console, create a project (any name, such as Junction).",
+    "Under APIs & Services, Library, enable the Google Calendar API.",
+    "Under Google Auth Platform, Branding, set an app name and your email. For Audience, pick Internal if you can (a Workspace account); otherwise External, and add yourself as a test user.",
+    "Under Data Access, add the scope …/auth/calendar.events.readonly.",
+    "Under Clients, create a client with the application type Desktop app.",
+    "Paste its client ID and client secret here.",
+];
+
+fn calendar_section(s: &State, k: &Kit) -> El {
+    let st = &s.calendar;
+    let state = if !s.settings.calendar {
+        Some(("Off".into(), k.c.text_faint))
+    } else if st.last_ok.is_some() && st.error.is_none() && !st.needs_sign_in {
+        connected()
+    } else {
+        Some(("Not connected".into(), k.c.text_faint))
+    };
+    let on = Switch::new(s.settings.calendar)
+        .label("Show today's meetings in the sidebar")
+        .on_toggle(|s: &mut State| s.update_settings(|st| st.calendar = !st.calendar))
+        .build(k)
+        .key("calendar-enabled");
+    let mut sec = section("setup-calendar", "Google Calendar", state, k).child(on);
+    if !s.settings.calendar {
+        return sec;
+    }
+    if let Some(id) = &s.form.google_client {
+        sec = sec.child(note(format!("Using OAuth client {}", short_client(id)), k));
+        if st.signing_in {
+            sec = sec.child(note("Finish signing in to Google in your browser", k));
+        } else if st.needs_sign_in || st.error.is_some() {
+            if let Some(err) = st.error.as_deref().filter(|e| *e != google::NOT_CONFIGURED) {
+                sec = sec.child(error(err.to_owned(), k));
+            }
+            sec = sec.child(left(button("Connect Google Calendar").on_press(|s: &mut State| s.send(Command::SignIn(Source::Calendar))).build(k).key("calendar-sign-in")));
+        }
+    }
+    if s.form.google_client.is_some() && !s.form.replace_client {
+        return sec.child(left(
+            button("Use a different OAuth client").on_press(|s: &mut State| s.form.replace_client = true).build(k).key("google-replace"),
+        ));
+    }
+    let mut steps = col().gap(6.0);
+    for (i, step) in GOOGLE_STEPS.iter().enumerate() {
+        steps = steps.child(row().gap(8.0).items_start().child(text(format!("{}.", i + 1)).font(k.ty.small_medium).color(k.c.text_faint).w(16.0)).child(note(*step, k).grow(1.0).shrink().w(0.0)));
+    }
+    let heading = if s.form.google_client.is_some() { "Use a different OAuth client" } else { "Calendar needs your own Google OAuth client" };
+    let id = TextInput::new(&s.form.google_id)
+        .label("Client ID")
+        .placeholder("…apps.googleusercontent.com")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.form.google_id)
+        .build(k)
+        .key("google-client-id");
+    let secret = TextInput::new(&s.form.google_secret)
+        .label("Client secret")
+        .secure()
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.form.google_secret)
+        .on_submit(|s: &mut State, _| s.save_google_client())
+        .build(k)
+        .key("google-client-secret");
+    sec = sec
+        .child(Divider::horizontal().build(k))
+        .child(text(heading).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(steps)
+        .child(left(
+            button("Open Google Cloud console")
+                .on_press_tx(|_: &mut State, tx| {
+                    let _ = tx.open_url("https://console.cloud.google.com/auth/clients");
+                })
+                .build(k)
+                .key("open-google-console")),
+        )
+        .child(Field::new().label("Client ID").control(id).build(k))
+        .child(Field::new().label("Client secret").control(secret).suffix("Stored in your Keychain.").build(k));
+    if let Some(err) = &s.form.google_error {
+        sec = sec.child(error(err.clone(), k));
+    }
+    let can_save = !s.form.google_id.text.trim().is_empty() && !s.form.google_secret.text.trim().is_empty();
+    sec.child(left(button("Save and connect").disabled(!can_save).on_press(|s: &mut State| s.save_google_client()).build(k).key("google-save")))
+}
+
+/// "1234-abc…com" → "1234…" plus its tail, enough to tell clients apart.
+fn short_client(id: &str) -> String {
+    let head: String = id.chars().take(12).collect();
+    if id.chars().count() <= 12 { head } else { format!("{head}…") }
+}
+
+fn t3_section(s: &State, k: &Kit) -> El {
+    let state = if !s.settings.t3 {
+        Some(("Off".into(), k.c.text_faint))
+    } else if s.t3.error.is_some() {
+        Some(("Error".into(), crate::view::red()))
+    } else {
+        Some(("On".into(), crate::view::green()))
+    };
+    let on = Switch::new(s.settings.t3)
+        .label("Link T3 Code sessions to tickets")
+        .disabled(!s.form.t3_installed && !s.settings.t3)
+        .on_toggle(|s: &mut State| s.update_settings(|st| st.t3 = !st.t3))
+        .build(k)
+        .key("t3-enabled");
+    let mut sec = section("setup-t3", "T3 Code", state, k).child(on);
+    sec = sec.child(note(
+        if s.form.t3_installed {
+            "Reads T3 Code's sessions from ~/.t3 on this Mac. Sessions waiting on you move their ticket to Needs me."
+        } else {
+            "T3 Code isn't installed on this Mac (no ~/.t3/userdata/statev2.sqlite)."
+        },
+        k,
+    ));
+    if let Some(err) = &s.t3.error
+        && s.settings.t3
+    {
+        sec = sec.child(error(err.clone(), k));
+    }
+    sec
+}
+
+fn hotkey_section(s: &State, k: &Kit) -> El {
+    let recorder = ShortcutRecorder::new("hotkey", &s.form.hotkey, |s: &mut State| &mut s.form.hotkey)
+        .label("Quick note shortcut")
+        .on_change(|s: &mut State, next, tx| s.change_hotkey(next, tx))
+        .build(k);
+    section("setup-hotkey", "Quick note", None, k).child(
+        Field::new()
+            .label("Shortcut")
+            .control(recorder)
+            .suffix("Works from any app. Click to record a new one, Backspace to clear it.")
+            .build(k),
+    )
+}
+
+/// The statuses to map: every status on the board, plus any with an override.
+fn statuses(s: &State) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for t in &s.tickets {
+        let lower = t.status.to_ascii_lowercase();
+        if !out.iter().any(|(l, _)| *l == lower) {
+            out.push((lower, t.status.clone()));
+        }
+    }
+    for status in s.settings.columns.keys() {
+        if !out.iter().any(|(l, _)| l == status) {
+            out.push((status.clone(), title_case(status)));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn title_case(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|f| f.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
+fn columns_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut sec = section("setup-columns", "Columns", None, k).child(note(
+        "Which column each Jira status goes in. Statuses not listed go by their category: To Do in Todo, Done in Release, the rest in Doing. Only statuses on the board right now are listed.",
+        k,
+    ));
+    let labels: Vec<&str> = STATUS_COLUMNS.iter().map(|c| c.title()).collect();
+    let list = statuses(s);
+    if list.is_empty() {
+        sec = sec.child(note("No tickets on the board yet.", k));
+    }
+    for (status, display) in list {
+        let category = s.tickets.iter().find(|t| t.status.eq_ignore_ascii_case(&status)).map(|t| t.status_category.as_str()).unwrap_or("");
+        let current = column_for_status(&status, category, &s.settings.columns);
+        let overridden = s.settings.columns.contains_key(&status);
+        let key = format!("column-{status}");
+        let open_key = key.clone();
+        let st = status.clone();
+        let picker = Select::new(key.clone(), &labels)
+            .current(Some(current.title()))
+            .label(format!("Column for {display}"))
+            .width(140.0)
+            .open(s.form.open.as_deref() == Some(key.as_str()))
+            .on_toggle(move |s: &mut State| toggle(s, &open_key))
+            .on_close(|s: &mut State| s.form.open = None)
+            .on_choose(move |s: &mut State, title: &str, _: &mut Tx| {
+                s.form.open = None;
+                let Some(col) = STATUS_COLUMNS.iter().copied().find(|c| c.title() == title) else { return };
+                let st = st.clone();
+                s.update_settings(|x| set_column(x, &st, col));
+            })
+            .build(k, layer);
+        let name = text(display).font(k.ty.ui).color(k.c.text_base);
+        let mut left = row().grow(1.0).shrink().w(0.0).gap(8.0).center_y().child(name);
+        if overridden {
+            left = left.child(text("changed").font(k.ty.small).color(k.c.text_faint));
+        }
+        sec = sec.child(row().key(format!("status-{status}")).w_full().center_y().gap(12.0).child(left).child(picker));
+    }
+    if !s.settings.columns.is_empty() {
+        sec = sec.child(left(
+            button("Reset to defaults").on_press(|s: &mut State| s.update_settings(|x| x.columns.clear())).build(k).key("columns-reset")),
+        );
+    }
+    sec
+}
+
+/// Maps a status to a column, dropping the override when it matches the default anyway.
+fn set_column(settings: &mut Settings, status: &str, col: Column) {
+    settings.columns.remove(status);
+    let default = DEFAULT_COLUMNS.iter().find(|(s, _)| *s == status).map(|&(_, c)| c);
+    if default != Some(col) {
+        settings.columns.insert(status.to_string(), col);
+    }
+}
+
+fn toggle(s: &mut State, key: &str) {
+    s.form.open = if s.form.open.as_deref() == Some(key) { None } else { Some(key.to_string()) };
+}
+
+fn footer(s: &State, first_run: bool, k: &Kit) -> El {
+    let mut r = row().w_full().center_y().justify_end().gap(12.0);
+    if first_run {
+        if let Some(why) = setup_blocker(s) {
+            r = r.child(note(why, k));
+        }
+        r.child(button("Finish setup").disabled(setup_blocker(s).is_some()).on_press(|s: &mut State| s.finish_setup()).build(k).key("finish-setup"))
+    } else {
+        r.child(button("Done").on_press(|s: &mut State| s.finish_setup()).build(k).key("settings-done"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_overrides_drop_when_they_match_the_default() {
+        let mut s = Settings::default();
+        set_column(&mut s, "code review", Column::Doing);
+        assert_eq!(s.columns.get("code review"), Some(&Column::Doing));
+        set_column(&mut s, "code review", Column::Waiting);
+        assert!(s.columns.is_empty(), "back to the default");
+        set_column(&mut s, "parked", Column::Waiting);
+        assert_eq!(s.columns.get("parked"), Some(&Column::Waiting));
+    }
+}

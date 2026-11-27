@@ -19,7 +19,7 @@ pub fn menu_item(handle: AppHandle<State>) -> MenuItem<State> {
         if let Err(e) = set_enabled(!enabled()) {
             eprintln!("junction: open at login: {e}");
         }
-        if let Err(e) = h.set_menu([menu_item(h.clone())]) {
+        if let Err(e) = h.set_menu(crate::menu(h.clone())) {
             eprintln!("junction: menu: {e:?}");
         }
     })

@@ -9,8 +9,6 @@ use rune_kit::Kit;
 
 use crate::State;
 
-/// Global shortcut that summons the box.
-pub const HOTKEY: &str = "ctrl+n";
 pub const SIZE: (f32, f32) = (380.0, 52.0);
 /// Offset from the pointer, so the box doesn't sit under it.
 const OFFSET: (f32, f32) = (4.0, 8.0);

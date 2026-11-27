@@ -4,16 +4,20 @@
 mod login;
 mod model;
 mod quick_note;
+mod settings;
+mod setup;
 mod sources;
 mod store;
 mod sync;
 mod view;
 
-use rune::{App, AppSpec, Chrome, KeyEvent, Tx, WindowOptions, WindowSpec};
+use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Shortcut, ShortcutError, ShortcutId, Tx, WindowOptions, WindowSpec};
 use rune_kit::shell::{self, PaneState};
 
 use crate::model::{CalEvent, Note, PullRequest, Session, Ticket};
 use crate::quick_note::QuickNote;
+use crate::settings::Settings;
+use crate::setup::Form;
 use crate::sync::{Command, Event, Source};
 
 #[derive(Default)]
@@ -49,6 +53,13 @@ pub struct State {
     pub now: i64,
     /// Notes on top, today's calendar below.
     pub sidebar: PaneState,
+    pub settings: Settings,
+    /// Settings shows instead of the board (setup always does until `Settings::ready`).
+    pub settings_open: bool,
+    pub form: Form,
+    /// The quick note panel, which owns the global shortcut, and that shortcut's registration.
+    note: Option<AppHandle<QuickNote>>,
+    hotkey: Option<ShortcutId>,
     /// AppKit restores the window frame from the last run once this is set (`rune_mac`).
     framed: bool,
     /// The UI's own connection, for notes and settings. None in headless runs and tests.
@@ -148,6 +159,18 @@ impl State {
         match ev {
             Event::Syncing(src) => self.status(src).syncing = true,
             Event::SigningIn(src) => self.status(src).signing_in = true,
+            Event::Idle(src) => {
+                let st = self.status(src);
+                st.syncing = false;
+                st.signing_in = false;
+                st.needs_sign_in = false;
+            }
+            Event::JiraSites(sites) => {
+                self.jira.signing_in = false;
+                self.jira.needs_sign_in = false;
+                self.got_sites(sites);
+            }
+            Event::GhAccounts(accounts) => self.got_accounts(accounts),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -184,6 +207,47 @@ impl State {
 
 const SHOW_OTHERS: &str = "show_others";
 
+impl State {
+    /// Registers the quick note shortcut (None: none), then releases the previous one.
+    pub fn register_hotkey(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        let Some(note) = self.note.clone() else { return Err(ShortcutError::NotRunning) };
+        let new = next.map(|sc| note.register_shortcut(sc.clone(), |n: &mut QuickNote, tx| quick_note::summon(n, tx))).transpose()?;
+        if let Some(old) = self.hotkey
+            && let Err(e) = note.unregister_shortcut(old)
+        {
+            if let Some(new) = new {
+                let _ = note.unregister_shortcut(new);
+            }
+            return Err(e);
+        }
+        self.hotkey = new;
+        Ok(())
+    }
+
+    /// Hands over the quick note panel and registers the saved shortcut on it.
+    fn attach_note(&mut self, note: AppHandle<QuickNote>) {
+        self.note = Some(note);
+        let saved: Option<Shortcut> = self.settings.hotkey.parse().ok();
+        if let Err(e) = self.register_hotkey(saved.as_ref()) {
+            eprintln!("junction: quick note shortcut {}: {e}", self.settings.hotkey);
+            self.form.hotkey.mark_unregistered();
+        }
+    }
+}
+
+/// Junction's items in the app menu. `login` rebuilds the menu when its check changes.
+pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
+    let mut items = vec![
+        MenuItem::new("Settings…", |s: &mut State, _| s.open_settings())
+            .id("settings")
+            .key_equivalent("cmd+comma".parse().expect("valid accelerator")),
+    ];
+    if login::bundled() {
+        items.push(login::menu_item(handle));
+    }
+    items
+}
+
 /// Whether this run may touch the real cache, Keychain and network. Headless runs (snapshots,
 /// scripts) and unit tests never do: `rune::is_headless()` is false under `cargo test`.
 pub fn live() -> bool {
@@ -191,7 +255,13 @@ pub fn live() -> bool {
 }
 
 fn init() -> State {
+    let settings = Settings::default();
     let mut s = State {
+        form: Form::new(&settings),
+        settings,
+        settings_open: false,
+        note: None,
+        hotkey: None,
         tickets: Vec::new(),
         prs: Vec::new(),
         selected: None,
@@ -225,6 +295,8 @@ fn init() -> State {
                     .filter(|e| chrono::DateTime::from_timestamp(e.end, 0).is_some_and(|t| t.with_timezone(&chrono::Local).date_naive() >= today))
                     .collect();
                 s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
+                s.settings = db.setting(settings::STORE_KEY).ok().flatten().map(|j| Settings::from_json(&j)).unwrap_or_default();
+                s.form = Form::new(&s.settings);
                 for src in [Source::Jira, Source::GitHub, Source::Calendar] {
                     let st = db.sync_state(src.store_key()).unwrap_or_default();
                     s.status(src).last_ok = st.last_ok;
@@ -243,9 +315,10 @@ fn setup(s: &mut State, wake: rune::Waker) {
         return;
     }
     match store::Store::open(&store::default_path()) {
-        Ok(db) => s.link = Some(sync::spawn(db, wake)),
+        Ok(db) => s.link = Some(sync::spawn(db, wake, s.settings.clone())),
         Err(e) => s.jira.error = Some(format!("cache: {e}")),
     }
+    s.refresh_setup();
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -272,6 +345,14 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+    if ev.is_command(',') {
+        s.open_settings();
+        return true;
+    }
+    if ev.key == rune::Key::Escape && s.settings_open && s.settings.ready() && s.form.open.is_none() {
+        s.settings_open = false;
+        return true;
+    }
     if ev.is_command('r') {
         s.send(Command::Sync);
         return true;
@@ -283,8 +364,22 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     false
 }
 
+/// Settings that make the board show, for scenes and tests.
+fn ready_settings() -> Settings {
+    Settings {
+        jira_site: Some("https://enroly.atlassian.net".into()),
+        github_account: Some("enroly-oliverbryan".into()),
+        calendar: true,
+        t3: true,
+        onboarded: true,
+        ..Settings::default()
+    }
+}
+
 /// Headless scenes with fixture data: `cargo run -- --snap target/out.png --scene board`.
 fn scene_board(s: &mut State) {
+    s.settings = ready_settings();
+    s.form = Form::new(&s.settings);
     s.tickets = view::fixtures();
     s.prs = view::pr_fixtures();
     s.notes = view::note_fixtures();
@@ -326,6 +421,30 @@ fn scene_detail(s: &mut State) {
 
 fn scene_sign_in(s: &mut State) {
     s.jira.needs_sign_in = true;
+    s.form.accounts = Some(Err(sources::github::NO_GH.into()));
+}
+
+/// First run, part way: Jira connected, GitHub accounts listed, Calendar on without a client.
+fn scene_setup(s: &mut State) {
+    s.settings.jira_site = Some("https://enroly.atlassian.net".into());
+    s.settings.github_account = Some("enroly-oliverbryan".into());
+    s.settings.calendar = true;
+    s.form.sites = view::site_fixtures();
+    s.form.accounts = Some(Ok(vec![
+        sources::github::Account { login: "enroly-oliverbryan".into(), active: true },
+        sources::github::Account { login: "hex248".into(), active: false },
+    ]));
+    s.form.t3_installed = true;
+}
+
+fn scene_settings(s: &mut State) {
+    scene_board(s);
+    s.settings.columns.insert("code review".into(), model::Column::Doing);
+    s.settings_open = true;
+    s.form.sites = view::site_fixtures();
+    s.form.accounts = Some(Ok(vec![sources::github::Account { login: "enroly-oliverbryan".into(), active: true }]));
+    s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
+    s.form.t3_installed = true;
 }
 
 /// The main window's saved-frame name.
@@ -338,7 +457,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -349,8 +468,10 @@ fn main() {
     // brings it back.
     let mut main_app = App::new(main_spec).chrome(chrome).keep_running();
     let main_handle = main_app.handle();
-    if live() && login::bundled() {
-        main_app = main_app.menu_item(login::menu_item(main_handle.clone()));
+    if live() {
+        for item in menu(main_handle.clone()) {
+            main_app = main_app.menu_item(item);
+        }
     }
     // A bundle has the .icns from scripts/install-app; `cargo run` would get the generic Dock icon.
     if !login::bundled()
@@ -365,13 +486,16 @@ fn main() {
     };
     let note_app = App::new(note_spec).windowless();
     let me = note_app.handle();
-    let mut note_app = note_app.init(move || QuickNote::new(Some(me), Some(main_handle))).on_focus(|s, focused, tx| {
+    let note_handle = me.clone();
+    let main_for_note = main_handle.clone();
+    let note_app = note_app.init(move || QuickNote::new(Some(note_handle.clone()), Some(main_for_note.clone()))).on_focus(|s, focused, tx| {
         if !focused {
             s.dismiss(tx)
         }
     });
+    // The shortcut is the user's (Settings), registered at runtime so it can change.
     if live() {
-        note_app = note_app.global_shortcut(quick_note::HOTKEY, quick_note::summon);
+        main_handle.update(move |s: &mut State, _| s.attach_note(me));
     }
     // Non-activating panel: takes keys without pulling Junction in front, so focus goes back to
     // the app the note was taken over.
@@ -515,5 +639,86 @@ mod tests {
         rt.state.apply(Event::Tickets { tickets: vec![], at: 1 });
         assert_eq!(rt.state.selected, None);
         assert!(!rt.state.inspector.is_open());
+    }
+
+    #[test]
+    fn first_run_shows_setup_until_jira_and_github_are_picked() {
+        let mut rt = runtime(|_| {});
+        assert!(rt.find("setup").is_some() && rt.find("board").is_none());
+        rt.update(|s, _| s.got_sites(view::site_fixtures()));
+        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://enroly.atlassian.net"), "Enroly's site is suggested");
+        rt.update(|s, _| {
+            s.got_accounts(Ok(vec![
+                sources::github::Account { login: "work".into(), active: true },
+                sources::github::Account { login: "personal".into(), active: false },
+            ]))
+        });
+        assert_eq!(rt.state.settings.github_account.as_deref(), Some("work"), "gh's active account is suggested");
+        rt.frame(1.0 / 60.0);
+        let (x, y) = rt.find("finish-setup").expect("finish button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.settings.ready());
+        assert!(rt.find("board").is_some());
+    }
+
+    #[test]
+    fn suggestions_never_replace_a_choice() {
+        let mut rt = runtime(scene_board);
+        rt.update(|s, _| {
+            s.got_sites(vec![sources::jira::Site { url: "https://other.atlassian.net".into(), name: "other".into(), cloud_id: "x".into() }]);
+            s.got_accounts(Ok(vec![sources::github::Account { login: "someone".into(), active: true }]));
+        });
+        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://enroly.atlassian.net"));
+        assert_eq!(rt.state.settings.github_account.as_deref(), Some("enroly-oliverbryan"));
+    }
+
+    #[test]
+    fn settings_open_from_the_toolbar_and_close_with_done() {
+        // Tall enough that Done, at the end of the page, is on screen.
+        let mut s = init();
+        scene_board(&mut s);
+        let mut rt = Runtime::new(s, view::view, (1480.0, 2600.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        let tap = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        tap(&mut rt, "open-settings");
+        assert!(rt.state.settings_open && rt.find("setup-columns").is_some());
+        tap(&mut rt, "settings-done");
+        assert!(!rt.state.settings_open && rt.find("board").is_some());
+    }
+
+    #[test]
+    fn a_column_override_moves_the_card() {
+        let mut rt = runtime(scene_board);
+        assert!(rt.find("col-doing-list").is_some());
+        // ENROLY-6871 is Awaiting Testing: Waiting by default.
+        let in_col = |rt: &Runtime<State>, col: model::Column| {
+            model::board(&rt.state.tickets, &rt.state.prs, &rt.state.sessions, false, &rt.state.settings.columns)
+                .into_iter()
+                .find(|(c, _)| *c == col)
+                .is_some_and(|(_, cards)| cards.iter().any(|c| c.ticket.key == "ENROLY-6871"))
+        };
+        assert!(in_col(&rt, model::Column::Waiting));
+        rt.update(|s, _| s.update_settings(|x| { x.columns.insert("awaiting testing".into(), model::Column::Doing); }));
+        assert!(in_col(&rt, model::Column::Doing));
+    }
+
+    #[test]
+    fn calendar_off_hides_today() {
+        let mut rt = runtime(scene_board);
+        assert!(rt.find("today").is_some());
+        rt.update(|s, _| s.update_settings(|x| x.calendar = false));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("today").is_none());
     }
 }

@@ -12,7 +12,6 @@ use crate::model::{
     feature_env, feature_env_url, feature_envs, is_done, needs_me, next_event, sorted_notes, unlinked_sessions,
 };
 use crate::sources::google;
-use crate::quick_note;
 use crate::sync::{Command, Source};
 use crate::{Selected, SourceStatus, State};
 
@@ -21,6 +20,13 @@ static OPEN_EXTERNAL: Icon = Icon {
     name: "junction-open-external",
     view: 16.0,
     body: r#"<path d="M9 3.5H12.5V7M12.5 3.5L7.5 8.5M11 9.5V12.5H3.5V5H6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Two sliders: Settings.
+static SETTINGS: Icon = Icon {
+    name: "junction-settings",
+    view: 16.0,
+    body: r#"<path d="M2.5 5H4.2M7.8 5H13.5M2.5 11H8.2M11.8 11H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="6" cy="5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="11" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
 };
 
 const COLUMN_MIN: f32 = 150.0;
@@ -38,7 +44,12 @@ fn blocked_red() -> (Color, Color) {
     (oklch(0.36, 0.09, 25.0), oklch(0.82, 0.12, 25.0))
 }
 
-fn green() -> Color {
+/// Errors and blocked work.
+pub fn red() -> Color {
+    blocked_red().1
+}
+
+pub fn green() -> Color {
     oklch(0.78, 0.14, 150.0)
 }
 
@@ -47,11 +58,14 @@ fn amber() -> Color {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if !s.settings.ready() || s.settings_open {
+        return crate::setup::view(s, cx);
+    }
     // Dark mode only (PLAN.md).
     let k = Kit::neutral(true);
     let c = &k.c;
 
-    let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others)
+    let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others, &s.settings.columns)
         .into_iter()
         .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0), |r, (col_, cards)| {
             r.child(column(s, col_, &cards, &k))
@@ -92,22 +106,21 @@ fn sidebar(s: &State, k: &Kit) -> El {
         .child(text(open.to_string()).font(k.ty.small).color(c.text_faint));
     let mut list = col().key("notes-list").w_full().grow(1.0).shrink().gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     if s.notes.is_empty() {
-        list = list.child(empty(&format!("{} to add a note", shortcut_label(quick_note::HOTKEY)), k));
+        let msg = match s.settings.hotkey.parse::<rune::Shortcut>() {
+            Ok(sc) => format!("{} to add a note", sc.keycaps().join("")),
+            Err(_) => "No notes".into(),
+        };
+        list = list.child(empty(&msg, k));
     }
     for n in sorted_notes(&s.notes) {
         list = list.child(note_row(n, k));
     }
     let notes = col().key("notes").w_full().grow(1.0).shrink().min_h(120.0).gap(10.0).child(header).child(list);
-    col()
-        .key("sidebar")
-        .w_full()
-        .h_full()
-        .padding(12.0)
-        .gap(12.0)
-        .child(notes)
-        .child(sidebar_sessions(s, k))
-        .child(Divider::horizontal().build(k))
-        .child(today(s, k))
+    let mut side = col().key("sidebar").w_full().h_full().padding(12.0).gap(12.0).child(notes).child(sidebar_sessions(s, k));
+    if s.settings.calendar {
+        side = side.child(Divider::horizontal().build(k)).child(today(s, k));
+    }
+    side
 }
 
 /// Sessions that need me but have no ticket on the board. Nothing at all when there are none.
@@ -228,11 +241,8 @@ fn today(s: &State, k: &Kit) -> El {
         return section.child(text("Finish signing in to Google in your browser").font(k.ty.small).color(c.text_muted).wrap());
     }
     if st.error.as_deref() == Some(google::NOT_CONFIGURED) {
-        return section.child(
-            text("Calendar needs a Google OAuth client: add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env")
-                .font(k.ty.small)
-                .color(c.text_faint)
-                .wrap(),
+        return section.child(text("Calendar needs a Google OAuth client.").font(k.ty.small).color(c.text_faint).wrap()).child(
+            button("Open Settings").on_press(|s: &mut State| s.open_settings()).build(k).key("calendar-settings"),
         );
     }
     if let Some(err) = &st.error {
@@ -366,20 +376,6 @@ fn note_row(n: &Note, k: &Kit) -> El {
         .child(delete)
 }
 
-/// "ctrl+n" → "⌃N".
-fn shortcut_label(chord: &str) -> String {
-    chord
-        .split('+')
-        .map(|p| match p {
-            "ctrl" => "⌃".to_string(),
-            "alt" | "option" => "⌥".to_string(),
-            "shift" => "⇧".to_string(),
-            "cmd" | "super" => "⌘".to_string(),
-            key => key.to_uppercase(),
-        })
-        .collect()
-}
-
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
     let c = &k.c;
     let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing || s.calendar.syncing;
@@ -420,7 +416,14 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
         .on_toggle(|s: &mut State| s.toggle_show_others())
         .build(k)
         .key("show-others");
-    Toolbar::new().leading(others).trailing(status.child(sync))
+    let settings = IconButton::new(&SETTINGS)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Settings")
+        .help("Settings (⌘,)")
+        .on_press(|s: &mut State| s.open_settings())
+        .build(k)
+        .key("open-settings");
+    Toolbar::new().leading(others).trailing(status.child(sync).child(settings))
 }
 
 fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
@@ -948,6 +951,16 @@ pub fn note_fixtures() -> Vec<Note> {
     ]
 }
 
+/// Sample Atlassian sites for headless scenes.
+pub fn site_fixtures() -> Vec<crate::sources::jira::Site> {
+    let site = |name: &str| crate::sources::jira::Site {
+        url: format!("https://{name}.atlassian.net"),
+        name: name.into(),
+        cloud_id: name.into(),
+    };
+    vec![site("enroly"), site("enroly-sandbox")]
+}
+
 /// Sample pull requests for headless scenes and tests.
 pub fn pr_fixtures() -> Vec<PullRequest> {
     let p = |number: u64, title: &str, ci: Ci, review: Review| PullRequest {
@@ -966,7 +979,7 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         conflicts: false,
         coderabbit: Some("SUCCESS".into()),
         review_requested: false,
-        ticket_keys: crate::model::ticket_keys(title),
+        ticket_keys: crate::model::ticket_keys(title, "ENROLY"),
         updated: "2026-11-27T11:30:00Z".into(),
     };
     let mut failing = p(8994, "ENROLY-6248: send visa reminders every 4 days", Ci::Failing, Review::Required);
