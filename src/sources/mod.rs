@@ -1,0 +1,4 @@
+//! One module per integration. Each produces normalised `model` items; the sync worker runs them
+//! off the UI thread and writes the results to the store.
+
+pub mod jira;
