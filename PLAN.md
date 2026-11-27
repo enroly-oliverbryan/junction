@@ -37,7 +37,7 @@ Status columns organised by state across services, with a calendar side column.
 ### Cards
 
 - **Ticket-key cards**: a Jira ticket is the anchor. PRs, Claude sessions and Slack threads attach to it when their branch, PR title, session title or message text contain the ticket key. Only `ENROLY-` keys count, matched case-insensitively (`(?i)\bENROLY-\d+`), so branches like `enroly-6781-...` match. Session titles, branches and first prompts are all checked.
-- PRs with no ticket key don't get a card. Sessions and Slack items without one: decide in M5 / M6.
+- PRs with no ticket key don't get a card. Sessions without one that need me go in the sidebar's Sessions list. Slack items without one: decide in M6.
 - A card shows: key, title, Jira status, flag (blocked) state, attached PR states (CI, review, mergeable), attached session state.
 
 ### Columns
@@ -159,6 +159,7 @@ Pinned channel messages show in the detail pane / channel view and only enter Ne
 
 ### M5 - Claude / T3 sessions
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
+- Built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (between Notes and Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
 
 ### M6 - Slack
 - Socket Mode client, pinned channels with the `#pull-requests` team filter.
