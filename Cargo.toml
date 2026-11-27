@@ -39,6 +39,8 @@ incremental = true
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+# Rasterises assets/icon.svg for scripts/make-icon. Same version Rune already locks.
+resvg = { version = "0.45.1", default-features = false }
 
 # Rune has no public global cursor-position query; the quick note box reads it from CoreGraphics.
 # Launch at login (`login.rs`) uses ServiceManagement's SMAppService.

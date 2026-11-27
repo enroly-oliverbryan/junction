@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 
 # Builds first: it fetches the Rune checkout that holds mac-app.
 cargo build --release
+icon=$(scripts/make-icon)
 
 rev=$(sed -nE 's/^rune = .*rev = "([0-9a-f]{7}).*/\1/p' Cargo.toml)
 rune=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/rune-*/"$rev" 2>/dev/null | head -1)
@@ -28,4 +29,4 @@ if [[ -z "${MAC_APP_SIGN:-}" ]]; then
   echo "install-app: run scripts/create-signing-identity once to fix that." >&2
 fi
 
-"$rune/scripts/mac-app" --name Junction --id dev.junction.app --exe junction --bin target/release/junction "$@"
+"$rune/scripts/mac-app" --name Junction --id dev.junction.app --exe junction --bin target/release/junction --icon "$icon" "$@"

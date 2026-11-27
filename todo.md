@@ -2,7 +2,7 @@
 
 ## Next
 
-- **App icon.** The bundle has none; `scripts/install-app` passes extra args to `mac-app`, so add `--icon assets/icon.icns` once there is one.
+- display feature environment name on card and card & feature environment deployment link in details pane
 
 ## Later: open to other users
 
