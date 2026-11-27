@@ -9,11 +9,11 @@ use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonV
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
-    feature_env, feature_env_url, feature_envs, is_done, needs_me, next_event, sorted_notes, unlinked_sessions,
+    feature_env, feature_env_url, feature_envs, is_done, next_event, sorted_notes, unlinked_sessions,
 };
 use crate::sources::google;
 use crate::sync::{Command, Source};
-use crate::{Selected, SourceStatus, State};
+use crate::{SourceStatus, State};
 
 /// Arrow out of a box: opens something outside Junction.
 static OPEN_EXTERNAL: Icon = Icon {
@@ -126,8 +126,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(board.w(0.0).grow(1.0).shrink());
 
     let inspector = match s.selection() {
-        Some(Selected::Ticket(t)) => ticket_detail(s, t, &k),
-        Some(Selected::Pr(p)) => pr_detail(s, p, &k),
+        Some(t) => ticket_detail(s, t, &k),
         None => col().key("detail-empty"),
     };
 
@@ -702,11 +701,6 @@ fn pr_state(pr: &PullRequest, k: &Kit) -> El {
     r
 }
 
-/// `enroly/cas-shield` → `cas-shield`.
-fn repo_name(repo: &str) -> &str {
-    repo.rsplit('/').next().unwrap_or(repo)
-}
-
 fn blocked_badge(k: &Kit) -> El {
     let (bg, fg) = blocked_red();
     el().px(6.0).py(1.0).radius(4.0).fill(bg).child(text("Blocked").font(k.ty.small_medium).color(fg))
@@ -782,32 +776,34 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
                 .on_press(open_session(sess))
                 .build(k)
                 .key(format!("open-session-{}", sess.id));
-            list = list.child(
-                row()
-                    .key(format!("detail-session-{}", sess.id))
-                    .w_full()
-                    .items_start()
-                    .padding(8.0)
-                    .gap(8.0)
-                    .radius(k.radius.sm)
-                    .border(1.0, c.border_muted)
-                    .child(el().pt(6.0).child(state_dot(sess.state, k)))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .w(0.0)
-                            .gap(4.0)
-                            .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                            .child(
-                                text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
-                                    .font(k.ty.small)
-                                    .color(session_color(sess.state, k))
-                                    .wrap(),
-                            ),
-                    )
-                    .child(open),
-            );
+            let row_ = row()
+                .key(format!("detail-session-{}", sess.id))
+                .role("button")
+                .label(sess.title.clone())
+                .w_full()
+                .items_start()
+                .padding(8.0)
+                .gap(8.0)
+                .radius(k.radius.sm)
+                .border(1.0, c.border_muted)
+                .child(el().pt(6.0).child(state_dot(sess.state, k)))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .w(0.0)
+                        .gap(4.0)
+                        .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                        .child(
+                            text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
+                                .font(k.ty.small)
+                                .color(session_color(sess.state, k))
+                                .wrap(),
+                        ),
+                )
+                .child(open)
+                .on_press(open_session(sess));
+            list = list.child(k.interactive(row_));
         }
         pane = pane.child(list);
     }
@@ -816,8 +812,8 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     if !prs.is_empty() {
         let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint));
         for pr in prs {
-            let id = pr.id.clone();
             let url = pr.url.clone();
+            let row_url = pr.url.clone();
             let open = IconButton::new(&OPEN_EXTERNAL)
                 .variant(IconButtonVariant::GhostMuted)
                 .label(format!("Open #{} on GitHub", pr.number))
@@ -846,7 +842,9 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
                 .border(1.0, c.border_muted)
                 .child(info)
                 .child(open)
-                .on_press(move |s: &mut State| s.select(&id));
+                .on_press_tx(move |_: &mut State, tx| {
+                    let _ = tx.open_url(&row_url);
+                });
             list = list.child(k.interactive(row_));
         }
         pane = pane.child(list);
@@ -862,64 +860,6 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         );
     }
     pane
-}
-
-fn pr_detail(s: &State, pr: &PullRequest, k: &Kit) -> El {
-    let c = &k.c;
-    let reasons = needs_me(pr);
-    let mut pane = col()
-        .key("detail")
-        .w_full()
-        .h_full()
-        .scroll(ScrollSpec { stick_bottom: false })
-        .padding(16.0)
-        .gap(16.0)
-        .child(detail_head(format!("{} #{}", repo_name(&pr.repo), pr.number), false, k));
-    if !reasons.is_empty() {
-        let (_, red) = blocked_red();
-        let why = reasons.iter().map(|r| r.label()).collect::<Vec<_>>().join(" · ");
-        pane = pane.child(text(why).font(k.ty.ui_medium).color(red).wrap());
-    }
-    pane = pane
-        .child(text(pr.title.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
-        .child(col().gap(2.0).child(text("State").font(k.ty.small).color(c.text_faint)).child(pr_state(pr, k)))
-        .child(field("Author", if pr.mine { "You".into() } else { pr.author.clone() }, k))
-        .child(field("Branch", pr.branch.clone(), k));
-    if let Some(cr) = &pr.coderabbit {
-        pane = pane.child(field("CodeRabbit", title_case(cr), k));
-    }
-    pane = pane.child(field("Updated", relative(&pr.updated), k)).child(open_button("Open on GitHub", &pr.url, "open-on-github", k));
-    if let Some(envs) = feature_env_links(&feature_envs([pr]), k) {
-        pane = pane.child(envs);
-    }
-
-    // Tickets it names that are on the board link back to them.
-    for key in &pr.ticket_keys {
-        if let Some(t) = s.tickets.iter().find(|t| &t.key == key) {
-            let key_ = key.clone();
-            let link = col()
-                .key(format!("detail-ticket-{key}"))
-                .role("button")
-                .label(format!("{} {}", t.key, t.summary))
-                .w_full()
-                .padding(8.0)
-                .gap(4.0)
-                .radius(k.radius.sm)
-                .border(1.0, c.border_muted)
-                .child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted))
-                .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                .child(text(t.status.clone()).font(k.ty.small).color(c.text_faint))
-                .on_press(move |s: &mut State| s.select(&key_));
-            pane = pane.child(k.interactive(link));
-        }
-    }
-    pane
-}
-
-fn title_case(s: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let mut chars = lower.chars();
-    chars.next().map(|f| f.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
 }
 
 /// "14:05" today, "27 Nov 14:05" otherwise.

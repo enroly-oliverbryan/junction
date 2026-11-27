@@ -67,19 +67,11 @@ pub struct State {
     link: Option<sync::Link>,
 }
 
-/// What the detail pane shows.
-pub enum Selected<'a> {
-    Ticket(&'a Ticket),
-    Pr(&'a PullRequest),
-}
-
 impl State {
-    pub fn selection(&self) -> Option<Selected<'_>> {
+    /// The ticket the detail pane shows.
+    pub fn selection(&self) -> Option<&Ticket> {
         let id = self.selected.as_deref()?;
-        if let Some(t) = self.tickets.iter().find(|t| t.key == id) {
-            return Some(Selected::Ticket(t));
-        }
-        self.prs.iter().find(|p| p.id == id).map(Selected::Pr)
+        self.tickets.iter().find(|t| t.key == id)
     }
 
     pub fn toggle_show_others(&mut self) {
@@ -463,12 +455,6 @@ fn scene_others(s: &mut State) {
     s.show_others = true;
 }
 
-fn scene_pr(s: &mut State) {
-    scene_board(s);
-    s.selected = Some("enroly/cas-shield#8994".into());
-    s.inspector.set_open(true);
-}
-
 fn scene_detail(s: &mut State) {
     scene_board(s);
     s.selected = Some("ENROLY-6268".into());
@@ -513,7 +499,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -640,9 +626,10 @@ mod tests {
         };
         assert!(rt.find("enroly/cas-shield#8994").is_none(), "no PR cards on the board");
         click(&mut rt, "ENROLY-6248");
+        assert!(rt.find("detail-pr-enroly/cas-shield#8994").is_some(), "the detail lists the PR");
         click(&mut rt, "detail-pr-enroly/cas-shield#8994");
-        assert!(matches!(rt.state.selection(), Some(Selected::Pr(p)) if p.number == 8994));
-        assert!(rt.find("open-on-github").is_some());
+        assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6248"), "opening the PR leaves the ticket selected");
+        assert_eq!(rt.take_url_requests(), ["https://github.com/enroly/cas-shield/pull/8994"]);
     }
 
     #[test]
@@ -704,8 +691,6 @@ mod tests {
     fn details_link_to_the_feature_env() {
         let rt = runtime(scene_detail);
         assert!(rt.find("open-env-oliver4").is_some(), "ENROLY-6268's PR is on feature/oliver4");
-        let rt = runtime(scene_pr);
-        assert!(rt.find("open-env-oliver6").is_some());
     }
 
     #[test]
