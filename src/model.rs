@@ -22,6 +22,9 @@ pub struct Ticket {
     /// Assigned to me. False for sprint tickets I'm only involved in through a PR.
     #[serde(default = "yes")]
     pub mine: bool,
+    /// Markdown, None when the ticket has none.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 fn yes() -> bool {
@@ -461,6 +464,7 @@ pub fn ticket(key: &str, status: &str, category: &str) -> Ticket {
         url: format!("https://enroly.atlassian.net/browse/{key}"),
         assignee: Some("Oliver Bryan".into()),
         mine: true,
+        description: None,
     }
 }
 

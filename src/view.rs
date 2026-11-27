@@ -5,7 +5,7 @@
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Markdown, Spinner, Switch, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -689,6 +689,8 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     let mut pane = col()
         .key("detail")
         .w_full()
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
         .padding(16.0)
         .gap(16.0)
         .child(detail_head(t.key.clone(), t.flagged, k))
@@ -783,6 +785,16 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         }
         pane = pane.child(list);
     }
+    if let Some(md) = &t.description {
+        let body = Markdown::new(md.as_str())
+            .on_link_tx(|_: &mut State, url, tx| {
+                let _ = tx.open_url(url);
+            })
+            .build(k);
+        pane = pane.child(
+            col().key("description").w_full().gap(8.0).child(text("Description").font(k.ty.small).color(c.text_faint)).child(body),
+        );
+    }
     pane
 }
 
@@ -792,6 +804,8 @@ fn pr_detail(s: &State, pr: &PullRequest, k: &Kit) -> El {
     let mut pane = col()
         .key("detail")
         .w_full()
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
         .padding(16.0)
         .gap(16.0)
         .child(detail_head(format!("{} #{}", repo_name(&pr.repo), pr.number), false, k));
@@ -873,6 +887,7 @@ pub fn fixtures() -> Vec<Ticket> {
         url: format!("https://enroly.atlassian.net/browse/{key}"),
         assignee: Some("Oliver Bryan".into()),
         mine: true,
+        description: None,
     };
     let mut involved = t("ENROLY-6939", "Bulk tag removal times out for large cohorts", "Awaiting Release", "In Progress", "Bug", false);
     involved.assignee = Some("Illia Shcherbakov".into());
@@ -882,7 +897,16 @@ pub fn fixtures() -> Vec<Ticket> {
         t("ENROLY-6882", "Document the risk region precedence rules", "Awaiting discovery", "To Do", "Task", false),
         t("ENROLY-6248", "Reduce visa status email cadence from 7 to 4 days", "In Progress", "In Progress", "Story", false),
         t("ENROLY-6880", "Offer letter preview renders blank for multi-course offers", "In Progress", "In Progress", "Bug", true),
-        t("ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false),
+        Ticket {
+            description: Some(
+                "### User story\n\nAs a uni admin, I want archived tags kept out of **bulk apply** so I don't tag \
+                 students with retired tags.\n\n### Functional requirements\n\n1. Hide archived tags in the bulk-apply \
+                 menu\n2. Keep them visible in the tag catalog, see [ENROLY-6190](https://enroly.atlassian.net/browse/ENROLY-6190)\n\n\
+                 | Tag | Archived | In menu |\n| --- | --- | --- |\n| `Deferred` | No | Yes |\n| `Old intake` | Yes | No |"
+                    .into(),
+            ),
+            ..t("ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false)
+        },
         t("ENROLY-6871", "CAS export misses the passport expiry column", "Awaiting Testing", "In Progress", "Bug", false),
         t("ENROLY-6190", "Interview invitations respect risk-region config", "Awaiting Release", "In Progress", "Story", false),
         involved,

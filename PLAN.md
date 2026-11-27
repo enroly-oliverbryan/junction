@@ -32,7 +32,7 @@ Status columns organised by state across services, with a sidebar for notes, ses
                                     [ detail pane slides in ]
 ```
 
-- Clicking a card opens a **detail pane** inside Junction, with "open in browser/app" actions.
+- Clicking a card opens a **detail pane** inside Junction, with "open in browser/app" actions. A ticket's pane ends with its Jira description, rendered as markdown (HTML bodies converted; attachments left out).
 - A **Sync** button in the top right forces an immediate refresh of every source, for when something hasn't appeared yet.
 - Future layouts to explore: a single dashboard grid (one panel per service) and a sidebar with one full view per service.
 

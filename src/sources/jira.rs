@@ -175,7 +175,7 @@ impl Jira {
             .clone();
         let flagged = self.flagged_field(&site, q.project).await?;
         let jql = jql(q.project, q.sprints, involved);
-        let mut fields = vec!["summary", "status", "updated", "issuetype", "priority", "assignee"];
+        let mut fields = vec!["summary", "status", "updated", "issuetype", "priority", "assignee", "description"];
         fields.extend(flagged.as_deref());
         let mut out = Vec::new();
         let mut page_token: Option<String> = None;
@@ -261,12 +261,23 @@ pub fn parse_search(page: &Value, site_url: &str, me: &str) -> Result<(Vec<Ticke
                 updated: f["updated"].as_str().and_then(normalise_time),
                 assignee: f["assignee"]["displayName"].as_str().map(String::from),
                 mine: f["assignee"]["accountId"].as_str() == Some(me),
+                description: f["description"].as_str().and_then(description),
                 key,
             })
         })
         .collect();
     let next = if data["isLast"].as_bool() == Some(false) { data["nextPageToken"].as_str().map(String::from) } else { None };
     Ok((tickets, next))
+}
+
+/// A description as markdown. The MCP returns markdown, or HTML for bodies markdown can't hold
+/// (mentions, media, panels); attachments drop out, since they need Jira's auth to show.
+fn description(s: &str) -> Option<String> {
+    let s = s.trim();
+    let md = if s.starts_with('<') { htmd::convert(s).ok()? } else { s.to_string() };
+    // Jira ends bodies with a zero-width non-joiner.
+    let md = md.trim_matches(|c: char| c.is_whitespace() || c == '\u{200c}');
+    (!md.is_empty()).then(|| md.to_string())
 }
 
 /// Jira's `2026-11-27T12:34:03.669+0000` as UTC RFC 3339, so stored times sort as strings.
@@ -304,6 +315,17 @@ mod tests {
         assert_eq!(t[1].priority.as_deref(), Some("High"));
         assert!(t[1].mine && !t[0].mine);
         assert_eq!(t[0].assignee, None);
+    }
+
+    #[test]
+    fn descriptions_come_out_as_markdown() {
+        assert_eq!(description("### Story\n\nText\n\n\u{200c}").as_deref(), Some("### Story\n\nText"));
+        let html = r#"<p data-local-id="1"><span data-type="mention" data-user-id="x">@Simon Thomas</span> see <strong>this</strong>&#039;s <span data-type="media-inline" data-media-id="y"></span></p><figure data-type="media-single"><div data-type="media" data-id="z"></div></figure><ul><li>one</li></ul>"#;
+        let md = description(html).unwrap();
+        assert!(md.starts_with("@Simon Thomas see **this**'s"), "{md}");
+        assert!(md.contains("*   one") || md.contains("* one") || md.contains("- one"), "{md}");
+        assert_eq!(description("<figure><div data-type=\"media\"></div></figure>"), None);
+        assert_eq!(description(""), None);
     }
 
     #[test]
