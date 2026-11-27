@@ -37,9 +37,7 @@ debug = 0
 incremental = true
 
 [dev-dependencies]
-futures-util = "0.3.34"
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
-tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
 
 # Rune has no public global cursor-position query; the quick note box reads it from CoreGraphics.
 [target.'cfg(target_os = "macos")'.dependencies]
