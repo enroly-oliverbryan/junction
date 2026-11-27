@@ -352,6 +352,12 @@ fn main() {
     if live() && login::bundled() {
         main_app = main_app.menu_item(login::menu_item(main_handle.clone()));
     }
+    // A bundle has the .icns from scripts/install-app; `cargo run` would get the generic Dock icon.
+    if !login::bundled() {
+        if let Err(e) = rune::set_app_icon(include_bytes!("../assets/icon.svg")) {
+            eprintln!("junction: app icon: {e}");
+        }
+    }
 
     let note_spec = AppSpec::<QuickNote> {
         scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
