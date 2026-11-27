@@ -26,8 +26,20 @@ const REDIRECT_PORT: u16 = 47_821;
 const SCOPES: &[&str] =
     &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface"];
 const FLAGGED_FIELD: &str = "customfield_10026";
-const JQL: &str = "project = ENROLY AND assignee = currentUser() AND sprint in openSprints() \
-                   AND (statusCategory != Done OR statusCategoryChangedDate >= startOfDay()) ORDER BY updated DESC";
+/// Current-sprint ENROLY tickets assigned to me, or named by a pull request I'm involved in, that
+/// aren't done (or went done today). Keys come from `model::ticket_keys`, so they are always
+/// `ENROLY-<digits>`; Jira ignores keys that don't exist.
+pub fn jql(involved: &[String]) -> String {
+    let who = if involved.is_empty() {
+        "assignee = currentUser()".to_string()
+    } else {
+        format!("(assignee = currentUser() OR key in ({}))", involved.iter().take(100).cloned().collect::<Vec<_>>().join(", "))
+    };
+    format!(
+        "project = ENROLY AND sprint in openSprints() AND {who} \
+         AND (statusCategory != Done OR statusCategoryChangedDate >= startOfDay()) ORDER BY updated DESC"
+    )
+}
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
@@ -112,6 +124,8 @@ pub struct Jira {
     mcp: RunningService<RoleClient, ()>,
     cloud_id: String,
     site_url: String,
+    /// My Atlassian account id, to tell my tickets from ones I'm only involved in.
+    me: String,
 }
 
 impl Jira {
@@ -125,28 +139,36 @@ impl Jira {
             .as_array()
             .and_then(|a| a.iter().find(|r| r["url"].as_str().is_some_and(|u| u.contains("enroly"))).or(a.first()))
             .ok_or("no accessible Atlassian site")?;
+        let me = call(&mcp, "atlassianUserInfo", json!({})).await?["data"]["accountId"]
+            .as_str()
+            .ok_or("atlassianUserInfo has no accountId")?
+            .to_string();
         Ok(Jira {
+            me,
             cloud_id: site["cloudId"].as_str().ok_or("site has no cloudId")?.to_string(),
             site_url: site["url"].as_str().unwrap_or("https://enroly.atlassian.net").trim_end_matches('/').to_string(),
             mcp,
         })
     }
 
-    pub async fn tickets(&self) -> Result<Vec<Ticket>, Error> {
+    pub async fn tickets(&self, involved: &[String]) -> Result<Vec<Ticket>, Error> {
+        let jql = jql(involved);
         let mut out = Vec::new();
         let mut page_token: Option<String> = None;
         loop {
             let mut args = json!({
                 "cloudId": self.cloud_id,
-                "jql": JQL,
+                "jql": jql,
                 "maxResults": 100,
-                "fields": ["summary", "status", "updated", "issuetype", "priority", FLAGGED_FIELD],
+                // `full` keeps the assignee's account id.
+                "view": "full",
+                "fields": ["summary", "status", "updated", "issuetype", "priority", "assignee", FLAGGED_FIELD],
             });
             if let Some(t) = &page_token {
                 args["nextPageToken"] = json!(t);
             }
             let page = call(&self.mcp, "searchJiraIssuesUsingJql", args).await?;
-            let (tickets, next) = parse_search(&page, &self.site_url)?;
+            let (tickets, next) = parse_search(&page, &self.site_url, &self.me)?;
             out.extend(tickets);
             match next {
                 Some(t) if out.len() < 1000 => page_token = Some(t),
@@ -168,7 +190,7 @@ async fn call(mcp: &RunningService<RoleClient, ()>, name: &'static str, args: Va
 }
 
 /// One page of `searchJiraIssuesUsingJql` into tickets, plus the next page's token.
-pub fn parse_search(page: &Value, site_url: &str) -> Result<(Vec<Ticket>, Option<String>), Error> {
+pub fn parse_search(page: &Value, site_url: &str, me: &str) -> Result<(Vec<Ticket>, Option<String>), Error> {
     let data = &page["data"];
     let issues = data["issues"].as_array().ok_or("search response has no issues")?;
     let tickets = issues
@@ -193,6 +215,8 @@ pub fn parse_search(page: &Value, site_url: &str) -> Result<(Vec<Ticket>, Option
                 priority: name(&f["priority"]).filter(|p| p != "Unassigned"),
                 flagged,
                 updated: f["updated"].as_str().and_then(normalise_time),
+                assignee: f["assignee"]["displayName"].as_str().map(String::from),
+                mine: f["assignee"]["accountId"].as_str() == Some(me),
                 key,
             })
         })
@@ -221,9 +245,10 @@ mod tests {
              "customFields":{"Flagged":{"id":"customfield_10026","value":[{"value":"Impediment","id":"10019"}]}}}},
             {"id":"2","key":"ENROLY-6248","fields":{"summary":"Email cadence","status":{"name":"In Progress","statusCategory":{"name":"In Progress"}},
              "priority":{"name":"High"},"issuetype":{"name":"Story"},"updated":"2026-11-27T11:59:17.340+0000",
+             "assignee":{"accountId":"me-id","displayName":"Oliver Bryan"},
              "customFields":{"Flagged":{"id":"customfield_10026"}}}}
         ]}});
-        let (t, next) = parse_search(&page, "https://enroly.atlassian.net").unwrap();
+        let (t, next) = parse_search(&page, "https://enroly.atlassian.net", "me-id").unwrap();
         assert_eq!(next.as_deref(), Some("abc"));
         assert_eq!(t.len(), 2);
         assert!(t[0].flagged);
@@ -233,11 +258,20 @@ mod tests {
         assert!(!t[1].flagged);
         assert_eq!(t[1].status_category, "In Progress");
         assert_eq!(t[1].priority.as_deref(), Some("High"));
+        assert!(t[1].mine && !t[0].mine);
+        assert_eq!(t[0].assignee, None);
+    }
+
+    #[test]
+    fn jql_includes_involved_keys() {
+        assert!(jql(&[]).contains("AND assignee = currentUser() AND"));
+        let q = jql(&["ENROLY-1".into(), "ENROLY-2".into()]);
+        assert!(q.contains("(assignee = currentUser() OR key in (ENROLY-1, ENROLY-2))"));
     }
 
     #[test]
     fn last_page_has_no_token() {
         let page = json!({"data":{"isLast":true,"nextPageToken":"ignored","issues":[]}});
-        assert_eq!(parse_search(&page, "x").unwrap().1, None);
+        assert_eq!(parse_search(&page, "x", "me").unwrap().1, None);
     }
 }

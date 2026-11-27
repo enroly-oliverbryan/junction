@@ -1,21 +1,22 @@
-//! The window: a toolbar with Sync, status columns across services, a Today side column, and a
+//! The window: a toolbar with Sync, status columns across services, and a
 //! detail pane that slides in for the selected card.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, ScrollSpec, col, el, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Spinner, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
-use crate::State;
-use crate::model::{Column, Ticket, is_done, tickets_in};
-use crate::sync::Command;
+use crate::model::{Card, Ci, Column, PullRequest, Review, Ticket, board, is_done, needs_me};
+use crate::sync::{Command, Source};
+use crate::{Selected, SourceStatus, State};
 
 const COLUMN_MIN: f32 = 150.0;
-const TODAY_WIDTH: f32 = 220.0;
+/// Pull requests listed on a ticket card before "+N more".
+const CARD_PRS: usize = 3;
 
 /// Every text button in the app starts here: Outline is the house style.
-fn button(label: impl Into<String>) -> Button {
+pub fn button(label: impl Into<String>) -> Button {
     Button::new(label).variant(ButtonVariant::Outline)
 }
 
@@ -23,24 +24,33 @@ fn blocked_red() -> (Color, Color) {
     (oklch(0.36, 0.09, 25.0), oklch(0.82, 0.12, 25.0))
 }
 
+fn green() -> Color {
+    oklch(0.78, 0.14, 150.0)
+}
+
+fn amber() -> Color {
+    oklch(0.82, 0.13, 80.0)
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Dark mode only (PLAN.md).
     let k = Kit::neutral(true);
     let c = &k.c;
 
-    let board = Column::ALL.iter().fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0), |r, &col| {
-        r.child(column(s, col, &k))
-    });
+    let board = board(&s.tickets, &s.prs, s.show_others)
+        .into_iter()
+        .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0), |r, (col_, cards)| {
+            r.child(column(s, col_, &cards, &k))
+        });
     let main = row()
         .w_full()
         .h_full()
         .fill(c.bg_base)
-        .child(board.w(0.0).grow(1.0).shrink())
-        .child(Divider::vertical().build(&k))
-        .child(today(&k));
+        .child(board.w(0.0).grow(1.0).shrink());
 
-    let inspector = match s.selected_ticket() {
-        Some(t) => detail(t, &k),
+    let inspector = match s.selection() {
+        Some(Selected::Ticket(t)) => ticket_detail(s, t, &k),
+        Some(Selected::Pr(p)) => pr_detail(s, p, &k),
         None => col().key("detail-empty"),
     };
 
@@ -56,25 +66,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
     let c = &k.c;
-    let busy = s.jira.syncing || s.jira.signing_in;
+    let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing;
     let mut status = row().key("sync-status").center_y().gap(10.0);
+
+    for (src, st) in [(Source::GitHub, &s.github), (Source::Jira, &s.jira)] {
+        if let Some(err) = &st.error {
+            let (_, red) = blocked_red();
+            status = status.child(text(format!("{}: {err}", src.name())).font(k.ty.small).color(red).truncate().max_w(360.0));
+        }
+    }
     if s.jira.signing_in {
         status = status.child(text("Finish signing in to Jira in your browser").font(k.ty.small).color(c.text_muted));
     } else if s.jira.needs_sign_in || s.jira.error.is_some() {
-        if let Some(err) = &s.jira.error {
-            let (_, red) = blocked_red();
-            status = status.child(text(err.clone()).font(k.ty.small).color(red).truncate().max_w(420.0));
-        }
-        let label = if s.jira.needs_sign_in { "Connect Jira" } else { "Reconnect" };
-        status = status.child(
-            button(label)
-                .on_press(|s: &mut State| s.send(Command::SignIn))
-                .build(k)
-                .key("jira-sign-in"),
-        );
+        let label = if s.jira.needs_sign_in { "Connect Jira" } else { "Reconnect Jira" };
+        status = status.child(button(label).on_press(|s: &mut State| s.send(Command::SignIn)).build(k).key("jira-sign-in"));
     }
-    if let Some(at) = s.jira.last_ok {
-        status = status.child(text(format!("Jira synced {}", clock(at))).font(k.ty.small).color(c.text_faint));
+    let synced = [("Jira", &s.jira), ("GitHub", &s.github)]
+        .iter()
+        .filter_map(|(name, st): &(&str, &SourceStatus)| st.last_ok.map(|at| format!("{name} {}", clock(at))))
+        .collect::<Vec<_>>();
+    if !synced.is_empty() {
+        status = status.child(text(format!("Synced {}", synced.join(" · "))).font(k.ty.small).color(c.text_faint));
     }
     if busy {
         status = status.child(Spinner::new().size(14.0).build(k));
@@ -87,33 +99,38 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
         .build(k)
         .key("sync")
         .label("Sync");
-    Toolbar::new().trailing(status.child(sync))
+    let others = Switch::new(s.show_others)
+        .label("Show others' tickets")
+        .on_toggle(|s: &mut State| s.toggle_show_others())
+        .build(k)
+        .key("show-others");
+    Toolbar::new().leading(others).trailing(status.child(sync))
 }
 
-fn column(s: &State, col_: Column, k: &Kit) -> El {
+fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
     let c = &k.c;
-    let tickets = tickets_in(&s.tickets, col_);
     let header = row()
         .w_full()
         .center_y()
         .justify_between()
         .px(4.0)
         .child(text(col_.title()).font(k.ty.ui_medium).color(c.text_base))
-        .child(text(tickets.len().to_string()).font(k.ty.small).color(c.text_faint));
+        .child(text(cards.len().to_string()).font(k.ty.small).color(c.text_faint));
 
-    let mut list = col().key(format!("{}-list", col_.key())).w_full().grow(1.0).shrink().gap(8.0).scroll(ScrollSpec { stick_bottom: false });
-    if tickets.is_empty() {
+    let mut list =
+        col().key(format!("{}-list", col_.key())).w_full().grow(1.0).shrink().gap(8.0).scroll(ScrollSpec { stick_bottom: false });
+    if cards.is_empty() {
         list = list.child(empty(empty_text(col_), k));
     }
-    for t in tickets {
-        list = list.child(card(t, s.selected.as_deref() == Some(t.key.as_str()), k));
+    for card in cards {
+        let selected = s.selected.as_deref() == Some(card.ticket.key.as_str());
+        list = list.child(ticket_card(card, selected, s.show_others, k));
     }
     col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().gap(10.0).child(header).child(list)
 }
 
 fn empty_text(col_: Column) -> &'static str {
     match col_ {
-        // PRs, sessions and Slack land here from M2 on.
         Column::NeedsMe => "Nothing needs you",
         Column::Release => "Nothing awaiting release",
         _ => "Nothing here",
@@ -126,32 +143,145 @@ fn empty(msg: &str, k: &Kit) -> El {
     )
 }
 
-fn card(t: &Ticket, selected: bool, k: &Kit) -> El {
+/// The clickable shell every card shares.
+/// The outline that marks my tickets while other people's are shown.
+fn mine_outline() -> Color {
+    oklch(0.78, 0.0, 0.0)
+}
+
+fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k: &Kit) -> El {
     let c = &k.c;
+    let id_ = id.to_string();
+    let body = col()
+        .key(id.to_string())
+        .role("button")
+        .label(label)
+        .w_full()
+        .padding(10.0)
+        .gap(6.0)
+        .radius(k.radius.md)
+        .fill(if selected { c.layer_02 } else { c.layer_01 })
+        .border(
+            if outline.is_some() { 1.5 } else { 1.0 },
+            outline.unwrap_or(if selected { c.border_strong } else { c.border_muted }),
+        )
+        .on_press(move |s: &mut State| s.select(&id_));
+    k.interactive(body)
+}
+
+fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let t = card.ticket;
     let mut top = row().w_full().center_y().justify_between().gap(6.0).child(
         text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted),
     );
     if t.flagged {
         top = top.child(blocked_badge(k));
     }
-    let meta = [Some(t.status.as_str()), t.issue_type.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let key = t.key.clone();
-    let body = col()
-        .key(t.key.clone())
-        .role("button")
-        .label(format!("{} {}", t.key, t.summary))
-        .w_full()
-        .padding(10.0)
-        .gap(6.0)
-        .radius(k.radius.md)
-        .fill(if selected { c.layer_02 } else { c.layer_01 })
-        .border(1.0, if selected { c.border_strong } else { c.border_muted })
-        .child(top)
+    let mut meta: Vec<&str> = [Some(t.status.as_str()), t.issue_type.as_deref()].into_iter().flatten().collect();
+    if !t.mine {
+        meta.push(t.assignee.as_deref().unwrap_or("Unassigned"));
+    }
+    let outline = (show_others && t.mine).then(mine_outline);
+    let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
+    if let Some(why) = needs_summary(card) {
+        body = body.child(text(why).font(k.ty.small_medium).color(blocked_red().1).wrap());
+    }
+    body = body
         .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(3))
-        .child(text(meta).font(k.ty.small).color(c.text_faint).truncate())
-        .on_press(move |s: &mut State| s.select(&key));
-    let body = k.interactive(body);
+        .child(text(meta.join(" · ")).font(k.ty.small).color(c.text_faint).truncate());
+    // Pull requests that need me first, so they're never behind "+N more".
+    let mut prs = card.prs.clone();
+    prs.sort_by_key(|pr| !card.needs.iter().any(|(p, _)| p.id == pr.id));
+    if !prs.is_empty() {
+        let mut list = col().w_full().gap(4.0).pt(2.0);
+        for pr in prs.iter().take(CARD_PRS) {
+            list = list.child(pr_line(pr, k));
+        }
+        if prs.len() > CARD_PRS {
+            list = list.child(text(format!("+{} more", prs.len() - CARD_PRS)).font(k.ty.small).color(c.text_faint));
+        }
+        body = body.child(Divider::horizontal().build(k)).child(list);
+    }
     if is_done(t) { body.opacity(0.5) } else { body }
+}
+
+/// "#8994 CI failing, changes requested · #9002 review requested", or None when nothing needs me.
+fn needs_summary(card: &Card) -> Option<String> {
+    let mut parts: Vec<(u64, Vec<&str>)> = Vec::new();
+    for (pr, reason) in &card.needs {
+        match parts.iter_mut().find(|(n, _)| *n == pr.number) {
+            Some((_, rs)) => rs.push(reason.label()),
+            None => parts.push((pr.number, vec![reason.label()])),
+        }
+    }
+    (!parts.is_empty()).then(|| {
+        parts
+            .into_iter()
+            .map(|(n, rs)| {
+                let rs: Vec<String> =
+                    rs.iter().enumerate().map(|(i, r)| if i == 0 { r.to_string() } else { r.to_lowercase() }).collect();
+                format!("#{n} {}", rs.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    })
+}
+
+/// One attached pull request on a ticket card: number, then its state.
+fn pr_line(pr: &PullRequest, k: &Kit) -> El {
+    row()
+        .w_full()
+        .flex_wrap()
+        .center_y()
+        .gap(6.0)
+        .child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(k.c.text_muted))
+        .child(pr_state(pr, k))
+}
+
+/// CI dot, review decision, and conflicts / draft / merged, on one line.
+fn pr_state(pr: &PullRequest, k: &Kit) -> El {
+    let c = &k.c;
+    let (_, red) = blocked_red();
+    let mut r = row().flex_wrap().shrink().center_y().gap(6.0);
+    if pr.merged {
+        return r.child(text("Merged").font(k.ty.small).color(oklch(0.75, 0.12, 300.0)));
+    }
+    let (ci_color, ci_label) = match pr.ci {
+        Ci::Passing => (green(), "CI passing"),
+        Ci::Failing => (red, "CI failing"),
+        Ci::Pending => (amber(), "CI running"),
+        Ci::None => (c.text_faint, "No CI"),
+    };
+    r = r.child(el().size(7.0, 7.0).radius(3.5).fill(ci_color).label(ci_label));
+    let (review, review_color) = match pr.review {
+        Review::Approved => ("Approved", green()),
+        Review::ChangesRequested => ("Changes requested", red),
+        Review::Required => ("Review required", c.text_faint),
+        Review::None => ("", c.text_faint),
+    };
+    let mut parts: Vec<(String, Color)> = Vec::new();
+    if pr.draft {
+        parts.push(("Draft".into(), c.text_faint));
+    }
+    if !review.is_empty() {
+        parts.push((review.into(), review_color));
+    }
+    if pr.conflicts {
+        parts.push(("Conflicts".into(), red));
+    }
+    for (i, (label, color)) in parts.into_iter().enumerate() {
+        if i > 0 {
+            r = r.child(text("·").font(k.ty.small).color(c.text_faint));
+        }
+        r = r.child(text(label).font(k.ty.small).color(color));
+    }
+    r
+}
+
+/// `enroly/cas-shield` → `cas-shield`.
+fn repo_name(repo: &str) -> &str {
+    repo.rsplit('/').next().unwrap_or(repo)
 }
 
 fn blocked_badge(k: &Kit) -> El {
@@ -159,35 +289,16 @@ fn blocked_badge(k: &Kit) -> El {
     el().px(6.0).py(1.0).radius(4.0).fill(bg).child(text("Blocked").font(k.ty.small_medium).color(fg))
 }
 
-fn today(k: &Kit) -> El {
-    let c = &k.c;
+fn field(label: &str, value: String, k: &Kit) -> El {
     col()
-        .key("col-today")
-        .w(TODAY_WIDTH)
-        .h_full()
-        .padding(16.0)
-        .gap(10.0)
-        .child(row().px(4.0).child(text("Today").font(k.ty.ui_medium).color(c.text_base)))
-        .child(empty("Calendar not connected", k))
+        .gap(2.0)
+        .child(text(label.to_owned()).font(k.ty.small).color(k.c.text_faint))
+        .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap())
 }
 
-fn detail(t: &Ticket, k: &Kit) -> El {
-    let c = &k.c;
-    let field = |label: &str, value: String| {
-        col()
-            .gap(2.0)
-            .child(text(label.to_owned()).font(k.ty.small).color(c.text_faint))
-            .child(text(value).font(k.ty.ui).color(c.text_base))
-    };
-    let url = t.url.clone();
-    let open = button("Open in Jira")
-        .on_press_tx(move |_: &mut State, tx| {
-            let _ = tx.open_url(&url);
-        })
-        .build(k)
-        .key("open-in-jira");
-    let mut head = row().w_full().center_y().gap(8.0).child(text(t.key.clone()).font(k.ty.ui_medium).color(c.text_muted));
-    if t.flagged {
+fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
+    let mut head = row().w_full().center_y().gap(8.0).child(text(title).font(k.ty.ui_medium).color(k.c.text_muted));
+    if flagged {
         head = head.child(blocked_badge(k));
     }
     let close = IconButton::new(&glyphs::CLOSE)
@@ -196,19 +307,110 @@ fn detail(t: &Ticket, k: &Kit) -> El {
         .on_press(|s: &mut State| s.inspector.set_open(false))
         .build(k)
         .key("close-detail");
-    let head = head.child(el().grow(1.0)).child(close);
-    col()
+    head.child(el().grow(1.0)).child(close)
+}
+
+fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
+    let url = url.to_string();
+    button(label)
+        .on_press_tx(move |_: &mut State, tx| {
+            let _ = tx.open_url(&url);
+        })
+        .build(k)
+        .key(key.to_string())
+}
+
+fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
+    let c = &k.c;
+    let mut pane = col()
         .key("detail")
         .w_full()
         .padding(16.0)
         .gap(16.0)
-        .child(head)
+        .child(detail_head(t.key.clone(), t.flagged, k))
         .child(text(t.summary.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
-        .child(field("Status", t.status.clone()))
-        .child(field("Type", t.issue_type.clone().unwrap_or_else(|| "-".into())))
-        .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into())))
-        .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into())))
-        .child(open)
+        .child(field("Status", t.status.clone(), k))
+        .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k))
+        .child(field("Type", t.issue_type.clone().unwrap_or_else(|| "-".into()), k))
+        .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
+        .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k))
+        .child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+
+    let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
+    if !prs.is_empty() {
+        let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint));
+        for pr in prs {
+            let id = pr.id.clone();
+            let row_ = col()
+                .key(format!("detail-pr-{}", pr.id))
+                .role("button")
+                .label(format!("#{} {}", pr.number, pr.title))
+                .w_full()
+                .padding(8.0)
+                .gap(4.0)
+                .radius(k.radius.sm)
+                .border(1.0, c.border_muted)
+                .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                .child(pr_state(pr, k))
+                .on_press(move |s: &mut State| s.select(&id));
+            list = list.child(k.interactive(row_));
+        }
+        pane = pane.child(list);
+    }
+    pane
+}
+
+fn pr_detail(s: &State, pr: &PullRequest, k: &Kit) -> El {
+    let c = &k.c;
+    let reasons = needs_me(pr);
+    let mut pane = col()
+        .key("detail")
+        .w_full()
+        .padding(16.0)
+        .gap(16.0)
+        .child(detail_head(format!("{} #{}", repo_name(&pr.repo), pr.number), false, k));
+    if !reasons.is_empty() {
+        let (_, red) = blocked_red();
+        let why = reasons.iter().map(|r| r.label()).collect::<Vec<_>>().join(" · ");
+        pane = pane.child(text(why).font(k.ty.ui_medium).color(red).wrap());
+    }
+    pane = pane
+        .child(text(pr.title.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
+        .child(col().gap(2.0).child(text("State").font(k.ty.small).color(c.text_faint)).child(pr_state(pr, k)))
+        .child(field("Author", if pr.mine { "You".into() } else { pr.author.clone() }, k))
+        .child(field("Branch", pr.branch.clone(), k));
+    if let Some(cr) = &pr.coderabbit {
+        pane = pane.child(field("CodeRabbit", title_case(cr), k));
+    }
+    pane = pane.child(field("Updated", relative(&pr.updated), k)).child(open_button("Open on GitHub", &pr.url, "open-on-github", k));
+
+    // Tickets it names that are on the board link back to them.
+    for key in &pr.ticket_keys {
+        if let Some(t) = s.tickets.iter().find(|t| &t.key == key) {
+            let key_ = key.clone();
+            let link = col()
+                .key(format!("detail-ticket-{key}"))
+                .role("button")
+                .label(format!("{} {}", t.key, t.summary))
+                .w_full()
+                .padding(8.0)
+                .gap(4.0)
+                .radius(k.radius.sm)
+                .border(1.0, c.border_muted)
+                .child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted))
+                .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                .child(text(t.status.clone()).font(k.ty.small).color(c.text_faint))
+                .on_press(move |s: &mut State| s.select(&key_));
+            pane = pane.child(k.interactive(link));
+        }
+    }
+    pane
+}
+
+fn title_case(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut chars = lower.chars();
+    chars.next().map(|f| f.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
 }
 
 /// "14:05" today, "27 Nov 14:05" otherwise.
@@ -240,7 +442,12 @@ pub fn fixtures() -> Vec<Ticket> {
         flagged,
         updated: Some("2026-11-27T11:59:17Z".into()),
         url: format!("https://enroly.atlassian.net/browse/{key}"),
+        assignee: Some("Oliver Bryan".into()),
+        mine: true,
     };
+    let mut involved = t("ENROLY-6939", "Bulk tag removal times out for large cohorts", "Awaiting Release", "In Progress", "Bug", false);
+    involved.assignee = Some("Illia Shcherbakov".into());
+    involved.mine = false;
     vec![
         t("ENROLY-6890", "Add retry to SITS student sync when the gateway times out", "To Do", "To Do", "Story", false),
         t("ENROLY-6882", "Document the risk region precedence rules", "Awaiting discovery", "To Do", "Task", false),
@@ -249,6 +456,48 @@ pub fn fixtures() -> Vec<Ticket> {
         t("ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false),
         t("ENROLY-6871", "CAS export misses the passport expiry column", "Awaiting Testing", "In Progress", "Bug", false),
         t("ENROLY-6190", "Interview invitations respect risk-region config", "Awaiting Release", "In Progress", "Story", false),
+        involved,
         t("ENROLY-6938", "Fix typo in deposit reminder email", "Released", "Done", "Bug", false),
+    ]
+}
+
+/// Sample pull requests for headless scenes and tests.
+pub fn pr_fixtures() -> Vec<PullRequest> {
+    let p = |number: u64, title: &str, ci: Ci, review: Review| PullRequest {
+        id: format!("enroly/cas-shield#{number}"),
+        repo: "enroly/cas-shield".into(),
+        number,
+        title: title.into(),
+        url: format!("https://github.com/enroly/cas-shield/pull/{number}"),
+        branch: format!("feature/oliver{}", number % 7),
+        author: "enroly-oliverbryan".into(),
+        mine: true,
+        draft: false,
+        merged: false,
+        review,
+        ci,
+        conflicts: false,
+        coderabbit: Some("SUCCESS".into()),
+        review_requested: false,
+        ticket_keys: crate::model::ticket_keys(title),
+        updated: "2026-11-27T11:30:00Z".into(),
+    };
+    let mut failing = p(8994, "ENROLY-6248: send visa reminders every 4 days", Ci::Failing, Review::Required);
+    failing.conflicts = true;
+    let mut requested = p(9002, "ENROLY-6939: page the bulk tag removal", Ci::Passing, Review::Required);
+    requested.mine = false;
+    requested.author = "jamie-lee".into();
+    requested.review_requested = true;
+    let mut merged = p(8930, "ENROLY-6190: interview invitations read region config", Ci::Passing, Review::Approved);
+    merged.merged = true;
+    let mut draft = p(8999, "Spike: cache region lookups", Ci::Pending, Review::None);
+    draft.draft = true;
+    vec![
+        failing,
+        p(8985, "ENROLY-6268: hide archived tags in bulk apply", Ci::Passing, Review::Approved),
+        requested,
+        merged,
+        p(8777, "Run migrations in release phases", Ci::Passing, Review::Required),
+        draft,
     ]
 }

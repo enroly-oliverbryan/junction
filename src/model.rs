@@ -16,6 +16,164 @@ pub struct Ticket {
     /// RFC 3339.
     pub updated: Option<String>,
     pub url: String,
+    /// Display name, when assigned.
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// Assigned to me. False for sprint tickets I'm only involved in through a PR.
+    #[serde(default = "yes")]
+    pub mine: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A GitHub pull request I authored, reviewed or was asked to review.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    /// `owner/repo#123`, unique across repos.
+    pub id: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub branch: String,
+    pub author: String,
+    /// I opened it.
+    pub mine: bool,
+    pub draft: bool,
+    pub merged: bool,
+    pub review: Review,
+    pub ci: Ci,
+    pub conflicts: bool,
+    /// CodeRabbit's check conclusion (`SUCCESS`, `NEUTRAL`, ...) when it ran.
+    pub coderabbit: Option<String>,
+    /// I'm a requested reviewer.
+    pub review_requested: bool,
+    /// Ticket keys from the title and branch.
+    pub ticket_keys: Vec<String>,
+    /// RFC 3339.
+    pub updated: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    Required,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ci {
+    Passing,
+    Failing,
+    Pending,
+    None,
+}
+
+/// Why a pull request is in Needs me.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    ReviewRequested,
+    CiFailing,
+    ChangesRequested,
+}
+
+impl Reason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Reason::ReviewRequested => "Review requested",
+            Reason::CiFailing => "CI failing",
+            Reason::ChangesRequested => "Changes requested",
+        }
+    }
+}
+
+/// Reasons a pull request needs me; empty when it doesn't.
+pub fn needs_me(pr: &PullRequest) -> Vec<Reason> {
+    let mut r = Vec::new();
+    if pr.merged {
+        return r;
+    }
+    if pr.review_requested && !pr.mine {
+        r.push(Reason::ReviewRequested);
+    }
+    if pr.mine && pr.ci == Ci::Failing {
+        r.push(Reason::CiFailing);
+    }
+    if pr.mine && pr.review == Review::ChangesRequested {
+        r.push(Reason::ChangesRequested);
+    }
+    r
+}
+
+/// `ENROLY-123` keys in `text`, case-insensitive, upper-cased, deduplicated, in order.
+pub fn ticket_keys(text: &str) -> Vec<String> {
+    const PREFIX: &str = "enroly-";
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(PREFIX).map(|i| i + from) {
+        let start_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let digits = bytes[i + PREFIX.len()..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let end = i + PREFIX.len() + digits;
+        let end_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if start_ok && digits > 0 && end_ok {
+            let key = format!("ENROLY-{}", &lower[i + PREFIX.len()..end]);
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        from = i + PREFIX.len();
+    }
+    out
+}
+
+/// One card on the board: a Jira ticket with the pull requests that name it. Pull requests only
+/// ever show through their ticket; ones that name no ticket on the board don't show.
+#[derive(Debug)]
+pub struct Card<'a> {
+    pub ticket: &'a Ticket,
+    /// Most recently updated first.
+    pub prs: Vec<&'a PullRequest>,
+    /// Why this ticket is in Needs me: each attached pull request that needs me, and why.
+    pub needs: Vec<(&'a PullRequest, Reason)>,
+}
+
+/// Every column's cards, in display order. A ticket with a pull request that needs me moves to
+/// Needs me and goes back to its status column once nothing does. Other people's tickets show in
+/// the status columns only with `show_others`; in Needs me they always show, since something on
+/// them is waiting for me.
+pub fn board<'a>(tickets: &'a [Ticket], prs: &'a [PullRequest], show_others: bool) -> Vec<(Column, Vec<Card<'a>>)> {
+    let mut by_recent: Vec<&PullRequest> = prs.iter().collect();
+    by_recent.sort_by(|a, b| b.updated.cmp(&a.updated));
+    let card = |t: &'a Ticket| {
+        let prs: Vec<&PullRequest> = by_recent.iter().copied().filter(|pr| pr.ticket_keys.contains(&t.key)).collect();
+        let needs = prs.iter().flat_map(|pr| needs_me(pr).into_iter().map(move |r| (*pr, r))).collect();
+        Card { ticket: t, prs, needs }
+    };
+
+    Column::ALL
+        .iter()
+        .map(|&col| {
+            let cards: Vec<Card> = if col == Column::NeedsMe {
+                // Most recent activity on the pull request that needs me first.
+                let mut v: Vec<Card> = tickets.iter().map(card).filter(|c| !c.needs.is_empty()).collect();
+                v.sort_by(|a, b| b.needs[0].0.updated.cmp(&a.needs[0].0.updated));
+                v
+            } else {
+                tickets_in(tickets, col)
+                    .into_iter()
+                    .filter(|t| t.mine || show_others)
+                    .map(card)
+                    .filter(|c| c.needs.is_empty())
+                    .collect()
+            };
+            (col, cards)
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +256,31 @@ pub fn ticket(key: &str, status: &str, category: &str) -> Ticket {
         flagged: false,
         updated: Some("2026-11-27T10:00:00+00:00".into()),
         url: format!("https://enroly.atlassian.net/browse/{key}"),
+        assignee: Some("Oliver Bryan".into()),
+        mine: true,
+    }
+}
+
+#[cfg(test)]
+pub fn pr(number: u64, title: &str) -> PullRequest {
+    PullRequest {
+        id: format!("enroly/cas-shield#{number}"),
+        repo: "enroly/cas-shield".into(),
+        number,
+        title: title.into(),
+        url: format!("https://github.com/enroly/cas-shield/pull/{number}"),
+        branch: "feature/oliver1".into(),
+        author: "enroly-oliverbryan".into(),
+        mine: true,
+        draft: false,
+        merged: false,
+        review: Review::Required,
+        ci: Ci::Passing,
+        conflicts: false,
+        coderabbit: None,
+        review_requested: false,
+        ticket_keys: ticket_keys(title),
+        updated: "2026-11-27T10:00:00Z".into(),
     }
 }
 
@@ -128,6 +311,76 @@ mod tests {
         assert_eq!(column_for(&ticket("ENROLY-1", "Blocked by vendor", "In Progress")), Column::Doing);
         assert_eq!(column_for(&ticket("ENROLY-1", "Parked", "To Do")), Column::Todo);
         assert_eq!(column_for(&ticket("ENROLY-1", "Epic Complete", "Done")), Column::Release);
+    }
+
+    #[test]
+    fn finds_ticket_keys() {
+        assert_eq!(ticket_keys("ENROLY-6248: email cadence"), ["ENROLY-6248"]);
+        assert_eq!(ticket_keys("feature/enroly-6781-tags"), ["ENROLY-6781"]);
+        assert_eq!(ticket_keys("Enroly-1 and enroly-1, ENROLY-22"), ["ENROLY-1", "ENROLY-22"]);
+        assert!(ticket_keys("XENROLY-1 enroly- ENROLY-12a BUG-3219").is_empty());
+    }
+
+    #[test]
+    fn needs_me_reasons() {
+        let mut p = pr(1, "x");
+        assert!(needs_me(&p).is_empty());
+        p.ci = Ci::Failing;
+        p.review = Review::ChangesRequested;
+        assert_eq!(needs_me(&p), [Reason::CiFailing, Reason::ChangesRequested]);
+        p.merged = true;
+        assert!(needs_me(&p).is_empty());
+
+        let mut theirs = pr(2, "y");
+        theirs.mine = false;
+        theirs.ci = Ci::Failing;
+        assert!(needs_me(&theirs).is_empty(), "other people's CI isn't mine to fix");
+        theirs.review_requested = true;
+        assert_eq!(needs_me(&theirs), [Reason::ReviewRequested]);
+    }
+
+    #[test]
+    fn board_is_tickets_only_and_needs_me_moves_them() {
+        let tickets = [ticket("ENROLY-1", "In Progress", "In Progress"), ticket("ENROLY-2", "Code Review", "In Progress")];
+        let linked = pr(10, "ENROLY-1 do the thing");
+        let mut failing = pr(11, "ENROLY-2 follow-up");
+        failing.ci = Ci::Failing;
+        let lone = pr(12, "chore: bump deps");
+        let mut lone_failing = pr(13, "spike");
+        lone_failing.ci = Ci::Failing;
+        let prs = [linked, failing, lone, lone_failing];
+        let b = board(&tickets, &prs, false);
+        let keys = |col: Column| -> Vec<&str> {
+            b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect()
+        };
+        assert_eq!(keys(Column::NeedsMe), ["ENROLY-2"], "orphan PRs that need me don't show");
+        assert_eq!(keys(Column::Doing), ["ENROLY-1"]);
+        assert!(keys(Column::Waiting).is_empty(), "ENROLY-2 left its status column for Needs me");
+        let needs = &b[0].1[0].needs;
+        assert_eq!(needs.len(), 1);
+        assert_eq!((needs[0].0.number, needs[0].1), (11, Reason::CiFailing));
+        let doing = &b.iter().find(|(c, _)| *c == Column::Doing).unwrap().1[0];
+        assert_eq!(doing.prs.len(), 1);
+    }
+
+    #[test]
+    fn others_tickets_hide_unless_shown_or_they_need_me() {
+        let mut theirs = ticket("ENROLY-3", "In Progress", "In Progress");
+        theirs.mine = false;
+        let mut waiting_on_me = ticket("ENROLY-4", "Code Review", "In Progress");
+        waiting_on_me.mine = false;
+        let tickets = [ticket("ENROLY-1", "In Progress", "In Progress"), theirs, waiting_on_me];
+        let mut review = pr(20, "ENROLY-4 their change");
+        review.mine = false;
+        review.review_requested = true;
+        let prs = [review];
+        let keys = |show: bool, col: Column| -> Vec<String> {
+            let b = board(&tickets, &prs, show);
+            b.into_iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.clone()).collect()
+        };
+        assert_eq!(keys(false, Column::Doing), ["ENROLY-1"]);
+        assert_eq!(keys(true, Column::Doing).len(), 2);
+        assert_eq!(keys(false, Column::NeedsMe), ["ENROLY-4"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::Ticket;
+use crate::model::{PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -46,6 +46,15 @@ impl Store {
                  data       TEXT NOT NULL,
                  fetched_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS prs (
+                 id         TEXT PRIMARY KEY,
+                 data       TEXT NOT NULL,
+                 fetched_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS settings (
+                 key   TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS sync_state (
                  source     TEXT PRIMARY KEY,
                  last_ok    INTEGER,
@@ -62,21 +71,44 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
     }
 
+    pub fn prs(&self) -> rusqlite::Result<Vec<PullRequest>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM prs ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
+    }
+
     /// Replaces every ticket with this fetch's result and records the sync.
     pub fn replace_tickets(&mut self, tickets: &[Ticket], now: i64) -> rusqlite::Result<()> {
+        let rows = tickets.iter().map(|t| (t.key.as_str(), serde_json::to_string(t).expect("Ticket serialises")));
+        self.replace("tickets", "key", "jira", rows, now)
+    }
+
+    /// Replaces every pull request with this fetch's result and records the sync.
+    pub fn replace_prs(&mut self, prs: &[PullRequest], now: i64) -> rusqlite::Result<()> {
+        let rows = prs.iter().map(|p| (p.id.as_str(), serde_json::to_string(p).expect("PullRequest serialises")));
+        self.replace("prs", "id", "github", rows, now)
+    }
+
+    fn replace<'a>(
+        &mut self,
+        table: &str,
+        id_col: &str,
+        source: &str,
+        rows: impl Iterator<Item = (&'a str, String)>,
+        now: i64,
+    ) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM tickets", [])?;
+        tx.execute(&format!("DELETE FROM {table}"), [])?;
         {
-            let mut ins = tx.prepare("INSERT INTO tickets (key, data, fetched_at) VALUES (?1, ?2, ?3)")?;
-            for t in tickets {
-                let data = serde_json::to_string(t).expect("Ticket serialises");
-                ins.execute(params![t.key, data, now])?;
+            let mut ins = tx.prepare(&format!("INSERT INTO {table} ({id_col}, data, fetched_at) VALUES (?1, ?2, ?3)"))?;
+            for (id, data) in rows {
+                ins.execute(params![id, data, now])?;
             }
         }
         tx.execute(
-            "INSERT INTO sync_state (source, last_ok, last_error) VALUES ('jira', ?1, NULL)
+            "INSERT INTO sync_state (source, last_ok, last_error) VALUES (?1, ?2, NULL)
              ON CONFLICT(source) DO UPDATE SET last_ok = excluded.last_ok, last_error = NULL",
-            params![now],
+            params![source, now],
         )?;
         tx.commit()
     }
@@ -86,6 +118,18 @@ impl Store {
             "INSERT INTO sync_state (source, last_error) VALUES (?1, ?2)
              ON CONFLICT(source) DO UPDATE SET last_error = excluded.last_error",
             params![source, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
         )?;
         Ok(())
     }
@@ -104,7 +148,19 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ticket;
+    use crate::model::{pr, ticket};
+
+    #[test]
+    fn prs_round_trip_separately_from_tickets() {
+        let mut s = Store::in_memory().unwrap();
+        s.replace_tickets(&[ticket("ENROLY-1", "To Do", "To Do")], 50).unwrap();
+        s.replace_prs(&[pr(2, "ENROLY-1 b"), pr(1, "a")], 100).unwrap();
+        assert_eq!(s.prs().unwrap().iter().map(|p| p.number).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(s.prs().unwrap()[1].ticket_keys, ["ENROLY-1"]);
+        assert_eq!(s.tickets().unwrap().len(), 1);
+        assert_eq!(s.sync_state("github").unwrap().last_ok, Some(100));
+        assert_eq!(s.sync_state("jira").unwrap().last_ok, Some(50));
+    }
 
     #[test]
     fn replace_round_trips_and_clears_errors() {
@@ -120,6 +176,15 @@ mod tests {
 
         s.replace_tickets(&[ticket("ENROLY-3", "To Do", "To Do")], 200).unwrap();
         assert_eq!(s.tickets().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.setting("show_others").unwrap(), None);
+        s.set_setting("show_others", "true").unwrap();
+        s.set_setting("show_others", "false").unwrap();
+        assert_eq!(s.setting("show_others").unwrap().as_deref(), Some("false"));
     }
 
     #[test]
