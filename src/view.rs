@@ -67,7 +67,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others, &s.settings.columns)
         .into_iter()
-        .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0), |r, (col_, cards)| {
+        // Scrolls sideways when zoomed in (or narrow) past the columns' minimum width.
+        .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
             r.child(column(s, col_, &cards, &k))
         });
     let main = row()
@@ -379,7 +380,8 @@ fn note_row(n: &Note, k: &Kit) -> El {
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
     let c = &k.c;
     let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing || s.calendar.syncing;
-    let mut status = row().key("sync-status").center_y().gap(10.0);
+    // Gives way first when the toolbar is narrow (zoomed in): the sync time truncates.
+    let mut status = row().key("sync-status").center_y().gap(10.0).shrink().min_w(0.0);
 
     for (src, st) in [(Source::GitHub, &s.github), (Source::Jira, &s.jira)] {
         if let Some(err) = &st.error {
@@ -398,7 +400,9 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
         .filter_map(|(name, st): &(&str, &SourceStatus)| st.last_ok.map(|at| format!("{name} {}", clock(at))))
         .collect::<Vec<_>>();
     if !synced.is_empty() {
-        status = status.child(text(format!("Synced {}", synced.join(" · "))).font(k.ty.small).color(c.text_faint));
+        status = status.child(
+            text(format!("Synced {}", synced.join(" · "))).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0),
+        );
     }
     if busy {
         status = status.child(Spinner::new().size(14.0).build(k));
@@ -423,7 +427,11 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
         .on_press(|s: &mut State| s.open_settings())
         .build(k)
         .key("open-settings");
-    Toolbar::new().leading(others).trailing(status.child(sync).child(settings))
+    // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
+    // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
+    // takes its content's width, so the row asks for more than any window and shrinks to fit.
+    let leading = row().w(10_000.0).shrink().min_w(0.0).center_y().gap(8.0).child(others).child(el().grow(1.0)).child(status);
+    Toolbar::new().leading(leading).trailing(row().center_y().gap(10.0).child(sync).child(settings))
 }
 
 fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
