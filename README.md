@@ -17,15 +17,25 @@ Needs Rust 1.99.1 or later, the Xcode command line tools (`xcode-select --instal
 GitHub CLI (`brew install gh`, signed in with `gh auth login`).
 
 ```sh
-cp .env.example .env              # add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
 scripts/create-signing-identity   # once per Mac; asks for your password
 scripts/install-app
 ```
 
+On first launch Junction shows setup:
+
+- **Jira** (required): sign in with your Atlassian account, then check the site, project key and
+  board type (Scrum or Kanban).
+- **GitHub** (required): pick the `gh` account to read pull requests as.
+- **Google Calendar** (optional): create your own Desktop OAuth client in Google Cloud. Setup lists
+  the steps; the client ID and secret are kept in your Keychain.
+- **T3 Code** (optional): links T3 Code sessions to tickets, if T3 Code is installed.
+
+Everything can be changed later in Settings (⌘,), which also has the quick note shortcut and
+which column each Jira status goes in.
+
 Run `scripts/install-app` again after pulling to rebuild; it replaces the installed app and
 relaunches it if it's running. Turn on launch at login from the app menu: Junction > Open at Login.
 
-The build reads `.env` from the clone's path, so keep the clone where it is after installing.
 Without the signing identity the app is signed ad hoc, and macOS asks for Keychain access again
 after every rebuild.
 
@@ -34,6 +44,9 @@ after every rebuild.
 ```sh
 rune dev
 ```
+
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the environment override the Google client saved
+in setup.
 
 ## Verify
 

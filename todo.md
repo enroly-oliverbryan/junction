@@ -3,9 +3,12 @@
 ## Next
 
 
-## Next after that: open to Enroly colleagues
+## Open to Enroly colleagues (M7)
 
-Planned as M7 in `PLAN.md`: settings foundation, onboarding, Settings window, build-from-source polish. Not started.
+Built; see `PLAN.md`. Left:
+
+- **Repo location.** Colleagues need read access: make the `hex248` repo available to them or move it to the Enroly org.
+- **Jira project picker.** The project key is typed. Atlassian's MCP may list projects; if it does, offer a menu.
 
 ## Gaps
 

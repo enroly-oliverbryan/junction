@@ -12,15 +12,17 @@ Junction is a desktop application that brings together:
 Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
-  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`; `--window note --scene typed`)
+  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`; `--window note --scene typed`)
+  - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, quick note shortcut, status-to-column overrides), one JSON row in the store's `settings` table
+  - `setup.rs` - the setup page (shown until `Settings::ready`) and the Settings page (⌘,), one view
   - `view.rs` - the main window: sidebar (notes, unlinked sessions, today's calendar), toolbar, columns, detail pane (rune-kit `SplitView`)
   - `quick_note.rs` - the global-hotkey note panel (non-activating, placed at the cursor)
   - `login.rs` - "Open at Login" in the app menu (`SMAppService.mainApp`), bundled builds only. The one module allowed `unsafe`
   - `model.rs` - normalised items and the status-to-column mapping
   - `store.rs` - SQLite cache at `~/Library/Application Support/Junction/junction.db`
   - `sync.rs` - background worker thread (tokio) that runs sources and reports to the UI via `poll`
-  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`; `google.rs`: Calendar API, desktop OAuth client from `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`, refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `t3.rs` + `t3_sessions.sql`: T3 Code sessions read-only from `~/.t3/userdata/statev2.sqlite`, guarded on its projection `schema_version`)
-- `scripts/install-app` - release build installed as `~/Applications/Junction.app` (`dev.junction.app`) via Rune's `scripts/mac-app`; relaunches a running copy. Signs with `MAC_APP_SIGN`, else the self-signed "Junction Dev" identity in the login keychain (falls back to ad hoc), so Keychain "Always Allow" survives rebuilds. A Finder launch has a bare PATH: `.env` is read from the compile-time repo path and `gh` falls back to `/opt/homebrew/bin`
+  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as the `gh` account picked in setup, token from `gh auth token`; `google.rs`: Calendar API, the user's own desktop OAuth client in the Keychain (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment override it), refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `t3.rs` + `t3_sessions.sql`: T3 Code sessions read-only from `~/.t3/userdata/statev2.sqlite`, guarded on its projection `schema_version`)
+- `scripts/install-app` - release build installed as `~/Applications/Junction.app` (`dev.junction.app`) via Rune's `scripts/mac-app`; relaunches a running copy. Signs with `MAC_APP_SIGN`, else the self-signed "Junction Dev" identity in the login keychain (falls back to ad hoc), so Keychain "Always Allow" survives rebuilds. A Finder launch has a bare PATH: `gh` falls back to `/opt/homebrew/bin` and `/usr/local/bin`
 - `assets/icon.svg` - the app icon, the single source. `scripts/make-icon` rasterises it with `examples/render_icon.rs` (resvg) and `iconutil` into `target/Junction.icns`, which `install-app` passes to `mac-app --icon`. Unbundled runs (`cargo run`) set the Dock icon from the SVG at launch with `rune::set_app_icon`
 - `scripts/create-signing-identity` - makes the self-signed "Junction Dev" code-signing identity in the login keychain, once per Mac (asks for the password to trust it)
 - `examples/spike_jira.rs` - M0 spike: Atlassian MCP OAuth + Jira. Spike-only crates are dev-dependencies
@@ -29,7 +31,7 @@ Layout:
 
 Slack was planned and dropped; see the end of `PLAN.md`.
 
-Secrets for local development live in `.env` (gitignored).
+Junction is for Enroly colleagues: Enroly values (the Atlassian site match, the `ENROLY` project, its workflow statuses, cas-shield feature envs) are defaults, and anything account-specific is a setting. Don't hardcode a new per-user value; add it to `Settings`.
 
 See [`PLAN.md`](PLAN.md) for scope, layout, integrations and milestones.
 

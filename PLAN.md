@@ -8,11 +8,11 @@ v1 is a **read-only work dashboard**. Acting on items (approving, transitioning,
 
 ## Constraints
 
-- Single user (me) for now: hardcoded choices are fine, no onboarding, no multi-tenant config. Opening it to Enroly colleagues is planned as [M7](#m7---open-to-enroly-colleagues); until then, new hardcoding is fine but keep it in one place so it can become a setting.
+- For Enroly colleagues (M7): anything account-specific is a setting, set up on first run. Enroly's site, project, workflow statuses and cas-shield feature envs are the defaults. Other companies are out of scope.
 - macOS only.
 - Dark mode only.
 - Built with Rust + [Rune](https://github.com/anomalyco/rune). See `AGENTS.md`.
-- Work accounts only: Enroly Jira, `enroly-oliverbryan` GitHub, Enroly Google Workspace calendar.
+- Built from source on each Mac (no notarized download).
 
 ## Layout
 
@@ -68,8 +68,8 @@ Status columns organised by state across services, with a sidebar for notes, ses
 
 | Source | Access | Freshness | Data |
 |---|---|---|---|
-| Jira | Atlassian MCP (remote, OAuth) | poll every 2 min (avoid rate limits) | current sprint tickets: assigned / involved, status, flag, transitions today |
-| GitHub | GraphQL as `enroly-oliverbryan`, token from `gh auth token` | poll every 60s | my open PRs, review requested, reviewed, merged in the last 14 days; CI, review decision, mergeable, CodeRabbit state |
+| Jira | Atlassian MCP (remote, OAuth) | poll every 2 min (avoid rate limits) | the project's tickets (open sprints, or all for Kanban): assigned / involved, status, flag, transitions today |
+| GitHub | GraphQL as the `gh` account picked in setup, token from `gh auth token` | poll every 60s | my open PRs, review requested, reviewed, merged in the last 14 days; CI, review decision, mergeable, CodeRabbit state |
 | Claude / T3 | T3 state DB `~/.t3/userdata/statev2.sqlite`, read-only (query: `src/sources/t3_sessions.sql`), guarded on its projection `schema_version` | check the projection `last_sequence` every 2s, re-query on change | running, waiting on me (pending approval / question), finished awaiting review (completed after T3's `lastVisitedAt`), failed; linked ticket key |
 | Google Calendar | Google OAuth (desktop flow), Calendar API | poll every 5 min, tick countdown locally | today's events, join links |
 
@@ -77,12 +77,12 @@ All sources also refresh immediately when the Sync button is pressed.
 
 ## Storage
 
-- **Keychain** (`rune::Credentials::system()`) for tokens: Google OAuth refresh token, Atlassian OAuth token. Read once per process (debug builds re-sign on every build, so each read can prompt).
+- **Keychain** (`rune::Credentials::system()`) for secrets: the Google OAuth client and refresh token, the Atlassian OAuth token. Read once per process (debug builds re-sign on every build, so each read can prompt).
 - **SQLite** (local, app support dir) for the cache of fetched items, notes and settings. The UI renders from the cache, so it starts instantly and keeps working offline.
 
 ## Quick notes
 
-- A system-wide hotkey, ⌃N (`App::global_shortcut`), opens a small note box near the cursor, like sticky notes. It is kept inside the display the cursor is on.
+- A system-wide hotkey, ⌃N by default (changed in Settings; registered at runtime with `AppHandle::register_shortcut`), opens a small note box near the cursor, like sticky notes. It is kept inside the display the cursor is on.
 - Enter saves and dismisses, Escape cancels.
 - Notes appear in the main window's left sidebar (⇧⌘B toggles it), where they can be marked done or deleted. Open notes first, newest first. The calendar (M4) goes at the bottom of the same sidebar.
 - Closing the main window hides it and keeps the app running so the hotkey still works; the Dock icon brings it back.
@@ -97,7 +97,7 @@ All sources also refresh immediately when the Sync button is pressed.
   - `store` - SQLite cache, notes, settings
   - `sync` - background worker
 - Integrations run off the UI thread and write to the store. The UI reads from state updated from the worker (`poll` / message channel).
-- Column mapping and ticket-key matching live in one place in `model`, hardcoded for now.
+- Column mapping and ticket-key matching live in one place in `model`; the user's settings (project key, status overrides) are passed in.
 
 ## Milestones
 
@@ -139,35 +139,13 @@ Make Junction usable by other Enroly engineers. Decisions:
 - **Google OAuth:** each user brings their own Desktop OAuth client, set up through in-app instructions.
 - **Repo location:** undecided (stay on `hex248` or move to the Enroly org). Out of scope here.
 
-#### 1. Settings foundation
-- One `Settings` struct holding everything hardcoded today:
-  - `jira.rs`: Atlassian site (the `"enroly"` URL match), project key and sprint filter in `jql()`, `FLAGGED_FIELD`.
-  - `github.rs`: `ACCOUNT`.
-  - `model.rs`: the `ENROLY-` ticket-key pattern (`ticket_keys`), status-to-column mapping (`column_for`).
-  - `quick_note.rs`: `HOTKEY`.
-- Non-secret values in a `settings` table in `junction.db`; secrets (Google client ID/secret) in the Keychain via `oauth.rs`.
-- Defaults reproduce today's behaviour, so the existing install keeps working unchanged.
-- Flagged field: look up the field id by name ("Flagged") from the site's field list instead of a setting.
-
-#### 2. Onboarding
-Shown on first run, and when a required integration was never set up.
-- **Jira:** run the MCP OAuth, pick the site from `getAccessibleAtlassianResources` (default: the Enroly site), set the project key, choose sprint (`sprint in openSprints()`) or kanban (no sprint filter).
-- **GitHub:** check `gh` is installed and logged in, pick an account from `gh auth status`. If not, show the install/login command and a retry button.
-- **Calendar (skippable):** step-by-step Google Cloud setup (create a project, enable the Calendar API, OAuth consent screen, Desktop app client, the `calendar.events.readonly` scope), then fields for the client ID and secret, then sign in.
-- **T3 (skippable):** auto-detected from `~/.t3/userdata/statev2.sqlite`; the step is a toggle.
-
-#### 3. Settings window
-- Everything from onboarding, editable later.
-- **Status-to-column map:** list the Jira statuses seen in fetched tickets, each with a column picker. Unmapped statuses keep the `statusCategory` fallback.
-- **Ticket-key pattern:** derived from the project key.
-- **Quick note hotkey:** rebindable. Check first that Rune's `global_shortcut` can be re-registered at runtime with an arbitrary binding.
-- A required integration that later loses auth (expired token, `gh` logged out) shows a banner with a reconnect button rather than sending the user back to onboarding.
-
-#### 4. Build-from-source polish
-- Remove the compile-time `.env` path and `GOOGLE_CLIENT_*` env reading in `google.rs` (keep an env override for development only if useful).
-- README install guide: Rust toolchain (Rune's pinned version), `rune-cli`, `gh`, `scripts/create-signing-identity`, `scripts/install-app`.
-- Update Constraints above (drop "single user" and "work accounts only"), `AGENTS.md`, and the sign-in copy that mentions `.env` (`view.rs`, `google.rs` `NOT_CONFIGURED`).
-- Test fixtures keep their `ENROLY` sample data.
+- Built:
+  - `Settings` (`settings.rs`) replaces the hardcoded values: Atlassian site, project key and board type (Scrum adds `sprint in openSprints()`), `gh` account, Calendar and T3 on/off, quick note shortcut, status-to-column overrides on top of `model::DEFAULT_COLUMNS`. Stored as JSON in the `settings` table; the Google client is in the Keychain.
+  - Setup (`setup.rs`) is the whole window until Jira and GitHub are picked and it's finished once. It suggests the Enroly site and `gh`'s active account, shows `brew install gh` / `gh auth login` when `gh` is missing or logged out, walks through creating a Google Desktop OAuth client, and only offers T3 when `~/.t3` exists.
+  - Settings (⌘, or the toolbar button) is the same page plus the quick note shortcut (rune-kit `ShortcutRecorder`, re-registered at runtime) and a column picker for every status on the board.
+  - The Flagged field's id is read by name ("Flagged") off one of the project's issues (`view: evidence`), once per site and project.
+  - A source that loses auth later keeps showing its error and a reconnect button in place (toolbar for Jira, sidebar for Calendar).
+  - `.env` is gone; `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment still override the saved client for development.
 
 ## Later
 
