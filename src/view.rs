@@ -3,7 +3,7 @@
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
-use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, oklch, row, text};
+use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Markdown, Spinner, Switch, glyphs};
 
@@ -28,6 +28,52 @@ static SETTINGS: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 5H4.2M7.8 5H13.5M2.5 11H8.2M11.8 11H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="6" cy="5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="11" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
 };
+
+/// Jira's issue type icons: a coloured tile with a white glyph, in Jira's own colours.
+static TYPE_EPIC: Icon = Icon {
+    name: "junction-type-epic",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#904EE2"/><path d="M9.2 3L5 9H8L6.8 13L11 7H8Z" fill="#FFFFFF"/>"##,
+};
+static TYPE_STORY: Icon = Icon {
+    name: "junction-type-story",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#63BA3C"/><path d="M5.5 4H10.5A1 1 0 0 1 11.5 5V12.5L8 10.2L4.5 12.5V5A1 1 0 0 1 5.5 4Z" fill="#FFFFFF"/>"##,
+};
+static TYPE_TASK: Icon = Icon {
+    name: "junction-type-task",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#4BADE8"/><path d="M4.5 8.2L7 10.7L11.5 5.5" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"##,
+};
+static TYPE_SUBTASK: Icon = Icon {
+    name: "junction-type-subtask",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#4BAEE8"/><rect x="3.8" y="3.8" width="5.4" height="5.4" rx="0.8" stroke="#FFFFFF" stroke-width="1.4" fill="none"/><rect x="6.8" y="6.8" width="5.4" height="5.4" rx="0.8" fill="#FFFFFF"/>"##,
+};
+static TYPE_BUG: Icon = Icon {
+    name: "junction-type-bug",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#E5493A"/><circle cx="8" cy="8" r="3.5" fill="#FFFFFF"/>"##,
+};
+/// Any other type (Tech Debt, Initiative, a site's own): a neutral tile, named on hover.
+static TYPE_OTHER: Icon = Icon {
+    name: "junction-type-other",
+    view: 16.0,
+    body: r##"<rect width="16" height="16" rx="3" fill="#8590A2"/><circle cx="8" cy="8" r="2.2" fill="#FFFFFF"/>"##,
+};
+
+/// The Jira icon for an issue type, named in its tooltip and label.
+fn type_icon(issue_type: &str, size: f32) -> El {
+    let i = match issue_type.to_ascii_lowercase().as_str() {
+        "epic" => &TYPE_EPIC,
+        "story" => &TYPE_STORY,
+        "task" => &TYPE_TASK,
+        "sub-task" | "subtask" => &TYPE_SUBTASK,
+        "bug" => &TYPE_BUG,
+        _ => &TYPE_OTHER,
+    };
+    icon(i, size).label(issue_type.to_owned()).help(issue_type.to_owned())
+}
 
 const COLUMN_MIN: f32 = 150.0;
 /// Pull requests listed on a ticket card before "+N more".
@@ -501,9 +547,12 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
 fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
-    let mut top = row().w_full().center_y().justify_between().gap(6.0).child(
-        text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted),
-    );
+    let mut key = row().center_y().gap(6.0);
+    if let Some(ty) = &t.issue_type {
+        key = key.child(type_icon(ty, 14.0));
+    }
+    let key = key.child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted));
+    let mut top = row().w_full().center_y().justify_between().gap(6.0).child(key);
     let envs = feature_envs(card.prs.iter().copied());
     if t.flagged || !envs.is_empty() {
         let mut badges = row().center_y().gap(4.0);
@@ -515,7 +564,7 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         }
         top = top.child(badges);
     }
-    let mut meta: Vec<&str> = [Some(t.status.as_str()), t.issue_type.as_deref()].into_iter().flatten().collect();
+    let mut meta = vec![t.status.as_str()];
     if !t.mine {
         meta.push(t.assignee.as_deref().unwrap_or("Unassigned"));
     }
@@ -670,6 +719,13 @@ fn field(label: &str, value: String, k: &Kit) -> El {
         .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap())
 }
 
+fn type_field(issue_type: Option<&str>, k: &Kit) -> El {
+    let Some(ty) = issue_type else { return field("Type", "-".into(), k) };
+    col().gap(2.0).child(text("Type").font(k.ty.small).color(k.c.text_faint)).child(
+        row().center_y().gap(6.0).child(type_icon(ty, 16.0)).child(text(ty.to_owned()).font(k.ty.ui).color(k.c.text_base)),
+    )
+}
+
 fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
     let mut head = row().w_full().center_y().gap(8.0).child(text(title).font(k.ty.ui_medium).color(k.c.text_muted));
     if flagged {
@@ -707,7 +763,7 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(text(t.summary.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
         .child(field("Status", t.status.clone(), k))
         .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k))
-        .child(field("Type", t.issue_type.clone().unwrap_or_else(|| "-".into()), k))
+        .child(type_field(t.issue_type.as_deref(), k))
         .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
         .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k))
         .child(open_button("Open in Jira", &t.url, "open-in-jira", k));
