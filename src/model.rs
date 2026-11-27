@@ -231,6 +231,36 @@ pub fn needs_me(pr: &PullRequest) -> Vec<Reason> {
     r
 }
 
+/// The repo whose `feature/<name>` branches deploy feature envs.
+const FEATURE_ENV_REPO: &str = "enroly/cas-shield";
+
+/// The feature env an open pull request's branch deploys to: cas-shield's
+/// `.github/scripts/feature-env-name.js` for `feature/` branches. Merged ones are torn down.
+pub fn feature_env(pr: &PullRequest) -> Option<String> {
+    if pr.merged || pr.repo != FEATURE_ENV_REPO {
+        return None;
+    }
+    let rest = pr.branch.strip_prefix("feature/")?;
+    let env = rest.strip_prefix("seed/").unwrap_or(rest).replace('/', "-").to_ascii_lowercase();
+    (!env.is_empty()).then_some(env)
+}
+
+/// A feature env's admin site: cas-shield's infra-cdk swaps `dev` for the env in `dev-admin.cas-staff.net`.
+pub fn feature_env_url(env: &str) -> String {
+    format!("https://{env}-admin.cas-staff.net")
+}
+
+/// Distinct feature envs of `prs`, in order.
+pub fn feature_envs<'a>(prs: impl IntoIterator<Item = &'a PullRequest>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for env in prs.into_iter().filter_map(feature_env) {
+        if !out.contains(&env) {
+            out.push(env);
+        }
+    }
+    out
+}
+
 /// `ENROLY-123` keys in `text`, case-insensitive, upper-cased, deduplicated, in order.
 pub fn ticket_keys(text: &str) -> Vec<String> {
     const PREFIX: &str = "enroly-";
@@ -498,6 +528,29 @@ mod tests {
         assert_eq!(ticket_keys("feature/enroly-6781-tags"), ["ENROLY-6781"]);
         assert_eq!(ticket_keys("Enroly-1 and enroly-1, ENROLY-22"), ["ENROLY-1", "ENROLY-22"]);
         assert!(ticket_keys("XENROLY-1 enroly- ENROLY-12a BUG-3219").is_empty());
+    }
+
+    #[test]
+    fn feature_envs_from_branches() {
+        let with = |branch: &str| {
+            let mut p = pr(1, "x");
+            p.branch = branch.into();
+            p
+        };
+        assert_eq!(feature_env(&with("feature/oliver4")).as_deref(), Some("oliver4"));
+        assert_eq!(feature_env(&with("feature/seed/Bag-End")).as_deref(), Some("bag-end"));
+        assert_eq!(feature_env(&with("feature/a/b")).as_deref(), Some("a-b"));
+        assert_eq!(feature_env(&with("fix/BUG-3219-x")), None);
+        assert_eq!(feature_env(&with("feature/")), None);
+        let mut merged = with("feature/oliver4");
+        merged.merged = true;
+        assert_eq!(feature_env(&merged), None, "merged envs are torn down");
+        let mut other_repo = with("feature/oliver4");
+        other_repo.repo = "enroly/email-generator".into();
+        assert_eq!(feature_env(&other_repo), None);
+        assert_eq!(feature_env_url("oliver4"), "https://oliver4-admin.cas-staff.net");
+        let prs = [with("feature/oliver4"), with("feature/oliver4"), with("feature/oliver3"), with("chore/x")];
+        assert_eq!(feature_envs(&prs), ["oliver4", "oliver3"]);
     }
 
     #[test]

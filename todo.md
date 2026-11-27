@@ -2,7 +2,6 @@
 
 ## Next
 
-- display feature environment name on card and card & feature environment deployment link in details pane
 - tickets with merge conflicts should be in "Needs me"
 
 ## Next after that: open to Enroly colleagues

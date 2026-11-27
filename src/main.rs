@@ -353,10 +353,10 @@ fn main() {
         main_app = main_app.menu_item(login::menu_item(main_handle.clone()));
     }
     // A bundle has the .icns from scripts/install-app; `cargo run` would get the generic Dock icon.
-    if !login::bundled() {
-        if let Err(e) = rune::set_app_icon(include_bytes!("../assets/icon.svg")) {
-            eprintln!("junction: app icon: {e}");
-        }
+    if !login::bundled()
+        && let Err(e) = rune::set_app_icon(include_bytes!("../assets/icon.svg"))
+    {
+        eprintln!("junction: app icon: {e}");
     }
 
     let note_spec = AppSpec::<QuickNote> {
@@ -499,6 +499,14 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"), "opening the PR doesn't also select it");
+    }
+
+    #[test]
+    fn details_link_to_the_feature_env() {
+        let rt = runtime(scene_detail);
+        assert!(rt.find("open-env-oliver4").is_some(), "ENROLY-6268's PR is on feature/oliver4");
+        let rt = runtime(scene_pr);
+        assert!(rt.find("open-env-oliver6").is_some());
     }
 
     #[test]

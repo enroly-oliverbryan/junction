@@ -8,8 +8,8 @@ use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
 use crate::model::{
-    CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown, is_done,
-    needs_me, next_event, sorted_notes, unlinked_sessions,
+    CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
+    feature_env, feature_env_url, feature_envs, is_done, needs_me, next_event, sorted_notes, unlinked_sessions,
 };
 use crate::sources::google;
 use crate::quick_note;
@@ -491,8 +491,16 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let mut top = row().w_full().center_y().justify_between().gap(6.0).child(
         text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted),
     );
-    if t.flagged {
-        top = top.child(blocked_badge(k));
+    let envs = feature_envs(card.prs.iter().copied());
+    if t.flagged || !envs.is_empty() {
+        let mut badges = row().center_y().gap(4.0);
+        for env in envs {
+            badges = badges.child(env_badge(env, k));
+        }
+        if t.flagged {
+            badges = badges.child(blocked_badge(k));
+        }
+        top = top.child(badges);
     }
     let mut meta: Vec<&str> = [Some(t.status.as_str()), t.issue_type.as_deref()].into_iter().flatten().collect();
     if !t.mine {
@@ -563,6 +571,33 @@ fn pr_line(pr: &PullRequest, k: &Kit) -> El {
         .gap(6.0)
         .child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(k.c.text_muted))
         .child(pr_state(pr, k))
+}
+
+/// Feature env, then state: a pull request's line where its number is already shown.
+fn env_and_state(pr: &PullRequest, k: &Kit) -> El {
+    let mut r = row().w_full().center_y().gap(6.0);
+    if let Some(env) = feature_env(pr) {
+        r = r.child(env_badge(env, k));
+    }
+    r.child(pr_state(pr, k))
+}
+
+/// A feature env's name, as a small tag.
+fn env_badge(env: String, k: &Kit) -> El {
+    el().px(5.0).py(1.0).radius(4.0).border(1.0, k.c.border_muted).child(text(env).font(k.ty.small).color(k.c.text_muted))
+}
+
+/// "Feature env" with a button per env that opens its admin site.
+fn feature_env_links(envs: &[String], k: &Kit) -> Option<El> {
+    if envs.is_empty() {
+        return None;
+    }
+    let mut buttons = row().w_full().flex_wrap().gap(6.0);
+    for env in envs {
+        buttons = buttons.child(open_button(&format!("Open {env}"), &feature_env_url(env), &format!("open-env-{env}"), k));
+    }
+    let label = if envs.len() == 1 { "Feature env" } else { "Feature envs" };
+    Some(col().gap(6.0).child(text(label).font(k.ty.small).color(k.c.text_faint)).child(buttons))
 }
 
 /// CI dot, review decision, and conflicts / draft / merged, on one line.
@@ -661,6 +696,9 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
         .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k))
         .child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+    if let Some(envs) = feature_env_links(&feature_envs(s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key))), k) {
+        pane = pane.child(envs);
+    }
 
     let sessions: Vec<&Session> = s.sessions.iter().filter(|x| x.ticket_key.as_deref() == Some(t.key.as_str())).collect();
     if !sessions.is_empty() {
@@ -724,7 +762,7 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
                 .w(0.0)
                 .gap(4.0)
                 .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                .child(pr_state(pr, k));
+                .child(env_and_state(pr, k));
             let row_ = row()
                 .key(format!("detail-pr-{}", pr.id))
                 .role("button")
@@ -768,6 +806,9 @@ fn pr_detail(s: &State, pr: &PullRequest, k: &Kit) -> El {
         pane = pane.child(field("CodeRabbit", title_case(cr), k));
     }
     pane = pane.child(field("Updated", relative(&pr.updated), k)).child(open_button("Open on GitHub", &pr.url, "open-on-github", k));
+    if let Some(envs) = feature_env_links(&feature_envs([pr]), k) {
+        pane = pane.child(envs);
+    }
 
     // Tickets it names that are on the board link back to them.
     for key in &pr.ticket_keys {
