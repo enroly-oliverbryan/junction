@@ -15,7 +15,7 @@ use crate::sources::github::{self, Account};
 use crate::sources::google;
 use crate::sources::jira::{self, Site};
 use crate::sync::{Command, Source};
-use crate::theme::{self, Role, Theme};
+use crate::theme::{self, Appearance, Role, Theme};
 use crate::view::button;
 use crate::{SourceStatus, State};
 
@@ -58,8 +58,8 @@ pub struct Form {
     pub tab: SettingsTab,
     /// The theme maker's colours by `Role`: what each picker shows (it keeps the hue through
     /// greys, which a hex code can't), and its hex field.
-    pub theme_hsv: [Hsv; 3],
-    pub theme_hex: [TextEdit; 3],
+    pub theme_hsv: [Hsv; 5],
+    pub theme_hex: [TextEdit; 5],
 }
 
 impl Form {
@@ -77,20 +77,21 @@ impl Form {
             hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
             t3_installed: false,
             tab: SettingsTab::default(),
-            theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 3],
+            theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
         }
         .with_theme(settings.theme.as_ref())
     }
 
-    /// Points the theme maker's pickers at `theme` (the default theme's colours when None).
     fn with_theme(mut self, theme: Option<&Theme>) -> Form {
-        self.show_theme(theme);
+        if let Some(t) = theme {
+            self.show_theme(t);
+        }
         self
     }
 
-    fn show_theme(&mut self, theme: Option<&Theme>) {
-        let shown = theme.cloned().unwrap_or_else(Theme::default_colors);
+    /// Points the theme maker's pickers at `theme`.
+    fn show_theme(&mut self, shown: &Theme) {
         for (i, role) in Role::ALL.into_iter().enumerate() {
             let hsv = Hsv::from_hex(shown.get(role)).unwrap_or(Hsv::new(0.0, 0.0, 0.0)).keep_hue(self.theme_hsv[i]);
             self.theme_hsv[i] = hsv;
@@ -107,7 +108,7 @@ impl State {
         if self.settings == before {
             return;
         }
-        if self.settings.theme != before.theme {
+        if self.settings.look() != before.look() {
             self.push_theme_to_note();
         }
         let json = self.settings.to_json();
@@ -116,27 +117,38 @@ impl State {
         self.send(Command::Settings(next));
     }
 
-    /// Applies a preset (None: the default theme) and points the pickers at it.
-    pub fn set_theme(&mut self, theme: Option<Theme>) {
-        self.form.show_theme(theme.as_ref());
-        self.update_settings(|s| s.theme = theme);
+    /// Light, Dark or Custom. The first time Custom is picked, it starts from the colours on
+    /// screen, so the maker opens on the theme you were looking at.
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        let theme = match (&self.settings.theme, appearance) {
+            (None, Appearance::Custom) => Some(Theme::from_kit(&theme::kit(&self.settings.look()))),
+            (t, _) => t.clone(),
+        };
+        if let Some(t) = &theme {
+            self.form.show_theme(t);
+        }
+        self.update_settings(|s| {
+            s.appearance = appearance;
+            s.theme = theme;
+        });
     }
 
-    /// One colour from the theme maker's pickers. Editing the default theme starts a custom one
-    /// from its colours.
+    /// One colour from the theme maker's pickers.
     pub(crate) fn set_theme_color(&mut self, role: Role, hsv: Hsv) {
-        let i = Role::ALL.iter().position(|r| *r == role).expect("a role");
-        self.form.theme_hsv[i] = hsv;
-        let mut theme = self.settings.theme.clone().unwrap_or_else(Theme::default_colors);
+        self.form.theme_hsv[role.index()] = hsv;
+        let mut theme = self.settings.theme.clone().unwrap_or_else(|| Theme::from_kit(&theme::kit(&self.settings.look())));
         theme.set(role, hsv.hex());
-        self.update_settings(|s| s.theme = Some(theme));
+        self.update_settings(|s| {
+            s.appearance = Appearance::Custom;
+            s.theme = Some(theme);
+        });
     }
 
     /// The quick note panel draws with the main window's theme.
     pub fn push_theme_to_note(&self) {
         if let Some(note) = &self.note {
-            let theme = self.settings.theme.clone();
-            note.update(move |n: &mut crate::quick_note::QuickNote, _| n.theme = theme);
+            let look = self.settings.look();
+            note.update(move |n: &mut crate::quick_note::QuickNote, _| n.look = look);
         }
     }
 
@@ -234,7 +246,7 @@ fn setup_blocker(s: &State) -> Option<&'static str> {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let k = theme::kit(s.settings.theme.as_ref());
+    let k = theme::kit(&s.settings.look());
     let c = &k.c;
     let mut layer = Vec::new();
     let first_run = !s.settings.ready();
@@ -304,20 +316,23 @@ fn tabs(tab: SettingsTab, k: &Kit) -> El {
     left(control)
 }
 
-/// The theme maker: presets, then a picker per colour. Changes apply as they're made.
+/// The theme: Light, Dark, or Custom with a picker per colour. Changes apply as they're made.
 fn theme_section(s: &State, k: &Kit) -> El {
-    let current = s.settings.theme.as_ref();
-    let mut presets = row().w_full().flex_wrap().gap(12.0);
-    let mut name = "Custom";
-    for (preset, theme) in theme::presets() {
-        let on = theme.as_ref() == current;
-        if on {
-            name = preset;
-        }
-        presets = presets.child(preset_swatch(preset, theme, on, k));
+    let appearance = s.settings.appearance;
+    let selected = Appearance::ALL.iter().position(|a| *a == appearance);
+    let choice = SegmentedControl::new(&Appearance::ALL.map(Appearance::label), selected)
+        .label("Theme")
+        .fit()
+        .on_pick(|s: &mut State, i, _| s.set_appearance(Appearance::ALL[i]))
+        .build(k)
+        .key("theme-appearance");
+    let mut sec = section("setup-theme", "Theme", None, k).child(left(choice));
+    if appearance != Appearance::Custom {
+        return sec;
     }
     let mut pickers = row().w_full().flex_wrap().gap(20.0);
-    for (i, role) in Role::ALL.into_iter().enumerate() {
+    for role in Role::ALL {
+        let i = role.index();
         let picker = ColorPicker::new(s.form.theme_hsv[i])
             .label(role.label())
             .size(184.0, 110.0)
@@ -327,39 +342,13 @@ fn theme_section(s: &State, k: &Kit) -> El {
             .key(format!("theme-{}", role.key()));
         pickers = pickers.child(picker);
     }
-    let mut sec = section("setup-theme", "Theme", Some((name.into(), k.c.text_muted)), k)
-        .child(presets)
-        .child(note("Pick a preset, or make your own from a background, text and accent colour. Everything else is derived from those three.", k))
+    sec = sec
+        .child(note("Window is the sidebar, detail pane and frame; Panel is the board; Card is cards and these sections. Borders, muted text and the rest come from these.", k))
         .child(pickers);
-    if let Some(ratio) = current.and_then(Theme::contrast).filter(|r| *r < 4.5) {
-        sec = sec.child(error(format!("Text contrast is {ratio:.1}:1. 4.5:1 or more reads comfortably."), k));
+    if let Some(ratio) = s.settings.theme.as_ref().and_then(Theme::contrast).filter(|r| *r < 4.5) {
+        sec = sec.child(error(format!("Text contrast is {ratio:.1}:1 on one of the backgrounds. 4.5:1 or more reads comfortably."), k));
     }
     sec
-}
-
-/// A preset as a small preview of itself: its background, "Aa" in its text colour and an
-/// accent bar, ringed in the accent while it's the theme in use.
-fn preset_swatch(name: &'static str, theme: Option<Theme>, on: bool, k: &Kit) -> El {
-    let colors = theme::kit(theme.as_ref()).c;
-    let preview = col()
-        .w(104.0)
-        .h(60.0)
-        .padding(10.0)
-        .gap(8.0)
-        .radius(k.radius.md)
-        .fill(colors.bg_base)
-        .border(if on { 2.0 } else { 1.0 }, if on { k.c.border_focus } else { k.c.border_base })
-        .child(text("Aa").font(k.ty.ui_medium).color(colors.text_base))
-        .child(el().w(36.0).h(4.0).radius(2.0).fill(colors.bg_accent));
-    let body = col()
-        .key(format!("theme-preset-{}", name.to_ascii_lowercase()))
-        .role("button")
-        .label(format!("{name} theme"))
-        .gap(6.0)
-        .child(preview)
-        .child(text(name).font(k.ty.small).color(if on { k.c.text_base } else { k.c.text_muted }))
-        .on_press(move |s: &mut State| s.set_theme(theme.clone()));
-    k.interactive(body)
 }
 
 /// One integration: a title with its state on the right, then its controls.

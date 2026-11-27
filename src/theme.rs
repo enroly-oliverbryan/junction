@@ -1,109 +1,205 @@
-//! Themes: the kit every window builds from. The default is rune-kit's neutral dark kit; a custom
-//! theme is three colours (background, text, accent) that `Kit::from_palette` derives the rest
-//! from. Presets are starting points the theme maker in Settings offers.
+//! Themes: the kit every window builds from. Dark and Light are rune-kit's neutral kits; Custom is
+//! five colours from the theme maker in Settings: three background shades (window, panel, card),
+//! text and accent. `Kit::from_palette` derives the rest from the panel, text and accent, then
+//! the window and card shades replace the ones it would derive. Focus rings are the accent in
+//! every theme.
 
 use rune::Color;
 use rune_kit::{Hsv, Kit, PaletteFocus, PaletteSeed};
 use serde::{Deserialize, Serialize};
 
+/// Which theme is in use. Custom draws from `Settings::theme`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    Dark,
+    Light,
+    Custom,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::Light, Appearance::Dark, Appearance::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::Dark => "Dark",
+            Appearance::Light => "Light",
+            Appearance::Custom => "Custom",
+        }
+    }
+}
+
 /// A custom theme: `#rrggbb` codes. Light when `fg` is darker than `bg`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Theme {
+    /// The sidebar, the detail pane and the frame around the board. Empty in themes saved
+    /// before it existed (see [`Theme::filled`]).
+    #[serde(default)]
+    pub window: String,
+    /// The board's pane.
     pub bg: String,
+    /// Cards and settings sections. Empty in themes saved before it existed.
+    #[serde(default)]
+    pub card: String,
     pub fg: String,
     pub accent: String,
 }
 
-/// One of the theme's three colours.
+/// One of a custom theme's colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    Bg,
-    Fg,
+    Window,
+    Panel,
+    Card,
+    Text,
     Accent,
 }
 
 impl Role {
-    pub const ALL: [Role; 3] = [Role::Bg, Role::Fg, Role::Accent];
+    pub const ALL: [Role; 5] = [Role::Window, Role::Panel, Role::Card, Role::Text, Role::Accent];
 
     pub fn label(self) -> &'static str {
         match self {
-            Role::Bg => "Background",
-            Role::Fg => "Text",
+            Role::Window => "Window",
+            Role::Panel => "Panel",
+            Role::Card => "Card",
+            Role::Text => "Text",
             Role::Accent => "Accent",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
-            Role::Bg => "bg",
-            Role::Fg => "fg",
+            Role::Window => "window",
+            Role::Panel => "panel",
+            Role::Card => "card",
+            Role::Text => "text",
             Role::Accent => "accent",
         }
     }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+fn hex(c: Color) -> String {
+    Hsv::from_color(c).hex()
+}
+
+fn color(code: &str) -> Option<Color> {
+    Hsv::from_hex(code).map(Hsv::to_color)
+}
+
+/// `t` of the way from `a` to `b` in OKLab: a card's raised layers step towards the text.
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let (a, b) = (a.to_oklab(), b.to_oklab());
+    Color::from_oklab(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
 }
 
 impl Theme {
-    fn new(bg: &str, fg: &str, accent: &str) -> Theme {
-        Theme { bg: bg.into(), fg: fg.into(), accent: accent.into() }
-    }
-
     pub fn get(&self, role: Role) -> &str {
         match role {
-            Role::Bg => &self.bg,
-            Role::Fg => &self.fg,
+            Role::Window => &self.window,
+            Role::Panel => &self.bg,
+            Role::Card => &self.card,
+            Role::Text => &self.fg,
             Role::Accent => &self.accent,
         }
     }
 
     pub fn set(&mut self, role: Role, hex: String) {
         match role {
-            Role::Bg => self.bg = hex,
-            Role::Fg => self.fg = hex,
+            Role::Window => self.window = hex,
+            Role::Panel => self.bg = hex,
+            Role::Card => self.card = hex,
+            Role::Text => self.fg = hex,
             Role::Accent => self.accent = hex,
         }
     }
 
-    /// The default kit's colours, so the maker starts from what's on screen.
-    pub fn default_colors() -> Theme {
-        let c = Kit::neutral(true).c;
-        let hex = |c: Color| Hsv::from_color(c).hex();
-        Theme { bg: hex(c.bg_base), fg: hex(c.text_base), accent: hex(c.bg_accent) }
+    /// A kit's colours, so the maker starts from what's on screen.
+    pub fn from_kit(k: &Kit) -> Theme {
+        let c = &k.c;
+        Theme { window: hex(c.bg_deep), bg: hex(c.bg_base), card: hex(c.layer_01), fg: hex(c.text_base), accent: hex(c.bg_accent) }
+    }
+
+    /// Fills in the shades a theme saved before they existed: the window as the panel, cards as
+    /// the panel's first layer, as that theme drew them.
+    pub fn filled(mut self) -> Theme {
+        if self.window.is_empty() {
+            self.window = self.bg.clone();
+        }
+        if self.card.is_empty() {
+            self.card = self.seed().map(|s| hex(Kit::from_palette(s).c.layer_01)).unwrap_or_else(|| self.bg.clone());
+        }
+        self
     }
 
     fn seed(&self) -> Option<PaletteSeed> {
-        let color = |hex: &str| Hsv::from_hex(hex).map(Hsv::to_color);
         Some(PaletteSeed { bg: color(&self.bg)?, fg: color(&self.fg)?, accent: color(&self.accent)? })
     }
 
-    /// WCAG contrast of text on the background (1 to 21), None when a code doesn't parse.
+    /// The lowest WCAG contrast (1 to 21) of the text on any of the three backgrounds, None when
+    /// a code doesn't parse.
     pub fn contrast(&self) -> Option<f32> {
-        let s = self.seed()?;
-        let (a, b) = (s.bg.luminance(), s.fg.luminance());
-        Some((a.max(b) + 0.05) / (a.min(b) + 0.05))
+        let fg = color(&self.fg)?.luminance();
+        let ratio = |bg: Color| {
+            let bg = bg.luminance();
+            (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05)
+        };
+        [&self.window, &self.bg, &self.card].into_iter().map(|c| color(c).map(ratio)).try_fold(f32::MAX, |m, r| Some(m.min(r?)))
+    }
+
+    /// The kit, or None when a code doesn't parse.
+    fn kit(&self) -> Option<Kit> {
+        let seed = self.seed()?;
+        let (window, card) = (color(&self.window)?, color(&self.card)?);
+        let mut k = Kit::from_palette_focus(seed, PaletteFocus::Accent);
+        let c = &mut k.c;
+        c.page = window;
+        c.bg_deep = window;
+        c.layer_01 = card;
+        c.bg_button_neutral = card;
+        c.layer_02 = mix(card, seed.fg, 0.05);
+        c.layer_03 = mix(card, seed.fg, 0.09);
+        c.layer_04 = mix(card, seed.fg, 0.13);
+        Some(k)
     }
 }
 
-/// The presets, by name. `None` is the default kit.
-pub fn presets() -> Vec<(&'static str, Option<Theme>)> {
-    vec![
-        ("Default", None),
-        ("Light", Some(Theme::new("#f6f6f4", "#1d1d1f", "#2f6fde"))),
-        ("Midnight", Some(Theme::new("#0d1220", "#e1e7f2", "#6d8dff"))),
-        ("Ember", Some(Theme::new("#1b1411", "#f1e6de", "#e2703a"))),
-        ("Forest", Some(Theme::new("#101914", "#e0ebe3", "#4cb782"))),
-    ]
+/// What a window's kit is built from: the appearance, with the custom colours when Custom.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Look {
+    #[default]
+    Dark,
+    Light,
+    Custom(Theme),
 }
 
-/// The kit for `theme`: the default kit when None, or when a code doesn't parse. Focus rings
-/// are the accent either way.
-pub fn kit(theme: Option<&Theme>) -> Kit {
-    match theme.and_then(Theme::seed) {
-        Some(seed) => Kit::from_palette_focus(seed, PaletteFocus::Accent),
-        None => {
-            let mut k = Kit::neutral(true);
-            k.c.border_focus = k.c.bg_accent;
-            k
+impl Look {
+    pub fn new(appearance: Appearance, theme: Option<&Theme>) -> Look {
+        match (appearance, theme) {
+            (Appearance::Light, _) => Look::Light,
+            (Appearance::Custom, Some(t)) => Look::Custom(t.clone()),
+            _ => Look::Dark,
         }
+    }
+}
+
+fn neutral(dark: bool) -> Kit {
+    let mut k = Kit::neutral(dark);
+    k.c.border_focus = k.c.bg_accent;
+    k
+}
+
+/// The kit for `look`. A custom theme whose codes don't parse draws as Dark.
+pub fn kit(look: &Look) -> Kit {
+    match look {
+        Look::Dark => neutral(true),
+        Look::Light => neutral(false),
+        Look::Custom(t) => t.kit().unwrap_or_else(|| neutral(true)),
     }
 }
 
@@ -111,31 +207,46 @@ pub fn kit(theme: Option<&Theme>) -> Kit {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_light_theme_builds_a_light_kit() {
-        let light = presets().into_iter().find(|(n, _)| *n == "Light").and_then(|(_, t)| t).unwrap();
-        assert!(!kit(Some(&light)).dark);
-        assert!(kit(None).dark);
+    fn theme(window: &str, bg: &str, card: &str, fg: &str, accent: &str) -> Theme {
+        Theme { window: window.into(), bg: bg.into(), card: card.into(), fg: fg.into(), accent: accent.into() }
     }
 
     #[test]
-    fn a_bad_code_falls_back_to_the_default() {
-        let bad = Theme::new("#zzz", "#ffffff", "#ff0000");
-        assert_eq!(kit(Some(&bad)).c.bg_base, Kit::neutral(true).c.bg_base);
+    fn light_and_dark_are_the_neutral_kits() {
+        assert!(kit(&Look::Dark).dark);
+        assert!(!kit(&Look::Light).dark);
+        assert_eq!(kit(&Look::Light).c.bg_base, Kit::neutral(false).c.bg_base);
+    }
+
+    #[test]
+    fn a_custom_theme_sets_each_shade() {
+        let t = theme("#000000", "#101010", "#202020", "#ffffff", "#ff0000");
+        let k = kit(&Look::Custom(t.clone()));
+        assert_eq!(hex(k.c.bg_deep), "#000000");
+        assert_eq!(hex(k.c.bg_base), "#101010");
+        assert_eq!(hex(k.c.layer_01), "#202020");
+        assert_eq!(k.c.border_focus, k.c.bg_accent);
+        assert_eq!(Theme::from_kit(&k), t, "a kit reads back as the theme it came from");
+    }
+
+    #[test]
+    fn a_bad_code_falls_back_to_dark() {
+        let bad = theme("#000000", "#zzz", "#202020", "#ffffff", "#ff0000");
+        assert_eq!(kit(&Look::Custom(bad.clone())).c.bg_base, Kit::neutral(true).c.bg_base);
         assert_eq!(bad.contrast(), None);
     }
 
     #[test]
-    fn focus_rings_are_the_accent() {
-        let ember = presets().into_iter().find(|(n, _)| *n == "Ember").and_then(|(_, t)| t).unwrap();
-        for k in [kit(None), kit(Some(&ember))] {
-            assert_eq!(k.c.border_focus, k.c.bg_accent);
-        }
+    fn an_old_three_colour_theme_fills_its_shades() {
+        let old: Theme = serde_json::from_str(r##"{"bg":"#101010","fg":"#ffffff","accent":"#ff0000"}"##).unwrap();
+        let t = old.filled();
+        assert_eq!(t.window, "#101010");
+        assert!(!t.card.is_empty() && t.card != t.bg);
     }
 
     #[test]
-    fn contrast_is_wcag() {
-        let bw = Theme::new("#000000", "#ffffff", "#ff0000");
-        assert!((bw.contrast().unwrap() - 21.0).abs() < 0.1);
+    fn contrast_is_the_worst_background() {
+        let t = theme("#000000", "#000000", "#ffffff", "#ffffff", "#ff0000");
+        assert!((t.contrast().unwrap() - 1.0).abs() < 0.01, "white text on a white card");
     }
 }

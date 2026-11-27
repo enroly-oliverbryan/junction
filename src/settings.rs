@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Column;
-use crate::theme::Theme;
+use crate::theme::{Appearance, Look, Theme};
 
 /// The `settings` row this is stored under.
 pub const STORE_KEY: &str = "settings";
@@ -37,7 +37,9 @@ pub struct Settings {
     /// The sidebar's and the detail pane's widths as last dragged. None until resized.
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
-    /// A custom theme from the theme maker. None: the default theme.
+    /// Light, Dark, or the custom theme below.
+    pub appearance: Appearance,
+    /// The theme maker's colours, kept while Light or Dark is picked. None until made.
     pub theme: Option<Theme>,
 }
 
@@ -56,6 +58,7 @@ impl Default for Settings {
             zoom: 1.0,
             sidebar_width: None,
             inspector_width: None,
+            appearance: Appearance::default(),
             theme: None,
         }
     }
@@ -63,7 +66,19 @@ impl Default for Settings {
 
 impl Settings {
     pub fn from_json(s: &str) -> Settings {
-        serde_json::from_str(s).unwrap_or_default()
+        let mut settings: Settings = serde_json::from_str(s).unwrap_or_default();
+        // Before Light/Dark/Custom, a saved theme was the one in use, with three colours.
+        let had_appearance = serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.get("appearance").is_some());
+        if settings.theme.is_some() && !had_appearance {
+            settings.appearance = Appearance::Custom;
+        }
+        settings.theme = settings.theme.map(Theme::filled);
+        settings
+    }
+
+    /// What the windows' kits are built from.
+    pub fn look(&self) -> Look {
+        Look::new(self.appearance, self.theme.as_ref())
     }
 
     pub fn to_json(&self) -> String {
@@ -98,6 +113,15 @@ pub fn valid_project_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_theme_saved_before_appearance_loads_as_custom() {
+        let s = Settings::from_json(r##"{"jira_project":"ENROLY","theme":{"bg":"#101010","fg":"#ffffff","accent":"#ff0000"}}"##);
+        assert_eq!(s.appearance, Appearance::Custom);
+        assert_eq!(s.jira_project, "ENROLY", "the rest still loads");
+        assert_eq!(s.theme.unwrap().window, "#101010");
+        assert_eq!(Settings::from_json(r#"{"jira_project":"ENROLY"}"#).appearance, Appearance::Dark);
+    }
 
     #[test]
     fn zoom_steps_clamp_at_the_ends() {

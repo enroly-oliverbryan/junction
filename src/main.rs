@@ -457,10 +457,23 @@ fn scene_others(s: &mut State) {
     s.show_others = true;
 }
 
-/// The detail scene in the Light preset.
+/// The detail scene in the Light theme.
 fn scene_light(s: &mut State) {
     scene_detail(s);
-    s.settings.theme = theme::presets().into_iter().find(|(name, _)| *name == "Light").and_then(|(_, t)| t);
+    s.settings.appearance = theme::Appearance::Light;
+}
+
+/// The detail scene in a custom theme: black window, a lifted panel and cards, orange accent.
+fn scene_custom(s: &mut State) {
+    scene_detail(s);
+    s.settings.appearance = theme::Appearance::Custom;
+    s.settings.theme = Some(theme::Theme {
+        window: "#000000".into(),
+        bg: "#0e0e10".into(),
+        card: "#1a1a1d".into(),
+        fg: "#ededed".into(),
+        accent: "#e2703a".into(),
+    });
 }
 
 fn scene_detail(s: &mut State) {
@@ -507,7 +520,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -608,22 +621,21 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_maker_starts_a_custom_theme_from_the_default() {
+    fn custom_starts_from_the_theme_on_screen_and_is_kept_while_light_is_picked() {
+        use theme::{Appearance, Role, Theme};
         let mut s = init();
-        let red = rune_kit::Hsv::from_hex("#ff0000").unwrap();
-        s.set_theme_color(theme::Role::Accent, red);
-        let custom = s.settings.theme.clone().expect("a custom theme");
-        assert_eq!(custom.accent, "#ff0000");
-        assert_eq!(custom.bg, theme::Theme::default_colors().bg, "the other colours stay the default's");
+        s.set_appearance(Appearance::Light);
+        let light = Theme::from_kit(&theme::kit(&s.settings.look()));
+        s.set_appearance(Appearance::Custom);
+        assert_eq!(s.settings.theme.as_ref(), Some(&light), "Custom opens on the Light colours");
+        assert_eq!(s.form.theme_hex[Role::Card.index()].text, light.card);
 
-        let light = theme::presets().into_iter().find(|(n, _)| *n == "Light").and_then(|(_, t)| t);
-        s.set_theme(light.clone());
-        assert_eq!(s.settings.theme, light);
-        assert_eq!(s.form.theme_hex[0].text, light.unwrap().bg, "the pickers follow a preset");
+        s.set_theme_color(Role::Accent, rune_kit::Hsv::from_hex("#ff0000").unwrap());
+        assert_eq!(s.settings.theme.as_ref().unwrap().accent, "#ff0000");
 
-        s.set_theme(None);
-        assert_eq!(s.settings.theme, None);
-        assert_eq!(s.form.theme_hex[2].text, theme::Theme::default_colors().accent);
+        s.set_appearance(Appearance::Dark);
+        assert_eq!(s.settings.look(), theme::Look::Dark);
+        assert_eq!(s.settings.theme.as_ref().unwrap().accent, "#ff0000", "the custom theme is kept");
     }
 
     #[test]

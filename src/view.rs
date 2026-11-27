@@ -126,7 +126,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::setup::view(s, cx);
     }
     // Dark mode only (PLAN.md).
-    let k = crate::theme::kit(s.settings.theme.as_ref());
+    let k = crate::theme::kit(&s.settings.look());
     let c = &k.c;
 
     let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others, &s.settings.columns)
