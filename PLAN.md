@@ -8,7 +8,7 @@ v1 is a **read-only work dashboard**. Acting on items (approving, transitioning,
 
 ## Constraints
 
-- Single user (me). Hardcoded choices are fine. No onboarding, no multi-tenant config.
+- Single user (me) for now: hardcoded choices are fine, no onboarding, no multi-tenant config. Opening it to other users is planned for later (see [Later](#later)); until then, new hardcoding is fine but keep it in one place so it can become a setting.
 - macOS only.
 - Dark mode only.
 - Built with Rust + [Rune](https://github.com/anomalyco/rune). See `AGENTS.md`.
@@ -126,8 +126,12 @@ All sources also refresh immediately when the Sync button is pressed.
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
 - Built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (between Notes and Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
 
+### M6 - App bundle
+- Release `.app` built with Rune's `scripts/mac-app`, signed with a stable identity so Keychain "Always Allow" survives rebuilds, launch at login. Details in `todo.md`.
+
 ## Later
 
+- **Open to other users.** In-app setup for each connection (instructions plus input fields, stored in the Keychain instead of `.env`; for Google, how to create the Cloud project and Desktop OAuth client), and settings for what's hardcoded today: Atlassian site, `gh` account, Jira project key and ticket-key pattern, status-to-column mapping, Flagged field id, quick note hotkey. Details in `todo.md`.
 - Command-center actions: launch a T3/Claude session from a ticket, approve PRs, transition Jira tickets.
 - Alternative layouts (dashboard grid, sidebar + views).
 - Keyboard navigation and a command palette.
