@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Creates "Junction Dev", a self-signed code-signing identity in the login keychain, for
+# scripts/install-app. A stable signature keeps Keychain "Always Allow" answers across rebuilds.
+# macOS asks for your password to trust the certificate. Run once per Mac.
+set -euo pipefail
+name="Junction Dev"
+
+if security find-identity -v -p codesigning | grep -q "\"$name\""; then
+  echo "create-signing-identity: \"$name\" already exists"
+  exit 0
+fi
+
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+pass=$(openssl rand -hex 16)
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$name" \
+  -keyout "$dir/key.pem" -out "$dir/cert.pem" \
+  -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning" \
+  -addext "basicConstraints=critical,CA:false" 2>/dev/null
+# OpenSSL 3 needs -legacy for a PKCS#12 file macOS can import; LibreSSL has no such flag.
+legacy=()
+openssl pkcs12 -help 2>&1 | grep -q -- -legacy && legacy=(-legacy)
+openssl pkcs12 -export ${legacy[@]+"${legacy[@]}"} -inkey "$dir/key.pem" -in "$dir/cert.pem" -name "$name" \
+  -out "$dir/id.p12" -passout "pass:$pass"
+
+keychain="$HOME/Library/Keychains/login.keychain-db"
+security import "$dir/id.p12" -k "$keychain" -P "$pass" -T /usr/bin/codesign
+security add-trusted-cert -p codeSign -k "$keychain" "$dir/cert.pem"
+security find-identity -v -p codesigning | grep "\"$name\""

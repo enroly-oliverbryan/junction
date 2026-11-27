@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Builds a release Junction and installs it as ~/Applications/Junction.app with Rune's
+# scripts/mac-app, which swaps the bundle in place and relaunches a running copy.
+#
+# Signs with MAC_APP_SIGN, else the self-signed "Junction Dev" identity in the login keychain,
+# so the signature stays stable across rebuilds and Keychain "Always Allow" answers stick.
+# With neither, the bundle is signed ad hoc, which macOS treats as a new app every build.
+# Extra arguments go to mac-app (e.g. --wait-idle 30).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Builds first: it fetches the Rune checkout that holds mac-app.
+cargo build --release
+
+rev=$(sed -nE 's/^rune = .*rev = "([0-9a-f]{7}).*/\1/p' Cargo.toml)
+rune=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/rune-*/"$rev" 2>/dev/null | head -1)
+if [[ -z "$rune" ]]; then
+  echo "install-app: no Rune checkout for rev $rev under ~/.cargo/git/checkouts" >&2
+  exit 1
+fi
+
+# The local self-signed identity, when MAC_APP_SIGN doesn't name another.
+if [[ -z "${MAC_APP_SIGN:-}" ]] && security find-identity -v -p codesigning | grep -q '"Junction Dev"'; then
+  export MAC_APP_SIGN="Junction Dev"
+fi
+if [[ -z "${MAC_APP_SIGN:-}" ]]; then
+  echo "install-app: no signing identity; signing ad hoc (Keychain prompts after every rebuild)." >&2
+  echo "install-app: run scripts/create-signing-identity once to fix that." >&2
+fi
+
+"$rune/scripts/mac-app" --name Junction --id dev.junction.app --exe junction --bin target/release/junction "$@"
