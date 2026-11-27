@@ -13,13 +13,13 @@ Junction is a desktop application that brings together:
 The project is at an early stage. Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
-  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `sign-in`; `--window note --scene typed`)
-  - `view.rs` - the main window: notes sidebar, toolbar, columns, detail pane (rune-kit `SplitView`)
+  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`; `--window note --scene typed`)
+  - `view.rs` - the main window: sidebar (notes, today's calendar), toolbar, columns, detail pane (rune-kit `SplitView`)
   - `quick_note.rs` - the global-hotkey note panel (non-activating, placed at the cursor)
   - `model.rs` - normalised items and the status-to-column mapping
   - `store.rs` - SQLite cache at `~/Library/Application Support/Junction/junction.db`
   - `sync.rs` - background worker thread (tokio) that runs sources and reports to the UI via `poll`
-  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`)
+  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`; `google.rs`: Calendar API, desktop OAuth client from `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in `.env`, refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets)
 - `examples/spike_*.rs` - M0 spikes: Atlassian MCP OAuth + Jira (`spike_jira`) and Slack Socket Mode (`spike_slack`). Spike-only crates are dev-dependencies
 - `docs/m0/` - M0 findings, e.g. the T3 session classification query
 

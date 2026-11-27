@@ -49,7 +49,7 @@ Status columns organised by state across services, with a calendar side column.
 | Doing | Jira `In Progress` |
 | Waiting | Jira `Code Review`, `Awaiting Testing`, `Testing` |
 | Release | Jira `Awaiting Release`, plus tickets that moved to the Done category (e.g. `Released`) today, dimmed |
-| Today (side) | Today's agenda, prominent next-meeting countdown with join link |
+| Today (sidebar, below notes) | Today's agenda, prominent next-meeting countdown with join link |
 
 - Unlisted statuses fall back to Jira's status category (To Do → Todo, In Progress → Doing, Done → Release). Mapping lives in `src/model.rs`.
 - **Blocked**: Jira tickets with the flag set (`customfield_10026`) get a blocked badge in whichever column they sit in.
@@ -155,6 +155,7 @@ Pinned channel messages show in the detail pane / channel view and only enter Ne
 
 ### M4 - Calendar
 - Google OAuth, today's agenda side column, next-meeting countdown.
+- Built as the bottom of the left sidebar: next meeting (on now, else next today; skips all-day and declined) with a minute countdown and Join (Meet link, conference video link, or a Zoom/Meet/Teams URL in location/description), then the day's events. Declined events are struck through, past ones dimmed. Polls every 5 min; scope `calendar.events.readonly`.
 
 ### M5 - Claude / T3 sessions
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
