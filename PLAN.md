@@ -37,14 +37,14 @@ Status columns organised by state across services, with a calendar side column.
 ### Cards
 
 - **Ticket-key cards**: a Jira ticket is the anchor. PRs, Claude sessions and Slack threads attach to it when their branch, PR title, session title or message text contain the ticket key. Only `ENROLY-` keys count, matched case-insensitively (`(?i)\bENROLY-\d+`), so branches like `enroly-6781-...` match. Session titles, branches and first prompts are all checked.
-- Items with no ticket key are standalone cards.
+- PRs with no ticket key don't get a card. Sessions and Slack items without one: decide in M5 / M6.
 - A card shows: key, title, Jira status, flag (blocked) state, attached PR states (CI, review, mergeable), attached session state.
 
 ### Columns
 
 | Column | Source |
 |---|---|
-| Needs me | PRs where I'm a requested reviewer; my PRs with failing CI or changes requested; Claude sessions waiting on input/approval, finished awaiting review, or errored; Slack mentions, DMs and threads I'm in that need a reply from me (see [Slack](#slack)) |
+| Needs me | Tickets with a PR where I'm a requested reviewer, or one of my PRs with failing CI or changes requested; Claude sessions waiting on input/approval, finished awaiting review, or errored; Slack mentions, DMs and threads I'm in that need a reply from me (see [Slack](#slack)) |
 | Todo | Jira `To Do`, `Backlog`, `Idea`, `Awaiting discovery`, `Awaiting Prioritisation` |
 | Doing | Jira `In Progress` |
 | Waiting | Jira `Code Review`, `Awaiting Testing`, `Testing` |
@@ -53,8 +53,14 @@ Status columns organised by state across services, with a calendar side column.
 
 - Unlisted statuses fall back to Jira's status category (To Do → Todo, In Progress → Doing, Done → Release). Mapping lives in `src/model.rs`.
 - **Blocked**: Jira tickets with the flag set (`customfield_10026`) get a blocked badge in whichever column they sit in.
+- **Show others' tickets** toggle (top left, off by default, saved in settings): when off, the status columns hold only my tickets; Needs me always shows others' tickets that wait on me. When on, my tickets get a light grey outline.
 - **Ticket scope**: current sprint only. Tickets assigned to me, plus current-sprint tickets I'm involved in (I authored a linked PR or am a reviewer on one). Tickets outside the current sprint are ignored for now.
 - Merged PRs that aren't released yet show through their ticket in Release.
+- **PR linking** uses the PR title and branch only. Bodies often mention related tickets, which would attach PRs to the wrong card.
+- **Tickets only**: the board shows ticket cards only. PRs show as lines on their ticket's card and in its detail pane. PRs that name no ticket on the board don't show, even when they need me.
+- A ticket with a PR that needs me (review requested, CI failing, changes requested) moves to Needs me, with the reason on the card, and returns to its status column once nothing does.
+- **Requested reviewer** means me directly (`user-review-requested:@me`), not a team I'm on.
+- Merged PRs from the last 14 days stay attached to their tickets.
 
 ## Integrations
 
@@ -89,6 +95,7 @@ User-token event subscriptions deliver messages from every public channel in the
 | `#team-casshield` | all new messages |
 | `#feature-branch-issue` | all new messages |
 | `#engineering-team` | all new messages |
+| `#releases` | only messages that mention me |
 
 The team members in `#pull-requests` are matched by Slack user ID, resolved once from their names and stored in settings.
 
@@ -101,7 +108,7 @@ A Slack item is unanswered when I haven't responded to it. To decide whether it 
 3. `needs_reply: true` items go into Needs me. The reason shows on the card.
 4. Results are cached in SQLite per message, so each message is classified once. Once I reply or react with an emoji, the item drops out.
 
-Pinned channel messages show in the detail pane / channel view and only enter Needs me if they mention me.
+Pinned channel messages show in the detail pane / channel view and only enter Needs me if they mention me. `#releases` is mention-only: its other messages are dropped, not shown.
 
 ## Storage
 

@@ -13,12 +13,12 @@ Junction is a desktop application that brings together:
 The project is at an early stage. Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
-  - `main.rs` - `State`, app wiring, headless scenes (`board`, `detail`, `sign-in`)
-  - `view.rs` - the window: toolbar, columns, Today, detail pane (rune-kit `SplitView`)
+  - `main.rs` - `State`, app wiring, headless scenes (`board`, `detail`, `pr`, `sign-in`)
+  - `view.rs` - the window: toolbar, columns, detail pane (rune-kit `SplitView`)
   - `model.rs` - normalised items and the status-to-column mapping
   - `store.rs` - SQLite cache at `~/Library/Application Support/Junction/junction.db`
   - `sync.rs` - background worker thread (tokio) that runs sources and reports to the UI via `poll`
-  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain)
+  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as `enroly-oliverbryan`, token from `gh auth token`)
 - `examples/spike_*.rs` - M0 spikes: Atlassian MCP OAuth + Jira (`spike_jira`), Slack Socket Mode (`spike_slack`), global hotkey note popup (`spike_hotkey`). Spike-only crates are dev-dependencies
 - `docs/m0/` - M0 findings, e.g. the T3 session classification query
 
