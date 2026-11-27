@@ -46,7 +46,7 @@ Status columns organised by state across services, with a sidebar for notes, ses
 
 | Column | Source |
 |---|---|
-| Needs me | Tickets with a PR where I'm a requested reviewer, or one of my PRs with failing CI or changes requested; tickets with a Claude session waiting on input/approval, finished awaiting review, or errored |
+| Needs me | Tickets with a PR where I'm a requested reviewer, or one of my PRs with failing CI, changes requested or merge conflicts; tickets with a Claude session waiting on input/approval, finished awaiting review, or errored |
 | Todo | Jira `To Do`, `Backlog`, `Idea`, `Awaiting discovery`, `Awaiting Prioritisation` |
 | Doing | Jira `In Progress` |
 | Waiting | Jira `Code Review`, `Awaiting Testing`, `Testing` |

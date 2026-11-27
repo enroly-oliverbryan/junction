@@ -2,7 +2,6 @@
 
 ## Next
 
-- tickets with merge conflicts should be in "Needs me"
 
 ## Next after that: open to Enroly colleagues
 

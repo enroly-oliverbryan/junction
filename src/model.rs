@@ -201,6 +201,7 @@ pub enum Reason {
     ReviewRequested,
     CiFailing,
     ChangesRequested,
+    Conflicts,
 }
 
 impl Reason {
@@ -209,6 +210,7 @@ impl Reason {
             Reason::ReviewRequested => "Review requested",
             Reason::CiFailing => "CI failing",
             Reason::ChangesRequested => "Changes requested",
+            Reason::Conflicts => "Merge conflicts",
         }
     }
 }
@@ -227,6 +229,9 @@ pub fn needs_me(pr: &PullRequest) -> Vec<Reason> {
     }
     if pr.mine && pr.review == Review::ChangesRequested {
         r.push(Reason::ChangesRequested);
+    }
+    if pr.mine && pr.conflicts {
+        r.push(Reason::Conflicts);
     }
     r
 }
@@ -559,14 +564,16 @@ mod tests {
         assert!(needs_me(&p).is_empty());
         p.ci = Ci::Failing;
         p.review = Review::ChangesRequested;
-        assert_eq!(needs_me(&p), [Reason::CiFailing, Reason::ChangesRequested]);
+        p.conflicts = true;
+        assert_eq!(needs_me(&p), [Reason::CiFailing, Reason::ChangesRequested, Reason::Conflicts]);
         p.merged = true;
         assert!(needs_me(&p).is_empty());
 
         let mut theirs = pr(2, "y");
         theirs.mine = false;
         theirs.ci = Ci::Failing;
-        assert!(needs_me(&theirs).is_empty(), "other people's CI isn't mine to fix");
+        theirs.conflicts = true;
+        assert!(needs_me(&theirs).is_empty(), "other people's CI and conflicts aren't mine to fix");
         theirs.review_requested = true;
         assert_eq!(needs_me(&theirs), [Reason::ReviewRequested]);
     }
