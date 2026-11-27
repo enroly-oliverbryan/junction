@@ -86,21 +86,37 @@ pub fn button(label: impl Into<String>) -> Button {
     Button::new(label).variant(ButtonVariant::Outline)
 }
 
-fn blocked_red() -> (Color, Color) {
-    (oklch(0.36, 0.09, 25.0), oklch(0.82, 0.12, 25.0))
+/// A status colour as `dark` (OKLCH) on dark themes and `light` on light ones, so it reads on
+/// either.
+fn tone(k: &Kit, dark: [f32; 3], light: [f32; 3]) -> Color {
+    let [l, c, h] = if k.dark { dark } else { light };
+    oklch(l, c, h)
 }
 
 /// Errors and blocked work.
-pub fn red() -> Color {
-    blocked_red().1
+pub fn red(k: &Kit) -> Color {
+    tone(k, [0.82, 0.12, 25.0], [0.55, 0.19, 25.0])
 }
 
-pub fn green() -> Color {
-    oklch(0.78, 0.14, 150.0)
+/// The Blocked badge's fill, under `red` text.
+fn red_fill(k: &Kit) -> Color {
+    tone(k, [0.36, 0.09, 25.0], [0.92, 0.05, 25.0])
 }
 
-fn amber() -> Color {
-    oklch(0.82, 0.13, 80.0)
+pub fn green(k: &Kit) -> Color {
+    tone(k, [0.78, 0.14, 150.0], [0.55, 0.14, 150.0])
+}
+
+fn amber(k: &Kit) -> Color {
+    tone(k, [0.82, 0.13, 80.0], [0.62, 0.14, 70.0])
+}
+
+fn blue(k: &Kit) -> Color {
+    tone(k, [0.75, 0.12, 250.0], [0.55, 0.15, 250.0])
+}
+
+fn purple(k: &Kit) -> Color {
+    tone(k, [0.75, 0.12, 300.0], [0.52, 0.16, 300.0])
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -110,7 +126,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::setup::view(s, cx);
     }
     // Dark mode only (PLAN.md).
-    let k = Kit::neutral(true);
+    let k = crate::theme::kit(s.settings.theme.as_ref());
     let c = &k.c;
 
     let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others, &s.settings.columns)
@@ -189,7 +205,7 @@ fn sidebar_sessions(s: &State, k: &Kit) -> El {
             .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint)),
     );
     if let Some(err) = error {
-        section = section.child(text(err.clone()).font(k.ty.small).color(blocked_red().1).wrap().px(4.0));
+        section = section.child(text(err.clone()).font(k.ty.small).color(red(k)).wrap().px(4.0));
     }
     let mut list = col().w_full().max_h(240.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for sess in sessions {
@@ -232,10 +248,10 @@ fn session_row(sess: &Session, k: &Kit) -> El {
 
 fn session_color(state: SessionState, k: &Kit) -> Color {
     match state {
-        SessionState::WaitingApproval | SessionState::WaitingInput => amber(),
-        SessionState::Failed => blocked_red().1,
-        SessionState::Finished => green(),
-        SessionState::Running => oklch(0.75, 0.12, 250.0),
+        SessionState::WaitingApproval | SessionState::WaitingInput => amber(k),
+        SessionState::Failed => red(k),
+        SessionState::Finished => green(k),
+        SessionState::Running => blue(k),
         SessionState::Idle => k.c.text_faint,
     }
 }
@@ -294,7 +310,7 @@ fn today(s: &State, k: &Kit) -> El {
         );
     }
     if let Some(err) = &st.error {
-        section = section.child(text(err.clone()).font(k.ty.small).color(blocked_red().1).wrap());
+        section = section.child(text(err.clone()).font(k.ty.small).color(red(k)).wrap());
     }
     if st.needs_sign_in || st.error.is_some() {
         let label = if st.needs_sign_in { "Connect Google Calendar" } else { "Reconnect" };
@@ -335,8 +351,8 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .gap(6.0)
         .radius(k.radius.md)
         .fill(c.layer_01)
-        .border(1.0, if soon { amber() } else { c.border_muted })
-        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber() } else { c.text_base }))
+        .border(1.0, if soon { amber(k) } else { c.border_muted })
+        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber(k) } else { c.text_base }))
         .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
         .child(text(time_range(e)).font(k.ty.small).color(c.text_faint));
     if let Some(url) = &e.join_url {
@@ -373,7 +389,7 @@ fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
         .center_y()
         .radius(k.radius.sm)
         .fill(if on_now { c.layer_01 } else { Color::TRANSPARENT })
-        .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber() } else { c.text_muted }).w(38.0))
+        .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber(k) } else { c.text_muted }).w(38.0))
         .child(col().grow(1.0).shrink().w(0.0).child(title))
         .on_press_tx(move |_: &mut State, tx| {
             let _ = tx.open_url(&url);
@@ -432,7 +448,7 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
 
     for (src, st) in [(Source::GitHub, &s.github), (Source::Jira, &s.jira)] {
         if let Some(err) = &st.error {
-            let (_, red) = blocked_red();
+            let red = red(k);
             status = status.child(text(format!("{}: {err}", src.name())).font(k.ty.small).color(red).truncate().max_w(360.0));
         }
     }
@@ -519,8 +535,8 @@ fn empty(msg: &str, k: &Kit) -> El {
 
 /// The clickable shell every card shares.
 /// The outline that marks my tickets while other people's are shown.
-fn mine_outline() -> Color {
-    oklch(0.78, 0.0, 0.0)
+fn mine_outline(k: &Kit) -> Color {
+    tone(k, [0.78, 0.0, 0.0], [0.45, 0.0, 0.0])
 }
 
 fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k: &Kit) -> El {
@@ -567,10 +583,10 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     if !t.mine {
         meta.push(t.assignee.as_deref().unwrap_or("Unassigned"));
     }
-    let outline = (show_others && t.mine).then(mine_outline);
+    let outline = (show_others && t.mine).then(|| mine_outline(k));
     let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
     if let Some(why) = needs_summary(card) {
-        body = body.child(text(why).font(k.ty.small_medium).color(blocked_red().1).wrap());
+        body = body.child(text(why).font(k.ty.small_medium).color(red(k)).wrap());
     }
     body = body
         .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(3))
@@ -664,20 +680,20 @@ fn feature_env_links(envs: &[String], k: &Kit) -> Option<El> {
 /// CI dot, review decision, and conflicts / draft / merged, on one line.
 fn pr_state(pr: &PullRequest, k: &Kit) -> El {
     let c = &k.c;
-    let (_, red) = blocked_red();
+    let red = red(k);
     let mut r = row().flex_wrap().shrink().center_y().gap(6.0);
     if pr.merged {
-        return r.child(text("Merged").font(k.ty.small).color(oklch(0.75, 0.12, 300.0)));
+        return r.child(text("Merged").font(k.ty.small).color(purple(k)));
     }
     let (ci_color, ci_label) = match pr.ci {
-        Ci::Passing => (green(), "CI passing"),
+        Ci::Passing => (green(k), "CI passing"),
         Ci::Failing => (red, "CI failing"),
-        Ci::Pending => (amber(), "CI running"),
+        Ci::Pending => (amber(k), "CI running"),
         Ci::None => (c.text_faint, "No CI"),
     };
     r = r.child(el().size(7.0, 7.0).radius(3.5).fill(ci_color).label(ci_label));
     let (review, review_color) = match pr.review {
-        Review::Approved => ("Approved", green()),
+        Review::Approved => ("Approved", green(k)),
         Review::ChangesRequested => ("Changes requested", red),
         Review::Required => ("Review required", c.text_faint),
         Review::None => ("", c.text_faint),
@@ -702,7 +718,7 @@ fn pr_state(pr: &PullRequest, k: &Kit) -> El {
 }
 
 fn blocked_badge(k: &Kit) -> El {
-    let (bg, fg) = blocked_red();
+    let (bg, fg) = (red_fill(k), red(k));
     el().px(6.0).py(1.0).radius(4.0).fill(bg).child(text("Blocked").font(k.ty.small_medium).color(fg))
 }
 

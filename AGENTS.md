@@ -12,10 +12,11 @@ Junction is a desktop application that brings together:
 Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
-  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`; `--window note --scene typed`)
-  - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, quick note shortcut, status-to-column overrides, UI zoom), one JSON row in the store's `settings` table
-  - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (quick note shortcut, columns) and Connections (Jira, GitHub, Calendar, T3)
+  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `light`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`; `--window note --scene typed`)
+  - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, quick note shortcut, status-to-column overrides, UI zoom, pane widths, custom theme), one JSON row in the store's `settings` table
+  - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (theme maker, quick note shortcut, columns) and Connections (Jira, GitHub, Calendar, T3)
   - `view.rs` - the main window: sidebar (notes, unlinked sessions, today's calendar), toolbar, columns, detail pane (rune-kit `SplitView`)
+  - `theme.rs` - themes: the default (rune-kit's neutral dark kit) or a custom `Theme` (background, text, accent) that `Kit::from_palette` derives the kit from, plus the presets. Every window builds its `Kit` with `theme::kit(..)`; Junction's own status colours (`view::red`, `green`, ...) take the kit so they read on light themes too
   - `quick_note.rs` - the global-hotkey note panel (non-activating, placed at the cursor)
   - `login.rs` - "Open at Login" in the app menu (`SMAppService.mainApp`), bundled builds only. The one module allowed `unsafe`
   - `model.rs` - normalised items and the status-to-column mapping

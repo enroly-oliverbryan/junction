@@ -5,7 +5,8 @@
 
 use rune::{Cx, El, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Divider, Field, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner, Switch, TextInput,
+    ColorPicker, Divider, Field, Hsv, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner,
+    Switch, TextInput,
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
@@ -14,6 +15,7 @@ use crate::sources::github::{self, Account};
 use crate::sources::google;
 use crate::sources::jira::{self, Site};
 use crate::sync::{Command, Source};
+use crate::theme::{self, Role, Theme};
 use crate::view::button;
 use crate::{SourceStatus, State};
 
@@ -54,6 +56,10 @@ pub struct Form {
     pub hotkey: ShortcutRecorderState,
     pub t3_installed: bool,
     pub tab: SettingsTab,
+    /// The theme maker's colours by `Role`: what each picker shows (it keeps the hue through
+    /// greys, which a hex code can't), and its hex field.
+    pub theme_hsv: [Hsv; 3],
+    pub theme_hex: [TextEdit; 3],
 }
 
 impl Form {
@@ -71,6 +77,24 @@ impl Form {
             hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
             t3_installed: false,
             tab: SettingsTab::default(),
+            theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 3],
+            theme_hex: std::array::from_fn(|_| TextEdit::new("")),
+        }
+        .with_theme(settings.theme.as_ref())
+    }
+
+    /// Points the theme maker's pickers at `theme` (the default theme's colours when None).
+    fn with_theme(mut self, theme: Option<&Theme>) -> Form {
+        self.show_theme(theme);
+        self
+    }
+
+    fn show_theme(&mut self, theme: Option<&Theme>) {
+        let shown = theme.cloned().unwrap_or_else(Theme::default_colors);
+        for (i, role) in Role::ALL.into_iter().enumerate() {
+            let hsv = Hsv::from_hex(shown.get(role)).unwrap_or(Hsv::new(0.0, 0.0, 0.0)).keep_hue(self.theme_hsv[i]);
+            self.theme_hsv[i] = hsv;
+            ColorPicker::sync_hex(&mut self.theme_hex[i], hsv);
         }
     }
 }
@@ -83,10 +107,37 @@ impl State {
         if self.settings == before {
             return;
         }
+        if self.settings.theme != before.theme {
+            self.push_theme_to_note();
+        }
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
         let next = self.settings.clone();
         self.send(Command::Settings(next));
+    }
+
+    /// Applies a preset (None: the default theme) and points the pickers at it.
+    pub fn set_theme(&mut self, theme: Option<Theme>) {
+        self.form.show_theme(theme.as_ref());
+        self.update_settings(|s| s.theme = theme);
+    }
+
+    /// One colour from the theme maker's pickers. Editing the default theme starts a custom one
+    /// from its colours.
+    pub(crate) fn set_theme_color(&mut self, role: Role, hsv: Hsv) {
+        let i = Role::ALL.iter().position(|r| *r == role).expect("a role");
+        self.form.theme_hsv[i] = hsv;
+        let mut theme = self.settings.theme.clone().unwrap_or_else(Theme::default_colors);
+        theme.set(role, hsv.hex());
+        self.update_settings(|s| s.theme = Some(theme));
+    }
+
+    /// The quick note panel draws with the main window's theme.
+    pub fn push_theme_to_note(&self) {
+        if let Some(note) = &self.note {
+            let theme = self.settings.theme.clone();
+            note.update(move |n: &mut crate::quick_note::QuickNote, _| n.theme = theme);
+        }
     }
 
     /// Takes the project key field's text when it's a valid key.
@@ -183,7 +234,7 @@ fn setup_blocker(s: &State) -> Option<&'static str> {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let k = Kit::neutral(true);
+    let k = theme::kit(s.settings.theme.as_ref());
     let c = &k.c;
     let mut layer = Vec::new();
     let first_run = !s.settings.ready();
@@ -204,7 +255,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
-        SettingsTab::Customisation => panel.child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer)),
+        SettingsTab::Customisation => {
+            panel.child(theme_section(s, &k)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
+        }
         SettingsTab::Connections => panel
             .child(jira_section(s, &k, &mut layer))
             .child(github_section(s, &k, &mut layer))
@@ -251,6 +304,64 @@ fn tabs(tab: SettingsTab, k: &Kit) -> El {
     left(control)
 }
 
+/// The theme maker: presets, then a picker per colour. Changes apply as they're made.
+fn theme_section(s: &State, k: &Kit) -> El {
+    let current = s.settings.theme.as_ref();
+    let mut presets = row().w_full().flex_wrap().gap(12.0);
+    let mut name = "Custom";
+    for (preset, theme) in theme::presets() {
+        let on = theme.as_ref() == current;
+        if on {
+            name = preset;
+        }
+        presets = presets.child(preset_swatch(preset, theme, on, k));
+    }
+    let mut pickers = row().w_full().flex_wrap().gap(20.0);
+    for (i, role) in Role::ALL.into_iter().enumerate() {
+        let picker = ColorPicker::new(s.form.theme_hsv[i])
+            .label(role.label())
+            .size(184.0, 110.0)
+            .on_change(move |s: &mut State, hsv, _| s.set_theme_color(role, hsv))
+            .hex_field(&s.form.theme_hex[i], move |s: &mut State| &mut s.form.theme_hex[i])
+            .build(k)
+            .key(format!("theme-{}", role.key()));
+        pickers = pickers.child(picker);
+    }
+    let mut sec = section("setup-theme", "Theme", Some((name.into(), k.c.text_muted)), k)
+        .child(presets)
+        .child(note("Pick a preset, or make your own from a background, text and accent colour. Everything else is derived from those three.", k))
+        .child(pickers);
+    if let Some(ratio) = current.and_then(Theme::contrast).filter(|r| *r < 4.5) {
+        sec = sec.child(error(format!("Text contrast is {ratio:.1}:1. 4.5:1 or more reads comfortably."), k));
+    }
+    sec
+}
+
+/// A preset as a small preview of itself: its background, "Aa" in its text colour and an
+/// accent bar, ringed in the accent while it's the theme in use.
+fn preset_swatch(name: &'static str, theme: Option<Theme>, on: bool, k: &Kit) -> El {
+    let colors = theme::kit(theme.as_ref()).c;
+    let preview = col()
+        .w(104.0)
+        .h(60.0)
+        .padding(10.0)
+        .gap(8.0)
+        .radius(k.radius.md)
+        .fill(colors.bg_base)
+        .border(if on { 2.0 } else { 1.0 }, if on { k.c.border_focus } else { k.c.border_base })
+        .child(text("Aa").font(k.ty.ui_medium).color(colors.text_base))
+        .child(el().w(36.0).h(4.0).radius(2.0).fill(colors.bg_accent));
+    let body = col()
+        .key(format!("theme-preset-{}", name.to_ascii_lowercase()))
+        .role("button")
+        .label(format!("{name} theme"))
+        .gap(6.0)
+        .child(preview)
+        .child(text(name).font(k.ty.small).color(if on { k.c.text_base } else { k.c.text_muted }))
+        .on_press(move |s: &mut State| s.set_theme(theme.clone()));
+    k.interactive(body)
+}
+
 /// One integration: a title with its state on the right, then its controls.
 fn section(key: &str, title: &str, state: Option<(String, rune::Color)>, k: &Kit) -> El {
     let c = &k.c;
@@ -279,7 +390,7 @@ fn note(msg: impl Into<String>, k: &Kit) -> El {
 }
 
 fn error(msg: impl Into<String>, k: &Kit) -> El {
-    text(msg.into()).font(k.ty.caption()).color(crate::view::red()).wrap()
+    text(msg.into()).font(k.ty.caption()).color(crate::view::red(k)).wrap()
 }
 
 /// A shell command to copy, in the code face.
@@ -289,14 +400,14 @@ fn command(cmd: &str, k: &Kit) -> El {
     )
 }
 
-fn connected() -> Option<(String, rune::Color)> {
-    Some(("Connected".into(), crate::view::green()))
+fn connected(k: &Kit) -> Option<(String, rune::Color)> {
+    Some(("Connected".into(), crate::view::green(k)))
 }
 
 fn jira_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let st: &SourceStatus = &s.jira;
     let state = if !s.form.sites.is_empty() || st.last_ok.is_some() {
-        connected()
+        connected(k)
     } else if st.signing_in {
         Some(("Signing in".into(), k.c.text_muted))
     } else {
@@ -368,7 +479,7 @@ fn jira_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 
 fn github_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let state = match (&s.form.accounts, &s.settings.github_account) {
-        (Some(Ok(list)), Some(a)) if list.iter().any(|x| &x.login == a) => connected(),
+        (Some(Ok(list)), Some(a)) if list.iter().any(|x| &x.login == a) => connected(k),
         (None, _) => Some(("Checking".into(), k.c.text_muted)),
         _ => Some(("Not connected".into(), k.c.text_faint)),
     };
@@ -430,7 +541,7 @@ fn calendar_section(s: &State, k: &Kit) -> El {
     let state = if !s.settings.calendar {
         Some(("Off".into(), k.c.text_faint))
     } else if st.last_ok.is_some() && st.error.is_none() && !st.needs_sign_in {
-        connected()
+        connected(k)
     } else {
         Some(("Not connected".into(), k.c.text_faint))
     };
@@ -510,9 +621,9 @@ fn t3_section(s: &State, k: &Kit) -> El {
     let state = if !s.settings.t3 {
         Some(("Off".into(), k.c.text_faint))
     } else if s.t3.error.is_some() {
-        Some(("Error".into(), crate::view::red()))
+        Some(("Error".into(), crate::view::red(k)))
     } else {
-        Some(("On".into(), crate::view::green()))
+        Some(("On".into(), crate::view::green(k)))
     };
     let on = Switch::new(s.settings.t3)
         .label("Link T3 Code sessions to tickets")

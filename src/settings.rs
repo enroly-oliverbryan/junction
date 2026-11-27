@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Column;
+use crate::theme::Theme;
 
 /// The `settings` row this is stored under.
 pub const STORE_KEY: &str = "settings";
@@ -36,6 +37,8 @@ pub struct Settings {
     /// The sidebar's and the detail pane's widths as last dragged. None until resized.
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
+    /// A custom theme from the theme maker. None: the default theme.
+    pub theme: Option<Theme>,
 }
 
 impl Default for Settings {
@@ -53,6 +56,7 @@ impl Default for Settings {
             zoom: 1.0,
             sidebar_width: None,
             inspector_width: None,
+            theme: None,
         }
     }
 }

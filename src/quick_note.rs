@@ -5,9 +5,9 @@
 use rune::{
     AppHandle, Cx, DisplayTarget, El, Key, KeyEvent, OverlayPlacement, TextEdit, Tx, col, row, text, text_input,
 };
-use rune_kit::Kit;
 
 use crate::State;
+use crate::theme::{self, Theme};
 
 pub const SIZE: (f32, f32) = (380.0, 52.0);
 /// Offset from the pointer, so the box doesn't sit under it.
@@ -17,6 +17,8 @@ const MARGIN: f32 = 8.0;
 
 pub struct QuickNote {
     pub field: TextEdit,
+    /// The main window's theme, pushed whenever it changes.
+    pub theme: Option<Theme>,
     me: Option<AppHandle<QuickNote>>,
     main: Option<AppHandle<State>>,
 }
@@ -25,7 +27,7 @@ impl QuickNote {
     pub fn new(me: Option<AppHandle<QuickNote>>, main: Option<AppHandle<State>>) -> Self {
         let mut field = TextEdit::new("");
         field.focused = true;
-        QuickNote { field, me, main }
+        QuickNote { field, theme: None, me, main }
     }
 
     pub fn dismiss(&mut self, tx: &mut Tx) {
@@ -99,7 +101,7 @@ pub fn summon(s: &mut QuickNote, tx: &mut Tx) {
 }
 
 pub fn view(s: &QuickNote, _: &mut Cx<QuickNote>) -> El {
-    let k = Kit::neutral(true);
+    let k = theme::kit(s.theme.as_ref());
     let c = &k.c;
     let field = text_input(&s.field, k.ty.body.lh(24.0))
         .key("note")

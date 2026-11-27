@@ -9,6 +9,7 @@ mod setup;
 mod sources;
 mod store;
 mod sync;
+mod theme;
 mod view;
 
 use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Shortcut, ShortcutError, ShortcutId, Tx, WindowOptions, WindowSpec};
@@ -251,6 +252,7 @@ impl State {
     /// Hands over the quick note panel and registers the saved shortcut on it.
     fn attach_note(&mut self, note: AppHandle<QuickNote>) {
         self.note = Some(note);
+        self.push_theme_to_note();
         let saved: Option<Shortcut> = self.settings.hotkey.parse().ok();
         if let Err(e) = self.register_hotkey(saved.as_ref()) {
             eprintln!("junction: quick note shortcut {}: {e}", self.settings.hotkey);
@@ -455,6 +457,12 @@ fn scene_others(s: &mut State) {
     s.show_others = true;
 }
 
+/// The detail scene in the Light preset.
+fn scene_light(s: &mut State) {
+    scene_detail(s);
+    s.settings.theme = theme::presets().into_iter().find(|(name, _)| *name == "Light").and_then(|(_, t)| t);
+}
+
 fn scene_detail(s: &mut State) {
     scene_board(s);
     s.selected = Some("ENROLY-6268".into());
@@ -499,7 +507,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -597,6 +605,25 @@ mod tests {
         assert_eq!(next.sidebar.width(), 333.0);
         assert_eq!(next.inspector.width(), 400.0);
         assert!(!next.inspector.is_open(), "restoring a width doesn't open the detail pane");
+    }
+
+    #[test]
+    fn the_theme_maker_starts_a_custom_theme_from_the_default() {
+        let mut s = init();
+        let red = rune_kit::Hsv::from_hex("#ff0000").unwrap();
+        s.set_theme_color(theme::Role::Accent, red);
+        let custom = s.settings.theme.clone().expect("a custom theme");
+        assert_eq!(custom.accent, "#ff0000");
+        assert_eq!(custom.bg, theme::Theme::default_colors().bg, "the other colours stay the default's");
+
+        let light = theme::presets().into_iter().find(|(n, _)| *n == "Light").and_then(|(_, t)| t);
+        s.set_theme(light.clone());
+        assert_eq!(s.settings.theme, light);
+        assert_eq!(s.form.theme_hex[0].text, light.unwrap().bg, "the pickers follow a preset");
+
+        s.set_theme(None);
+        assert_eq!(s.settings.theme, None);
+        assert_eq!(s.form.theme_hex[2].text, theme::Theme::default_colors().accent);
     }
 
     #[test]
