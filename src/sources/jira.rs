@@ -44,26 +44,46 @@ pub fn jql(involved: &[String]) -> String {
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// rmcp credential store backed by the platform credential store (Keychain on macOS).
+///
+/// rmcp loads credentials on every request, and each Keychain read of an item can prompt (debug
+/// builds are re-signed on every build, so "Always Allow" doesn't carry over). So the Keychain is
+/// read once per process and written only when the token set changes; the copy in memory serves
+/// the rest.
 struct KeychainStore;
+
+/// `None`: not read yet. `Some(None)`: read, nothing stored.
+static CACHE: std::sync::Mutex<Option<Option<Vec<u8>>>> = std::sync::Mutex::new(None);
+
+fn keychain_err(e: impl std::fmt::Display) -> AuthError {
+    AuthError::CredentialStoreError(e.to_string())
+}
 
 #[async_trait]
 impl CredentialStore for KeychainStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let found = rune::credentials::Credentials::system()
-            .read(KEYCHAIN_SERVICE)
-            .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
-        Ok(found.and_then(|c| serde_json::from_slice(c.secret()).ok()))
+        let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.is_none() {
+            let found = rune::credentials::Credentials::system().read(KEYCHAIN_SERVICE).map_err(keychain_err)?;
+            *cache = Some(found.map(|c| c.secret().to_vec()));
+        }
+        Ok(cache.as_ref().and_then(|c| c.as_deref()).and_then(|b| serde_json::from_slice(b).ok()))
     }
 
     async fn save(&self, creds: StoredCredentials) -> Result<(), AuthError> {
         let bytes = serde_json::to_vec(&creds).map_err(|e| AuthError::InternalError(e.to_string()))?;
-        rune::credentials::Credentials::system()
-            .write(KEYCHAIN_SERVICE, "oauth", &bytes)
-            .map_err(|e| AuthError::CredentialStoreError(e.to_string()))
+        let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.as_ref().and_then(|c| c.as_deref()) == Some(bytes.as_slice()) {
+            return Ok(());
+        }
+        rune::credentials::Credentials::system().write(KEYCHAIN_SERVICE, "oauth", &bytes).map_err(keychain_err)?;
+        *cache = Some(Some(bytes));
+        Ok(())
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        rune::credentials::Credentials::system().delete(KEYCHAIN_SERVICE).map_err(|e| AuthError::CredentialStoreError(e.to_string()))
+        rune::credentials::Credentials::system().delete(KEYCHAIN_SERVICE).map_err(keychain_err)?;
+        *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some(None);
+        Ok(())
     }
 }
 
