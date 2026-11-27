@@ -31,6 +31,8 @@ pub struct Settings {
     /// Setup was finished once. Until then (or while Jira or GitHub isn't picked) the app shows
     /// setup instead of the board.
     pub onboarded: bool,
+    /// The main window's UI zoom (⌘= / ⌘- / ⌘0), 1 unzoomed. One of `ZOOM_STEPS`.
+    pub zoom: f32,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,
+            zoom: 1.0,
         }
     }
 }
@@ -64,6 +67,19 @@ impl Settings {
     }
 }
 
+/// The zoom levels ⌘= and ⌘- step through, as a browser's page zoom.
+pub const ZOOM_STEPS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// The next zoom step in (`dir` 1) or out (-1) from `zoom`, clamped at the ends. A zoom between
+/// steps (an edited settings row) moves to the nearest step in that direction.
+pub fn zoom_step(zoom: f32, dir: i32) -> f32 {
+    if dir > 0 {
+        ZOOM_STEPS.iter().copied().find(|&z| z > zoom + 0.001).unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+    } else {
+        ZOOM_STEPS.iter().rev().copied().find(|&z| z < zoom - 0.001).unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
 /// A Jira project key: a letter, then letters, digits or underscores (Jira's default rule).
 pub fn valid_project_key(key: &str) -> bool {
     let mut chars = key.chars();
@@ -73,6 +89,16 @@ pub fn valid_project_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_steps_clamp_at_the_ends() {
+        assert_eq!(zoom_step(1.0, 1), 1.1);
+        assert_eq!(zoom_step(1.0, -1), 0.9);
+        assert_eq!(zoom_step(2.0, 1), 2.0);
+        assert_eq!(zoom_step(0.5, -1), 0.5);
+        assert_eq!(zoom_step(1.2, 1), 1.25);
+        assert_eq!(zoom_step(1.2, -1), 1.1);
+    }
 
     #[test]
     fn round_trips_and_fills_missing_fields() {

@@ -140,6 +140,12 @@ impl State {
         }
     }
 
+    /// Steps the UI zoom in (`dir` 1) or out (-1).
+    pub fn zoom(&mut self, dir: i32) {
+        let next = settings::zoom_step(self.settings.zoom, dir);
+        self.update_settings(|s| s.zoom = next);
+    }
+
     pub fn select(&mut self, key: &str) {
         if self.selected.as_deref() == Some(key) && self.inspector.is_open() {
             self.inspector.set_open(false);
@@ -245,6 +251,15 @@ pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
     if login::bundled() {
         items.push(login::menu_item(handle));
     }
+    let accel = |s: &str| s.parse().expect("valid accelerator");
+    items.extend([
+        MenuItem::new("Actual Size", |s: &mut State, _| s.update_settings(|st| st.zoom = 1.0))
+            .id("zoom-reset")
+            .menu("View")
+            .key_equivalent(accel("cmd+0")),
+        MenuItem::new("Zoom In", |s: &mut State, _| s.zoom(1)).id("zoom-in").menu("View").key_equivalent(accel("cmd+equal")),
+        MenuItem::new("Zoom Out", |s: &mut State, _| s.zoom(-1)).id("zoom-out").menu("View").key_equivalent(accel("cmd+minus")),
+    ]);
     items
 }
 
@@ -355,6 +370,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     }
     if ev.is_command('r') {
         s.send(Command::Sync);
+        return true;
+    }
+    // ⌘+ arrives as '=' (or '+' with Shift held).
+    if ev.is_command('=') || ev.is_command('+') {
+        s.zoom(1);
+        return true;
+    }
+    if ev.is_command('-') {
+        s.zoom(-1);
+        return true;
+    }
+    if ev.is_command('0') {
+        s.update_settings(|st| st.zoom = 1.0);
         return true;
     }
     if shell::is_sidebar_toggle(ev) {

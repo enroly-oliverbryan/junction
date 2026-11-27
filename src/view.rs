@@ -58,6 +58,8 @@ fn amber() -> Color {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Set on every run: a run that doesn't is unzoomed.
+    cx.zoom(s.settings.zoom);
     if !s.settings.ready() || s.settings_open {
         return crate::setup::view(s, cx);
     }

@@ -13,7 +13,7 @@ Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `9791b53`)
   - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `pr`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`; `--window note --scene typed`)
-  - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, quick note shortcut, status-to-column overrides), one JSON row in the store's `settings` table
+  - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, quick note shortcut, status-to-column overrides, UI zoom), one JSON row in the store's `settings` table
   - `setup.rs` - the setup page (shown until `Settings::ready`) and the Settings page (⌘,), one view
   - `view.rs` - the main window: sidebar (notes, unlinked sessions, today's calendar), toolbar, columns, detail pane (rune-kit `SplitView`)
   - `quick_note.rs` - the global-hotkey note panel (non-activating, placed at the cursor)
