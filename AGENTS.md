@@ -1,0 +1,79 @@
+# AGENTS.md
+
+## Project
+
+Junction is a desktop application that brings together:
+
+- Slack
+- Jira
+- GitHub PRs
+- T3 Code / Claude sessions
+- Google Calendar
+
+The project is at an early stage. The source layout hasn't been set up yet. Update this file once it is.
+
+## Stack
+
+Junction is a Rust app built on [Rune](https://github.com/anomalyco/rune), a native GPU-rendered UI framework (macOS, Windows, Linux, iOS, web) with its own renderer, text, layout and springs.
+
+### Rune references
+
+Read these before writing UI code:
+
+- [`examples/hello`](https://github.com/anomalyco/rune/tree/dev/examples/hello) - minimal app, the starting point
+- [`examples/README.md`](https://github.com/anomalyco/rune/blob/dev/examples/README.md) - every example grouped by what it teaches, with headless commands
+- [`crates/rune/README.md`](https://github.com/anomalyco/rune/blob/dev/crates/rune/README.md) - framework docs, including "Depending on Rune"
+- [`crates/rune-kit/README.md`](https://github.com/anomalyco/rune/blob/dev/crates/rune-kit/README.md) - prebuilt components
+- [`crates/rune-cli/README.md`](https://github.com/anomalyco/rune/blob/dev/crates/rune-cli/README.md) - the `rune` CLI
+
+Look for an existing Rune primitive or `rune-kit` component before building one by hand.
+
+### Depending on Rune
+
+- Rune is pre-release. Depend on it by git with a pinned `rev` from the `dev` branch (`dev` is never rewritten). Don't use a floating branch.
+- Cargo doesn't inherit `[patch.crates-io]` from dependencies. The workspace root `Cargo.toml` must carry Rune's full `[patch.crates-io]` block (winit, wgpu-hal, naga, parley_engine, accesskit_*, etc.), with every entry on the same git URL and `rev` as `rune`.
+- When bumping `rev`, copy the current `[patch.crates-io]` list from Rune's `Cargo.toml` at that rev, then run `rune check`.
+- Match Rune's toolchain: see its `rust-toolchain.toml` at the pinned rev.
+
+### CLI
+
+Install the CLI at the same rev as the dependency:
+
+```sh
+cargo install --git https://github.com/anomalyco/rune --rev <rev> rune-cli
+```
+
+- `rune new <name>` - scaffold an app with pins, patches, hot-reload profile and a headless test
+- `rune dev` - hot-reload / watch-and-restart dev loop
+- `rune check` - verify the git URL, rev, patch list and `Cargo.lock` match, then `cargo check`
+- `rune doctor` - check toolchain and platform prerequisites
+
+### Verifying UI changes headlessly
+
+Debug builds include Rune's headless CLI. Use it to check your own work instead of asking the user to look at the app:
+
+- `cargo run -- --snap target/out.png` - render a PNG (add `--scene <name>`, `--theme dark`, `--at <seconds>` as needed)
+- `cargo run -- --tree` - dump the element tree as JSON
+- `cargo run -- --script <file>` - drive the app with scripted input (click, type, key, scroll, etc.)
+- `--list-scenes`, `--list-windows`, `--trace`, `--video`, `--html` are also available
+
+Give interactive elements a `.key(..)`, and a `.role(..)` and `.label(..)` where relevant, so scripts and the tree can address them. After a UI change, render a PNG and inspect it before reporting the change as done.
+
+### Upstream issues
+
+Rune doesn't accept pull requests. Report bugs or missing features as issues on [anomalyco/rune](https://github.com/anomalyco/rune/issues). Ask the user before filing one.
+
+## Git
+
+- All git operations in this repo must use the `hex248` GitHub account.
+  - `user.name`: `hex248`
+  - `user.email`: `65399431+hex248@users.noreply.github.com`
+  - Credentials come from `gh auth token --user hex248` via the repo-local credential helper.
+- Check `git config --local user.name` before committing. Never commit with a work identity.
+- When using `gh`, run it as `hex248` (for example `GH_TOKEN="$(gh auth token --user hex248)" gh ...`).
+- The local branch is currently `master` and nothing has been pushed to `origin` yet. Confirm the default branch name before the first push.
+
+## Conventions
+
+- Keep this file current as the stack and structure change.
+- Reuse existing logic before writing new code.
