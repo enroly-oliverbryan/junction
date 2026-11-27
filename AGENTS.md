@@ -10,7 +10,13 @@ Junction is a desktop application that brings together:
 - T3 Code / Claude sessions
 - Google Calendar
 
-The project is at an early stage. The source layout hasn't been set up yet. Update this file once it is.
+The project is at an early stage. Layout:
+
+- `src/` - the app crate (single crate, scaffolded with `rune new`, Rune pinned to `9791b53`)
+- `examples/spike_*.rs` - M0 spikes: Atlassian MCP OAuth + Jira (`spike_jira`), Slack Socket Mode (`spike_slack`), global hotkey note popup (`spike_hotkey`). Spike-only crates are dev-dependencies
+- `docs/m0/` - M0 findings, e.g. the T3 session classification query
+
+Secrets for local development live in `.env` (gitignored).
 
 See [`PLAN.md`](PLAN.md) for scope, layout, integrations and milestones.
 

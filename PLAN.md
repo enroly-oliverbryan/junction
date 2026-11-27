@@ -36,7 +36,7 @@ Status columns organised by state across services, with a calendar side column.
 
 ### Cards
 
-- **Ticket-key cards**: a Jira ticket is the anchor. PRs, Claude sessions and Slack threads attach to it when their branch, PR title, session title or message text contain the ticket key (e.g. `ENR-123`).
+- **Ticket-key cards**: a Jira ticket is the anchor. PRs, Claude sessions and Slack threads attach to it when their branch, PR title, session title or message text contain the ticket key. Only `ENROLY-` keys count, matched case-insensitively (`(?i)\bENROLY-\d+`), so branches like `enroly-6781-...` match. Session titles, branches and first prompts are all checked.
 - Items with no ticket key are standalone cards.
 - A card shows: key, title, Jira status, flag (blocked) state, attached PR states (CI, review, mergeable), attached session state.
 
@@ -44,7 +44,7 @@ Status columns organised by state across services, with a calendar side column.
 
 | Column | Source |
 |---|---|
-| Needs me | PRs where I'm a requested reviewer; my PRs with failing CI or changes requested; Claude sessions waiting on input/approval or finished awaiting review; Slack mentions, DMs and threads I'm in that need a reply from me (see [Slack](#slack)) |
+| Needs me | PRs where I'm a requested reviewer; my PRs with failing CI or changes requested; Claude sessions waiting on input/approval, finished awaiting review, or errored; Slack mentions, DMs and threads I'm in that need a reply from me (see [Slack](#slack)) |
 | Todo | Jira `TO DO` |
 | Doing | Jira `IN PROGRESS` |
 | Waiting | Jira `CODE REVIEW`, `AWAITING TESTING`, `TESTING` |
@@ -63,12 +63,21 @@ Status columns organised by state across services, with a calendar side column.
 | GitHub | `gh` CLI as `enroly-oliverbryan` (`gh api graphql`) | poll ~30-60s | my open PRs, review requested, merged-not-released; CI checks, review decision, mergeable, CodeRabbit state |
 | Slack | Custom Slack app, user token + Socket Mode | realtime | mentions, DMs, threads I'm in, pinned channels, saved for later |
 | Claude API | Anthropic API key, small fast model (`claude-haiku-5-5`) | per new Slack item | classifies whether a Slack item needs a reply from me |
-| Claude / T3 | Claude Code session files in `~/.claude/projects` and/or T3 Code (MCP, `~/.t3/userdata/statev2.sqlite`) | file watch / poll | running sessions, sessions waiting on me, linked ticket key |
+| Claude / T3 | T3 state DB `~/.t3/userdata/statev2.sqlite`, read-only (query: `docs/m0/t3-session-classify.sql`). Fallback: T3 MCP if the schema version changes | poll the projection `last_sequence` every 1-2s, re-query on change | running, waiting on me (pending approval / question), finished awaiting review (completed after T3's `lastVisitedAt`), failed; linked ticket key |
 | Google Calendar | Google OAuth (desktop flow), Calendar API | poll ~5 min, tick countdown locally | today's events, join links |
 
 All sources also refresh immediately when the Sync button is pressed.
 
 ### Slack
+
+**Event filtering**
+
+User-token event subscriptions deliver messages from every public channel in the workspace, including ones I haven't joined (confirmed in M0). Nothing beyond my own access, but a firehose. Drop events on arrival, before anything is stored, logged or sent to Claude, unless they are in:
+
+- a pinned channel (below)
+- a channel I'm a member of (membership list cached, refreshed on `member_joined_channel` / `channel_left`)
+- a DM or group DM I'm in
+- a thread I've posted or reacted in
 
 **Pinned channels**
 
