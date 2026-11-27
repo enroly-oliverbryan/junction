@@ -17,7 +17,6 @@ Needs Rust 1.99.1 or later, the Xcode command line tools (`xcode-select --instal
 GitHub CLI (`brew install gh`, signed in with `gh auth login`).
 
 ```sh
-git clone <this repo> && cd junction
 cp .env.example .env              # add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET
 scripts/create-signing-identity   # once per Mac; asks for your password
 scripts/install-app
