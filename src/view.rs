@@ -1,13 +1,14 @@
-//! The window: a toolbar with Sync, status columns across services, and a
+//! The window: a sidebar of notes, a toolbar with Sync, status columns across services, and a
 //! detail pane that slides in for the selected card.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, ScrollSpec, col, el, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Spinner, Switch, glyphs};
 
-use crate::model::{Card, Ci, Column, PullRequest, Review, Ticket, board, is_done, needs_me};
+use crate::model::{Card, Ci, Column, Note, PullRequest, Review, Ticket, board, is_done, needs_me, sorted_notes};
+use crate::quick_note;
 use crate::sync::{Command, Source};
 use crate::{Selected, SourceStatus, State};
 
@@ -55,6 +56,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     SplitView::new(main)
+        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
         .toolbar(toolbar(s, &k))
         .titlebar_inset(cx.titlebar_inset())
@@ -62,6 +64,73 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .toolbar_in_panel()
         .reduced_motion(cx.is_reduced_motion())
         .build(&k)
+}
+
+/// Notes on top; the calendar will sit below them (M4).
+fn sidebar(s: &State, k: &Kit) -> El {
+    let c = &k.c;
+    let open = s.notes.iter().filter(|n| !n.done).count();
+    let header = row()
+        .w_full()
+        .center_y()
+        .justify_between()
+        .px(4.0)
+        .child(text("Notes").font(k.ty.ui_medium).color(c.text_base))
+        .child(text(open.to_string()).font(k.ty.small).color(c.text_faint));
+    let mut list = col().key("notes-list").w_full().grow(1.0).shrink().gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    if s.notes.is_empty() {
+        list = list.child(empty(&format!("{} to add a note", shortcut_label(quick_note::HOTKEY)), k));
+    }
+    for n in sorted_notes(&s.notes) {
+        list = list.child(note_row(n, k));
+    }
+    col().key("sidebar").w_full().h_full().padding(12.0).gap(10.0).child(header).child(list)
+}
+
+fn note_row(n: &Note, k: &Kit) -> El {
+    let c = &k.c;
+    let id = n.id;
+    let check = Checkbox::new(n.done)
+        .label(if n.done { "Mark not done" } else { "Mark done" })
+        .hide_label()
+        .on_toggle(move |s: &mut State| s.toggle_note(id))
+        .build(k)
+        .key(format!("note-done-{id}"));
+    let mut body = text(n.text.clone()).font(k.ty.ui).color(if n.done { c.text_faint } else { c.text_base }).wrap();
+    if n.done {
+        body = body.strike(0, n.text.len(), None);
+    }
+    let delete = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Delete note")
+        .on_press(move |s: &mut State| s.delete_note(id))
+        .build(k)
+        .key(format!("note-delete-{id}"));
+    row()
+        .key(format!("note-{id}"))
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .px(4.0)
+        .py(4.0)
+        .radius(k.radius.sm)
+        .child(el().pt(2.0).child(check))
+        .child(col().grow(1.0).shrink().w(0.0).child(body))
+        .child(delete)
+}
+
+/// "ctrl+n" → "⌃N".
+fn shortcut_label(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|p| match p {
+            "ctrl" => "⌃".to_string(),
+            "alt" | "option" => "⌥".to_string(),
+            "shift" => "⇧".to_string(),
+            "cmd" | "super" => "⌘".to_string(),
+            key => key.to_uppercase(),
+        })
+        .collect()
 }
 
 fn toolbar(s: &State, k: &Kit) -> Toolbar {
@@ -458,6 +527,16 @@ pub fn fixtures() -> Vec<Ticket> {
         t("ENROLY-6190", "Interview invitations respect risk-region config", "Awaiting Release", "In Progress", "Story", false),
         involved,
         t("ENROLY-6938", "Fix typo in deposit reminder email", "Released", "Done", "Bug", false),
+    ]
+}
+
+/// Sample notes for headless scenes and tests.
+pub fn note_fixtures() -> Vec<Note> {
+    let n = |id, text: &str, created_at, done| Note { id, text: text.into(), created_at, done };
+    vec![
+        n(1, "Ask Sam about the ENROLY-6248 rollout window", 1_795_770_000, false),
+        n(2, "Check whether the SITS gateway timeout is per-tenant", 1_795_775_000, false),
+        n(3, "Book 1:1 with Michael", 1_795_760_000, true),
     ]
 }
 

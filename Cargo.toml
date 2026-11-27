@@ -40,6 +40,6 @@ futures-util = "0.3.34"
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
 
-# Spike only (examples/spike_hotkey.rs): Rune has no public global cursor-position query.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Rune has no public global cursor-position query; the quick note box reads it from CoreGraphics.
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes"] }

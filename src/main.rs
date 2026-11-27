@@ -1,15 +1,17 @@
 #![forbid(unsafe_code)]
 
 mod model;
+mod quick_note;
 mod sources;
 mod store;
 mod sync;
 mod view;
 
-use rune::{AppSpec, Chrome, KeyEvent, Tx};
-use rune_kit::shell::PaneState;
+use rune::{App, AppSpec, Chrome, KeyEvent, Tx, WindowOptions, WindowSpec};
+use rune_kit::shell::{self, PaneState};
 
-use crate::model::{PullRequest, Ticket};
+use crate::model::{Note, PullRequest, Ticket};
+use crate::quick_note::QuickNote;
 use crate::sync::{Command, Event, Source};
 
 #[derive(Default)]
@@ -34,6 +36,11 @@ pub struct State {
     pub show_others: bool,
     pub jira: SourceStatus,
     pub github: SourceStatus,
+    pub notes: Vec<Note>,
+    /// Notes now, the calendar below them from M4.
+    pub sidebar: PaneState,
+    /// The UI's own connection, for notes and settings. None in headless runs and tests.
+    db: Option<store::Store>,
     link: Option<sync::Link>,
 }
 
@@ -54,11 +61,42 @@ impl State {
 
     pub fn toggle_show_others(&mut self) {
         self.show_others = !self.show_others;
-        if live()
-            && let Err(e) = store::Store::open(&store::default_path())
-                .and_then(|db| db.set_setting(SHOW_OTHERS, if self.show_others { "true" } else { "false" }))
+        let value = if self.show_others { "true" } else { "false" };
+        self.persist(|db| db.set_setting(SHOW_OTHERS, value));
+    }
+
+    pub fn add_note(&mut self, text: &str) {
+        let now = chrono::Utc::now().timestamp();
+        let next_id = self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let note = match &self.db {
+            Some(db) => match db.add_note(text, now) {
+                Ok(n) => n,
+                Err(e) => return eprintln!("junction: saving note failed: {e}"),
+            },
+            None => Note { id: next_id, text: text.to_string(), created_at: now, done: false },
+        };
+        self.notes.push(note);
+        self.sidebar.set_open(true);
+    }
+
+    pub fn toggle_note(&mut self, id: i64) {
+        let Some(n) = self.notes.iter_mut().find(|n| n.id == id) else { return };
+        n.done = !n.done;
+        let done = n.done;
+        self.persist(|db| db.set_note_done(id, done, chrono::Utc::now().timestamp()));
+    }
+
+    pub fn delete_note(&mut self, id: i64) {
+        self.notes.retain(|n| n.id != id);
+        self.persist(|db| db.delete_note(id));
+    }
+
+    /// Writes through the UI's store connection, when there is one.
+    fn persist(&self, f: impl FnOnce(&store::Store) -> rusqlite::Result<()>) {
+        if let Some(db) = &self.db
+            && let Err(e) = f(db)
         {
-            eprintln!("junction: saving setting failed: {e}");
+            eprintln!("junction: saving failed: {e}");
         }
     }
 
@@ -138,6 +176,9 @@ fn init() -> State {
         show_others: false,
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
+        notes: Vec::new(),
+        sidebar: PaneState::new(260.0).range(200.0, 420.0),
+        db: None,
         link: None,
     };
     if live() {
@@ -145,12 +186,14 @@ fn init() -> State {
             Ok(db) => {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
+                s.notes = db.notes().unwrap_or_default();
                 s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
                 for src in [Source::Jira, Source::GitHub] {
                     let st = db.sync_state(src.store_key()).unwrap_or_default();
                     s.status(src).last_ok = st.last_ok;
                     s.status(src).error = st.last_error;
                 }
+                s.db = Some(db);
             }
             Err(e) => s.jira.error = Some(format!("cache: {e}")),
         }
@@ -183,6 +226,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         s.send(Command::Sync);
         return true;
     }
+    if shell::is_sidebar_toggle(ev) {
+        s.sidebar.toggle();
+        return true;
+    }
     false
 }
 
@@ -190,6 +237,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 fn scene_board(s: &mut State) {
     s.tickets = view::fixtures();
     s.prs = view::pr_fixtures();
+    s.notes = view::note_fixtures();
     s.jira.last_ok = Some(1_795_780_000);
     s.github.last_ok = Some(1_795_780_030);
 }
@@ -217,7 +265,7 @@ fn scene_sign_in(s: &mut State) {
 
 fn main() {
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
-    let spec = AppSpec {
+    let main_spec = AppSpec {
         scenes: &[("board", scene_board), ("detail", scene_detail), ("pr", scene_pr), ("others", scene_others), ("sign-in", scene_sign_in)],
         setup: Some(setup),
         poll: Some(poll),
@@ -225,7 +273,36 @@ fn main() {
         min_size: Some((960.0, 560.0)),
         ..AppSpec::new("Junction", (1480.0, 880.0), init, view::view)
     };
-    rune::App::new(spec).chrome(chrome).run();
+    // Closing the board hides it and keeps the app (and the note hotkey) running; the Dock icon
+    // brings it back.
+    let main_app = App::new(main_spec).chrome(chrome).keep_running();
+    let main_handle = main_app.handle();
+
+    let note_spec = AppSpec::<QuickNote> {
+        scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
+        ..AppSpec::new("Quick note", quick_note::SIZE, || QuickNote::new(None, None), quick_note::view)
+    };
+    let note_app = App::new(note_spec).windowless();
+    let me = note_app.handle();
+    let mut note_app = note_app.init(move || QuickNote::new(Some(me), Some(main_handle))).on_focus(|s, focused, tx| {
+        if !focused {
+            s.dismiss(tx)
+        }
+    });
+    if live() {
+        note_app = note_app.global_shortcut(quick_note::HOTKEY, quick_note::summon);
+    }
+    // Non-activating panel: takes keys without pulling Junction in front, so focus goes back to
+    // the app the note was taken over.
+    let note_options = WindowOptions::launcher_panel();
+
+    rune::run_windows(move |_| {
+        let windows: Vec<rune::AnyWindowSpec> = vec![
+            WindowSpec::from_app("main", main_app).into(),
+            WindowSpec::from_app("note", note_app).configured_options(note_options).into(),
+        ];
+        windows
+    });
 }
 
 #[cfg(test)]
@@ -301,6 +378,31 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.state.show_others);
         assert!(rt.find("ENROLY-7000").is_some());
+    }
+
+    #[test]
+    fn notes_add_toggle_delete_from_the_sidebar() {
+        let mut rt = runtime(scene_board);
+        let before = rt.state.notes.len();
+        rt.update(|s, _| s.add_note("call the bank"));
+        // Let the new row's entrance and the list's shift settle before clicking it.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let id = rt.state.notes.iter().find(|n| n.text == "call the bank").unwrap().id;
+        assert_eq!(rt.state.notes.len(), before + 1);
+        let tap = |rt: &mut Runtime<State>, key: String| {
+            let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("{key} on screen"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        tap(&mut rt, format!("note-done-{id}"));
+        assert!(rt.state.notes.iter().find(|n| n.id == id).unwrap().done);
+        tap(&mut rt, format!("note-delete-{id}"));
+        assert_eq!(rt.state.notes.len(), before);
     }
 
     #[test]
