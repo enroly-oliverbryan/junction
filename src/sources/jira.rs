@@ -1,8 +1,6 @@
 //! Jira via Atlassian's remote MCP server (the same host Claude uses). OAuth 2.1 with dynamic
 //! client registration and PKCE; the token set lives in the Keychain.
 
-use std::time::Duration;
-
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rmcp::{
@@ -15,8 +13,8 @@ use rmcp::{
     },
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use super::oauth;
 use crate::model::Ticket;
 
 const MCP_URL: &str = "https://mcp.atlassian.com/v2/mcp";
@@ -41,49 +39,30 @@ pub fn jql(involved: &[String]) -> String {
     )
 }
 
-pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub use super::oauth::Error;
 
-/// rmcp credential store backed by the platform credential store (Keychain on macOS).
-///
-/// rmcp loads credentials on every request, and each Keychain read of an item can prompt (debug
-/// builds are re-signed on every build, so "Always Allow" doesn't carry over). So the Keychain is
-/// read once per process and written only when the token set changes; the copy in memory serves
-/// the rest.
+/// rmcp credential store backed by the Keychain. rmcp loads credentials on every request;
+/// `oauth::read_secret` serves them from memory after the first read.
 struct KeychainStore;
 
-/// `None`: not read yet. `Some(None)`: read, nothing stored.
-static CACHE: std::sync::Mutex<Option<Option<Vec<u8>>>> = std::sync::Mutex::new(None);
-
-fn keychain_err(e: impl std::fmt::Display) -> AuthError {
+fn store_err(e: impl std::fmt::Display) -> AuthError {
     AuthError::CredentialStoreError(e.to_string())
 }
 
 #[async_trait]
 impl CredentialStore for KeychainStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if cache.is_none() {
-            let found = rune::credentials::Credentials::system().read(KEYCHAIN_SERVICE).map_err(keychain_err)?;
-            *cache = Some(found.map(|c| c.secret().to_vec()));
-        }
-        Ok(cache.as_ref().and_then(|c| c.as_deref()).and_then(|b| serde_json::from_slice(b).ok()))
+        let bytes = oauth::read_secret(KEYCHAIN_SERVICE).map_err(store_err)?;
+        Ok(bytes.and_then(|b| serde_json::from_slice(&b).ok()))
     }
 
     async fn save(&self, creds: StoredCredentials) -> Result<(), AuthError> {
         let bytes = serde_json::to_vec(&creds).map_err(|e| AuthError::InternalError(e.to_string()))?;
-        let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-        if cache.as_ref().and_then(|c| c.as_deref()) == Some(bytes.as_slice()) {
-            return Ok(());
-        }
-        rune::credentials::Credentials::system().write(KEYCHAIN_SERVICE, "oauth", &bytes).map_err(keychain_err)?;
-        *cache = Some(Some(bytes));
-        Ok(())
+        oauth::write_secret(KEYCHAIN_SERVICE, "oauth", &bytes).map_err(store_err)
     }
 
     async fn clear(&self) -> Result<(), AuthError> {
-        rune::credentials::Credentials::system().delete(KEYCHAIN_SERVICE).map_err(keychain_err)?;
-        *CACHE.lock().unwrap_or_else(|p| p.into_inner()) = Some(None);
-        Ok(())
+        oauth::delete_secret(KEYCHAIN_SERVICE).map_err(store_err)
     }
 }
 
@@ -109,34 +88,10 @@ pub async fn sign_in() -> Result<AuthorizationManager, Error> {
             AuthorizationRequest::new(&redirect).with_client_name("Junction").with_scopes(SCOPES.iter().copied()),
         )
         .await?;
-    let url = state.get_authorization_url().await?;
-    std::process::Command::new("open").arg(&url).status()?;
-
-    let callback = tokio::time::timeout(Duration::from_secs(300), wait_for_callback(listener))
-        .await
-        .map_err(|_| "sign-in timed out")??;
+    oauth::open_browser(&state.get_authorization_url().await?)?;
+    let callback = oauth::wait_for_callback(listener, "Jira").await?;
     state.handle_callback_url(&callback).await?;
     Ok(state.into_authorization_manager().ok_or("sign-in did not complete")?)
-}
-
-/// Serves the loopback redirect. Ignores anything that isn't `/callback` (a favicon request, say).
-async fn wait_for_callback(listener: tokio::net::TcpListener) -> Result<String, Error> {
-    loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut buf = vec![0u8; 8192];
-        let n = stream.read(&mut buf).await?;
-        let head = String::from_utf8_lossy(&buf[..n]);
-        let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-        let ok = path.starts_with("/callback");
-        let body = if ok { "Junction is connected to Jira. You can close this tab." } else { "Not found" };
-        let status = if ok { "200 OK" } else { "404 Not Found" };
-        let resp =
-            format!("HTTP/1.1 {status}\r\ncontent-type: text/plain\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-        let _ = stream.write_all(resp.as_bytes()).await;
-        if ok {
-            return Ok(format!("http://127.0.0.1:{REDIRECT_PORT}{path}"));
-        }
-    }
 }
 
 /// A connected MCP session plus the Jira site it reads.
