@@ -154,7 +154,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .frame_inset(8.0)
         .toolbar_in_panel()
         .reduced_motion(cx.is_reduced_motion())
-        .build(&k)
+        .build(&borderless(&k))
+}
+
+/// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
+/// (and uses the token nowhere else), so a transparent one leaves the pane unoutlined. The
+/// panes' own content is built with `k` and keeps its borders.
+fn borderless(k: &Kit) -> Kit {
+    let mut shell = k.clone();
+    shell.c.border_muted = Color::TRANSPARENT;
+    shell
 }
 
 /// Notes on top, today's calendar below.
