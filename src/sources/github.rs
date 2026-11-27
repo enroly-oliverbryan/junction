@@ -15,9 +15,10 @@ const MERGED_DAYS: i64 = 14;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Pull request fields every search needs.
-const FIELDS: &str = "number title url isDraft merged updatedAt headRefName mergeable reviewDecision
+const FIELDS: &str = "number title url isDraft merged updatedAt headRefName baseRefName mergeable reviewDecision
+  latestOpinionatedReviews(first: 30) { nodes { state } }
   author { login }
-  repository { nameWithOwner }";
+  repository { nameWithOwner defaultBranchRef { name } }";
 
 /// The rollup state alone, or with the check suites and commit statuses behind it (to find
 /// CodeRabbit's, and to work out CI without superseded or cancelled runs). Suites, one per workflow
@@ -128,7 +129,43 @@ impl GitHub {
         for (alias, v) in [a, b, c, d] {
             data.insert(alias.to_string(), v);
         }
-        Ok(parse(&Value::Object(data), &self.account, &self.project))
+        let data = Value::Object(data);
+        let mut prs = parse(&data, &self.account, &self.project);
+        self.required_approvals(&mut prs, &default_branches(&data)).await;
+        Ok(prs)
+    }
+
+    /// Fills in each open pull request's required approvals from the repo's branch rules: the
+    /// base branch's, or the default branch's when the base has no review rule (feature env
+    /// branches have none, so GitHub calls one approval "approved" there). Rules that can't be
+    /// read leave 0, and the view falls back to GitHub's review decision.
+    async fn required_approvals(&self, prs: &mut [PullRequest], defaults: &BTreeMap<String, String>) {
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        for pr in prs.iter().filter(|p| !p.merged) {
+            for branch in [Some(&pr.base), defaults.get(&pr.repo)].into_iter().flatten() {
+                let key = (pr.repo.clone(), branch.clone());
+                if !branch.is_empty() && !wanted.contains(&key) {
+                    wanted.push(key);
+                }
+            }
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for (repo, branch) in wanted {
+            let (http, token) = (self.http.clone(), self.token.clone());
+            set.spawn(async move {
+                let count = branch_required_approvals(&http, &token, &repo, &branch).await.unwrap_or(0);
+                ((repo, branch), count)
+            });
+        }
+        let mut rules: BTreeMap<(String, String), u32> = BTreeMap::new();
+        while let Some(Ok((key, count))) = set.join_next().await {
+            rules.insert(key, count);
+        }
+        for pr in prs.iter_mut().filter(|p| !p.merged) {
+            let rule = |branch: &str| rules.get(&(pr.repo.clone(), branch.to_string())).copied().unwrap_or(0);
+            let base = rule(&pr.base);
+            pr.required_approvals = if base > 0 { base } else { defaults.get(&pr.repo).map_or(0, |d| rule(d)) };
+        }
     }
 
     /// One search, as `{ "nodes": [...] }`.
@@ -157,6 +194,49 @@ impl GitHub {
         }
         Ok((alias, v["data"]["s"].clone()))
     }
+}
+
+/// The approvals the rules on `branch` require: the highest `required_approving_review_count`
+/// across its pull request rules (rulesets and branch protection both show here, and anyone who
+/// can read the repo can read them).
+async fn branch_required_approvals(http: &reqwest::Client, token: &str, repo: &str, branch: &str) -> Result<u32, Error> {
+    let res = http
+        .get(format!("https://api.github.com/repos/{repo}/rules/branches/{branch}"))
+        .bearer_auth(token)
+        .header("user-agent", "junction")
+        .header("accept", "application/vnd.github+json")
+        .send()
+        .await?;
+    if !res.status().is_success() {
+        return Err(format!("HTTP {}", res.status()).into());
+    }
+    Ok(required_from_rules(&res.json().await?))
+}
+
+pub fn required_from_rules(rules: &Value) -> u32 {
+    rules
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["type"] == "pull_request")
+        .filter_map(|r| r["parameters"]["required_approving_review_count"].as_u64())
+        .max()
+        .unwrap_or(0) as u32
+}
+
+/// Each repo's default branch, from the searches' nodes.
+fn default_branches(data: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for alias in ["mine", "requested", "reviewed", "merged"] {
+        for n in data[alias]["nodes"].as_array().into_iter().flatten() {
+            if let (Some(repo), Some(branch)) =
+                (n["repository"]["nameWithOwner"].as_str(), n["repository"]["defaultBranchRef"]["name"].as_str())
+            {
+                out.insert(repo.to_string(), branch.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Every search's pull requests, merged by id.
@@ -214,6 +294,11 @@ fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
         review_requested: false,
         ticket_keys: keys,
         review,
+        base: n["baseRefName"].as_str().unwrap_or_default().to_string(),
+        approvals: n["latestOpinionatedReviews"]["nodes"]
+            .as_array()
+            .map_or(0, |r| r.iter().filter(|r| r["state"] == "APPROVED").count() as u32),
+        required_approvals: 0,
         ci,
         coderabbit,
         repo,
@@ -314,6 +399,30 @@ mod tests {
         assert!(theirs.review_requested, "requested survives being seen again under reviewed");
     }
 
+    #[test]
+    fn counts_approvals_and_reads_the_default_branch() {
+        let mut n = node(3, "ENROLY-1: x", "enroly-oliverbryan", "SUCCESS");
+        n["baseRefName"] = json!("feature/oliver3");
+        n["latestOpinionatedReviews"] = json!({"nodes": [{"state": "APPROVED"}, {"state": "COMMENTED"}, {"state": "APPROVED"}]});
+        n["repository"]["defaultBranchRef"] = json!({"name": "master"});
+        let data = json!({"mine": {"nodes": [n]}});
+        let pr = &parse(&data, "enroly-oliverbryan", "ENROLY")[0];
+        assert_eq!((pr.base.as_str(), pr.approvals), ("feature/oliver3", 2));
+        assert_eq!(default_branches(&data).get("enroly/cas-shield").map(String::as_str), Some("master"));
+    }
+
+    #[test]
+    fn required_approvals_are_the_strictest_pull_request_rule() {
+        // As `GET /repos/enroly/cas-shield/rules/branches/master` answers.
+        let rules = json!([
+            {"type": "deletion", "ruleset_id": 1},
+            {"type": "pull_request", "parameters": {"required_approving_review_count": 2}, "ruleset_id": 27635292},
+            {"type": "pull_request", "parameters": {"required_approving_review_count": 1}, "ruleset_id": 3},
+        ]);
+        assert_eq!(required_from_rules(&rules), 2);
+        assert_eq!(required_from_rules(&json!([])), 0, "a feature env branch has no rule");
+    }
+
     fn suite(workflow: &str, created: &str, status: &str, conclusion: Option<&str>) -> Value {
         json!({"status": status, "conclusion": conclusion, "app": {"slug": "github-actions"}, "checkRuns": {"totalCount": 1},
             "workflowRun": {"createdAt": created, "workflow": {"name": workflow}}})
@@ -359,8 +468,8 @@ mod tests {
         let prs = rt.block_on(async { GitHub::new(&account, "ENROLY").unwrap().pull_requests().await.unwrap() });
         for p in &prs {
             println!(
-                "{} mine={} merged={} draft={} ci={:?} review={:?} conflicts={} requested={} cr={:?} keys={:?} needs={:?}",
-                p.id, p.mine, p.merged, p.draft, p.ci, p.review, p.conflicts, p.review_requested, p.coderabbit, p.ticket_keys,
+                "{} mine={} merged={} draft={} ci={:?} review={:?} approvals={}/{} base={} conflicts={} requested={} cr={:?} keys={:?} needs={:?}",
+                p.id, p.mine, p.merged, p.draft, p.ci, p.review, p.approvals, p.required_approvals, p.base, p.conflicts, p.review_requested, p.coderabbit, p.ticket_keys,
                 crate::model::needs_me(p)
             );
         }

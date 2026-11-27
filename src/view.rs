@@ -687,6 +687,27 @@ fn feature_env_links(envs: &[String], k: &Kit) -> Option<El> {
 }
 
 /// CI dot, review decision, and conflicts / draft / merged, on one line.
+/// Changes requested, else approvals against what the repo requires ("1/2 approvals": green
+/// once met, amber part way, red with none), else GitHub's decision when the requirement isn't
+/// known.
+fn review_state(pr: &PullRequest, k: &Kit) -> (String, Color) {
+    let c = &k.c;
+    if pr.review == Review::ChangesRequested {
+        return ("Changes requested".into(), red(k));
+    }
+    if pr.required_approvals > 0 {
+        let (got, need) = (pr.approvals, pr.required_approvals);
+        let color = if got >= need { green(k) } else if got > 0 { amber(k) } else { red(k) };
+        let noun = if need == 1 { "approval" } else { "approvals" };
+        return (format!("{got}/{need} {noun}"), color);
+    }
+    match pr.review {
+        Review::Approved => ("Approved".into(), green(k)),
+        Review::Required => ("Review required".into(), c.text_faint),
+        _ => (String::new(), c.text_faint),
+    }
+}
+
 fn pr_state(pr: &PullRequest, k: &Kit) -> El {
     let c = &k.c;
     let red = red(k);
@@ -701,18 +722,13 @@ fn pr_state(pr: &PullRequest, k: &Kit) -> El {
         Ci::None => (c.text_faint, "No CI"),
     };
     r = r.child(el().size(7.0, 7.0).radius(3.5).fill(ci_color).label(ci_label));
-    let (review, review_color) = match pr.review {
-        Review::Approved => ("Approved", green(k)),
-        Review::ChangesRequested => ("Changes requested", red),
-        Review::Required => ("Review required", c.text_faint),
-        Review::None => ("", c.text_faint),
-    };
+    let (review, review_color) = review_state(pr, k);
     let mut parts: Vec<(String, Color)> = Vec::new();
     if pr.draft {
         parts.push(("Draft".into(), c.text_faint));
     }
     if !review.is_empty() {
-        parts.push((review.into(), review_color));
+        parts.push((review, review_color));
     }
     if pr.conflicts {
         parts.push(("Conflicts".into(), red));
@@ -1029,7 +1045,13 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         mine: true,
         draft: false,
         merged: false,
+        approvals: match review {
+            Review::Approved => 2,
+            _ => 0,
+        },
         review,
+        base: "master".into(),
+        required_approvals: 2,
         ci,
         conflicts: false,
         coderabbit: Some("SUCCESS".into()),
@@ -1043,6 +1065,7 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
     requested.mine = false;
     requested.author = "jamie-lee".into();
     requested.review_requested = true;
+    requested.approvals = 1;
     let mut merged = p(8930, "ENROLY-6190: interview invitations read region config", Ci::Passing, Review::Approved);
     merged.merged = true;
     let mut draft = p(8999, "Spike: cache region lookups", Ci::Pending, Review::None);
@@ -1052,7 +1075,7 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         p(8985, "ENROLY-6268: hide archived tags in bulk apply", Ci::Passing, Review::Approved),
         requested,
         merged,
-        p(8777, "Run migrations in release phases", Ci::Passing, Review::Required),
+        PullRequest { approvals: 1, ..p(8777, "Run migrations in release phases", Ci::Passing, Review::Required) },
         draft,
     ]
 }

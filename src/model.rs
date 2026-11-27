@@ -169,7 +169,19 @@ pub struct PullRequest {
     pub mine: bool,
     pub draft: bool,
     pub merged: bool,
+    /// GitHub's review decision. Approved only means the base branch's rule is met, which on a
+    /// branch without one is any approval: `approvals` against `required_approvals` is the count.
     pub review: Review,
+    /// The branch it merges into.
+    #[serde(default)]
+    pub base: String,
+    /// Approving reviewers (each reviewer's latest review).
+    #[serde(default)]
+    pub approvals: u32,
+    /// Approvals the repo's rules require: the base branch's, or the default branch's when the
+    /// base has no review rule (a feature env branch). 0 when unknown.
+    #[serde(default)]
+    pub required_approvals: u32,
     pub ci: Ci,
     pub conflicts: bool,
     /// CodeRabbit's check conclusion (`SUCCESS`, `NEUTRAL`, ...) when it ran.
@@ -482,6 +494,9 @@ pub fn pr(number: u64, title: &str) -> PullRequest {
         draft: false,
         merged: false,
         review: Review::Required,
+        base: "master".into(),
+        approvals: 0,
+        required_approvals: 2,
         ci: Ci::Passing,
         conflicts: false,
         coderabbit: None,
