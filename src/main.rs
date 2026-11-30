@@ -4,6 +4,7 @@
 mod agent;
 mod agent_live;
 mod chat;
+mod fonts;
 mod login;
 mod model;
 mod quick_note;
@@ -757,6 +758,7 @@ const DEFAULT_SIZE: (f32, f32) = (1480.0, 880.0);
 fn main() {
     // A relaunch by `scripts/install-app` while Junction isn't in front stays behind.
     rune_mac::launch();
+    fonts::declare_weights();
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
@@ -765,10 +767,8 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((960.0, 560.0)),
-        // OpenCode's faces: Inter as a variable font (the chat's in-between weights) and IBM
-        // Plex Mono, which the session view is drawn for.
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
+        fonts: fonts::fonts(),
+        families: fonts::FAMILIES,
         ..AppSpec::new("Junction", size, init, view::view)
     };
     // Closing the board hides it and keeps the app (and the note hotkey) running; the Dock icon
@@ -789,8 +789,8 @@ fn main() {
 
     let note_spec = AppSpec::<QuickNote> {
         scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
+        fonts: fonts::fonts(),
+        families: fonts::FAMILIES,
         ..AppSpec::new("Quick note", quick_note::SIZE, || QuickNote::new(None, None), quick_note::view)
     };
     let note_app = App::new(note_spec).windowless();
