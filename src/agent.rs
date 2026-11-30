@@ -11,7 +11,7 @@ use crate::setup::SettingsTab;
 use crate::settings::ModelChoice;
 use crate::sources::opencode::{Models, StartRequest};
 use crate::sync::Command;
-use crate::view::{button, green, red};
+use crate::view::{button, red};
 
 /// The ticket's agents: recorded sessions, starts in flight and why one failed.
 #[derive(Default)]
@@ -25,6 +25,8 @@ pub struct Agents {
     pub dialog: Option<StartDialog>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
+    /// Live status, requests, the focused transcript and their controls (`agent_live`).
+    pub live: crate::agent_live::AgentLive,
 }
 
 /// What a session recorded before its first prompt went shows when Junction didn't see the
@@ -150,6 +152,7 @@ impl State {
             }
         }
         self.agents.sessions = sessions;
+        self.watch_agents();
     }
 
     pub fn agent_start_failed(&mut self, ticket_key: String, error: String) {
@@ -193,7 +196,7 @@ pub fn sessions(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
         list = list.child(text(format!("Couldn't start: {err}")).font(k.ty.small).color(red(k)).wrap());
     }
     for sess in mine {
-        list = list.child(session_card(sess, k));
+        list = list.child(session_card(s, sess, k));
     }
     Some(list)
 }
@@ -202,21 +205,19 @@ fn card(body: El, k: &Kit) -> El {
     col().w_full().padding(8.0).gap(6.0).radius(k.radius.sm).border(1.0, k.c.border_muted).child(body)
 }
 
-fn session_card(sess: &AgentSession, k: &Kit) -> El {
+fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
     let c = &k.c;
     let place = if sess.worktree { format!("{} · worktree {}", sess.checkout, folder_name(&sess.directory)) } else { sess.checkout.clone() };
-    let (state, color) = match (&sess.error, sess.sent) {
-        (_, true) => ("Started".to_owned(), green(k)),
-        (Some(e), false) => (format!("First prompt didn't send: {e}"), red(k)),
-        (None, false) => ("Sending the first prompt".to_owned(), c.text_muted),
+    let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(text(format!("OpenCode · {place}")).font(k.ty.ui).color(c.text_base).wrap());
+    if sess.sent {
+        return card(body.child(crate::agent_live::live_body(s, sess, k)), k);
+    }
+    let (state, color) = match &sess.error {
+        Some(e) => (format!("First prompt didn't send: {e}"), red(k)),
+        None => ("Sending the first prompt".to_owned(), c.text_muted),
     };
-    let mut body = col()
-        .key(format!("agent-{}", sess.id))
-        .w_full()
-        .gap(4.0)
-        .child(text(format!("OpenCode · {place}")).font(k.ty.ui).color(c.text_base).wrap())
-        .child(text(state).font(k.ty.small).color(color).wrap());
-    if sess.error.is_some() && !sess.sent {
+    body = body.child(text(state).font(k.ty.small).color(color).wrap());
+    if sess.error.is_some() {
         let id = sess.id.clone();
         body = body.child(row().pt(2.0).child(button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key(format!("resend-{}", sess.id))));
     }

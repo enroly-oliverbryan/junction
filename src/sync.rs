@@ -12,8 +12,8 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::opencode;
 use crate::sources::t3::T3;
+use crate::sources::{opencode, opencode_live};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -45,6 +45,8 @@ pub enum Command {
     ResendFirstPrompt(String),
     /// List the service's models (answered with `Event::Models`).
     ListModels,
+    /// For the OpenCode live thread (started on the first one while OpenCode is on).
+    Live(opencode_live::LiveCommand),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +100,7 @@ pub enum Event {
     /// Starting on this ticket failed before there was a session to record.
     AgentStartFailed { ticket_key: String, error: String },
     Models(Result<opencode::Models, String>),
+    Live(opencode_live::LiveEvent),
 }
 
 /// The UI's end of the worker.
@@ -125,6 +128,7 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 t3: None,
                 last_t3_error: None,
                 involved,
+                live: None,
             };
             rt.block_on(worker.run(cmd_rx));
         })
@@ -152,6 +156,8 @@ struct Worker {
     t3: Option<T3>,
     last_t3_error: Option<String>,
     involved: Vec<String>,
+    /// The OpenCode live thread, while OpenCode is on and the UI asked for it.
+    live: Option<opencode_live::Handle>,
 }
 
 impl Worker {
@@ -209,6 +215,7 @@ impl Worker {
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
+                    Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::ListModels) => {
                         let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
                         self.send(Event::Models(models));
@@ -246,6 +253,9 @@ impl Worker {
                             self.check_opencode().await;
                             opencode_tick.reset();
                         }
+                        if !self.settings.opencode && self.live.take().is_some() {
+                            self.send(Event::Live(opencode_live::LiveEvent::Sessions(Vec::new())));
+                        }
                     }
                     None => return, // the UI went away
                 },
@@ -282,6 +292,20 @@ impl Worker {
                 self.fail(Source::GitHub, e.to_string());
             }
         }
+    }
+
+    fn live_command(&mut self, cmd: opencode_live::LiveCommand) {
+        if !self.settings.opencode {
+            return;
+        }
+        let live = self.live.get_or_insert_with(|| {
+            let (out, wake) = (self.out.clone(), self.wake.clone());
+            opencode_live::spawn(move |e| {
+                let _ = out.send(Event::Live(e));
+                wake();
+            })
+        });
+        live.send(cmd);
     }
 
     /// Runs agent work on its own thread with its own store connection: making a worktree can

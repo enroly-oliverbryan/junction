@@ -155,7 +155,7 @@ pub struct Created {
 }
 
 /// The service as a client, and its host (the session's service identity).
-fn connect() -> Result<(Server, String), String> {
+pub(crate) fn connect() -> Result<(Server, String), String> {
     let (http, _) = endpoint();
     let info = probe::info(&http, PROBE_TIMEOUT).map_err(|e| match e {
         RequestError::Status(401) => "OpenCode refused the password in its registration".to_owned(),

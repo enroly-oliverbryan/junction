@@ -77,6 +77,10 @@ impl SessionState {
     }
 }
 
+/// `Session::provider` for an OpenCode session Junction started (`AgentSession`): it links to its
+/// ticket explicitly, and opening it opens the ticket's detail rather than another app.
+pub const OPENCODE: &str = "OpenCode";
+
 /// An OpenCode session Junction started for a ticket (`store`'s `agent_sessions`). The link is
 /// explicit: no title or branch matching as with T3.
 #[derive(Clone, Debug, PartialEq)]

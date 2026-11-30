@@ -6,4 +6,5 @@ pub mod google;
 pub mod jira;
 pub mod oauth;
 pub mod opencode;
+pub mod opencode_live;
 pub mod t3;

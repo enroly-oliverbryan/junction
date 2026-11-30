@@ -107,11 +107,11 @@ pub fn green(k: &Kit) -> Color {
     tone(k, [0.78, 0.14, 150.0], [0.55, 0.14, 150.0])
 }
 
-fn amber(k: &Kit) -> Color {
+pub(crate) fn amber(k: &Kit) -> Color {
     tone(k, [0.82, 0.13, 80.0], [0.62, 0.14, 70.0])
 }
 
-fn blue(k: &Kit) -> Color {
+pub(crate) fn blue(k: &Kit) -> Color {
     tone(k, [0.75, 0.12, 250.0], [0.55, 0.15, 250.0])
 }
 
@@ -129,17 +129,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = crate::theme::kit(&s.settings.look());
     let c = &k.c;
 
-    let board = board(&s.tickets, &s.prs, &s.sessions, s.show_others, &s.settings.columns)
+    let sessions = s.board_sessions();
+    let board = board(&s.tickets, &s.prs, &sessions, s.show_others, &s.settings.columns)
         .into_iter()
         // Scrolls sideways when zoomed in (or narrow) past the columns' minimum width.
         .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
             r.child(column(s, col_, &cards, &k))
         });
-    let main = row()
+    let mut main = row()
         .w_full()
         .h_full()
         .fill(c.bg_base)
         .child(board.w(0.0).grow(1.0).shrink());
+    // The OpenCode chat sits between the board and the ticket's detail, resized from its left
+    // edge. (A nested `SplitView` would reserve a toolbar row it has no toolbar for.)
+    if s.settings.opencode && s.agents.live.pane.is_open() {
+        main = main.child(chat_column(s, &k));
+    }
 
     let inspector = match s.selection() {
         Some(t) => ticket_detail(s, t, &k),
@@ -158,6 +164,40 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::agent::dialog(s, &k, &mut layer);
     rune_kit::root(shell, layer)
+}
+
+/// The chat pane at its width, with a grip on its left edge: dragging left widens it, and
+/// dragging it below half its minimum closes it, as the other panes do.
+fn chat_column(s: &State, k: &Kit) -> El {
+    let pane = &s.agents.live.pane;
+    let grip = el()
+        .key("chat-grip")
+        .role("separator")
+        .label("Resize chat")
+        .range_value(f64::from(pane.width()), f64::from(pane.min_width()), f64::from(pane.max_width()))
+        .w(6.0)
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .cursor(rune::Cursor::ResizeColumn)
+        .fill(Color::TRANSPARENT)
+        .on_drag(|s: &mut State, d: &mut rune::Drag, _: &mut rune::Tx| {
+            let p = &mut s.agents.live.pane;
+            match d.phase {
+                rune::Phase::Down => d.data = p.width(),
+                rune::Phase::Move => p.drag_to(d.data - d.dx),
+                rune::Phase::Up => {}
+            }
+        })
+        .on_double_press(|s: &mut State| s.agents.live.pane.reset_width());
+    col()
+        .key("chat-column")
+        .w(pane.width())
+        .h_full()
+        .shrink()
+        .min_w(0.0)
+        .fill(k.c.bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
+        .child(crate::agent_live::chat_pane(s, k))
+        .child(grip)
 }
 
 /// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
@@ -202,7 +242,8 @@ fn sidebar(s: &State, k: &Kit) -> El {
 /// Sessions that need me but have no ticket on the board. Nothing at all when there are none.
 fn sidebar_sessions(s: &State, k: &Kit) -> El {
     let c = &k.c;
-    let sessions = unlinked_sessions(&s.tickets, &s.sessions);
+    let all = s.board_sessions();
+    let sessions = unlinked_sessions(&s.tickets, &all);
     let error = s.t3.error.as_ref();
     if sessions.is_empty() && error.is_none() {
         return el().key("sessions");
@@ -258,7 +299,7 @@ fn session_row(sess: &Session, k: &Kit) -> El {
     k.interactive(row_)
 }
 
-fn session_color(state: SessionState, k: &Kit) -> Color {
+pub(crate) fn session_color(state: SessionState, k: &Kit) -> Color {
     match state {
         SessionState::WaitingApproval | SessionState::WaitingInput => amber(k),
         SessionState::Failed => red(k),
@@ -268,7 +309,7 @@ fn session_color(state: SessionState, k: &Kit) -> Color {
     }
 }
 
-fn state_dot(state: SessionState, k: &Kit) -> El {
+pub(crate) fn state_dot(state: SessionState, k: &Kit) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(session_color(state, k))
 }
 
@@ -282,12 +323,23 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
-/// Opens the session's thread in T3 Code, or just brings T3 forward when there's no link.
+/// Opens the session's thread in T3 Code, or just brings T3 forward when there's no link. An
+/// OpenCode session opens its ticket's detail and its chat.
 /// `Tx::open_url` only takes http(s) and mailto, so this goes through `open` directly (the
 /// link is one argument, never a shell string).
 fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
     let url = sess.url.clone().filter(|u| u.starts_with("t3code://threads/"));
-    move |_: &mut State| {
+    let opencode = (sess.provider == crate::model::OPENCODE).then(|| (sess.id.clone(), sess.ticket_key.clone()));
+    move |s: &mut State| {
+        if let Some((id, key)) = &opencode {
+            if let Some(key) = key.as_deref().filter(|k| s.tickets.iter().any(|t| t.key == *k))
+                && !(s.selected.as_deref() == Some(key) && s.inspector.is_open())
+            {
+                s.select(key);
+            }
+            s.open_chat(id);
+            return;
+        }
         if !crate::live() {
             return;
         }

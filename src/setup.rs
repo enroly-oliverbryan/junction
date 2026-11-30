@@ -725,6 +725,7 @@ fn opencode_section(s: &State, k: &Kit) -> El {
         .on_toggle(|s: &mut State| {
             s.opencode = None;
             s.update_settings(|st| st.opencode = !st.opencode);
+            s.reset_agent_live();
         })
         .build(k)
         .key("opencode-enabled");

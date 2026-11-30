@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 mod agent;
+mod agent_live;
 mod login;
 mod model;
 mod quick_note;
@@ -183,6 +184,7 @@ impl State {
             self.selected = Some(key.to_string());
             self.inspector.set_open(true);
         }
+        self.sync_agent_focus();
     }
 
     pub fn send(&mut self, cmd: Command) {
@@ -211,6 +213,7 @@ impl State {
             Event::AgentSessions(sessions) => self.got_agent_sessions(sessions),
             Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
             Event::Models(models) => self.got_models(models),
+            Event::Live(e) => self.got_live(e),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -373,6 +376,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
         Err(e) => s.jira.error = Some(format!("cache: {e}")),
     }
     s.refresh_setup();
+    s.watch_agents();
 }
 
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -383,6 +387,8 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
     }
     s.save_pane_widths();
+    // The detail pane opens and closes in several places: focus follows it here too.
+    s.sync_agent_focus();
     let Some(link) = &s.link else { return false };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = !events.is_empty();
@@ -611,6 +617,80 @@ fn scene_agents(s: &mut State) {
     s.agents.starting.push(("ENROLY-6268".into(), "junction, new worktree".into()));
 }
 
+/// A transcript part way through planning, for scenes.
+fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    let tool = |id: &str, name: &str, status: ToolStatus, title: &str| Part::Tool {
+        id: id.into(),
+        name: name.into(),
+        status,
+        title: title.into(),
+        input: serde_json::Value::Null,
+        files: vec![],
+        metadata: serde_json::Value::Null,
+    };
+    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts, ..Assistant::default() });
+    opencode_kit::model::Transcript {
+        session: session.into(),
+        messages: vec![
+            Message::User { id: "msg_1".into(), text: "Read the Jira ticket ENROLY-6268 and this codebase, and come up with a plan.".into() },
+            reply(
+                "msg_2",
+                vec![
+                    Part::Text { text: "I'll start with the ticket, then find where the bulk-apply menu gets its tags.".into() },
+                    tool("t1", "jira_get_issue", ToolStatus::Completed, "ENROLY-6268"),
+                    tool("t2", "grep", ToolStatus::Completed, "bulkApply|archived"),
+                    tool("t3", "read", ToolStatus::Completed, "packages/tags/src/bulk-apply-menu.ts"),
+                    Part::Text {
+                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.".into(),
+                    },
+                    tool("t4", "bash", ToolStatus::Running, "Run the tag service tests"),
+                ],
+            ),
+        ],
+    }
+}
+
+/// ENROLY-6268's agent waiting on approval to run tests, its transcript in focus; another
+/// card's agent asking a question.
+fn scene_agent_live(s: &mut State) {
+    scene_agents(s);
+    s.agents.starting.clear();
+    s.agents.sessions.retain(|a| a.sent);
+    let permission = opencode_kit::model::parse_permission(&serde_json::json!({
+        "id": "per_1", "sessionID": "ses_2", "action": "bash",
+        "resources": ["pnpm --filter @enroly/tags test"],
+        "message": "Run the tag service tests",
+    }))
+    .expect("permission parses");
+    s.agents.live.sessions = vec![sources::opencode_live::LiveSession {
+        id: "ses_2".into(),
+        state: model::SessionState::WaitingApproval,
+        pending: vec![permission],
+        model: Some("openai/gpt-6.2-sol".into()),
+        updated: view::FIXTURE_NOW * 1000,
+        idle: None,
+    }];
+    s.agents.live.online = Some(Ok(()));
+    s.open_chat("ses_2");
+    s.agents.live.transcript = Some(transcript_fixture("ses_2"));
+}
+
+/// The agent asking a question with options.
+fn scene_agent_question(s: &mut State) {
+    scene_agent_live(s);
+    let form = opencode_kit::model::parse_form(&serde_json::json!({"form": {
+        "id": "frm_1", "sessionID": "ses_2", "state": "pending", "title": "Where should archived tags be filtered?",
+        "fields": [{"key": "where", "title": "Filter in", "type": "string", "required": true,
+            "options": [{"value": "menu", "label": "The bulk-apply menu"}, {"value": "service", "label": "TagService.list()"}]}]
+    }}))
+    .expect("form parses");
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::WaitingInput;
+    l.pending = vec![form];
+    s.agents.live.picks.insert("frm_1/where".into(), vec!["menu".into()]);
+}
+
 /// Settings' Connections tab with OpenCode on and no service answering.
 fn scene_opencode_down(s: &mut State) {
     scene_connections(s);
@@ -627,7 +707,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-question", scene_agent_question)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -706,6 +786,41 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"));
         assert!(rt.state.inspector.is_open());
         assert!(rt.find("open-in-jira").is_some());
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn open_chat_opens_the_chat_pane_and_its_grip_resizes_it() {
+        let mut rt = runtime(scene_agents);
+        settle(&mut rt);
+        assert!(rt.find("agent-chat").is_none(), "closed until asked");
+        let (x, y) = rt.find("chat-ses_2").expect("Open chat on the card");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("agent-chat").is_some());
+        assert_eq!(rt.state.agents.live.focused.as_deref(), Some("ses_2"));
+
+        let before = rt.state.agents.live.pane.width();
+        let (x, y) = rt.find("chat-grip").expect("the chat's grip");
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 20.0, y);
+        rt.pointer_move(x - 60.0, y);
+        rt.pointer_up(x - 60.0, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.agents.live.pane.width(), before + 60.0, "dragging left widens it");
+
+        let (x, y) = rt.find("close-chat").expect("the chat's close button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("agent-chat").is_none());
+        assert_eq!(rt.state.agents.live.focused, None);
     }
 
     #[test]
