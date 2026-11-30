@@ -6,12 +6,13 @@ that opencode-rune builds against, which Junction must build against too (one Ru
     scripts/update-opencode-rune <commit>        # a given opencode-rune commit
     scripts/update-opencode-rune --dry-run       # say what would change, change nothing
     scripts/update-opencode-rune --no-verify     # update the pins, skip check, tests and snapshots
-    scripts/update-opencode-rune --install-cli   # also install the rune CLI at the new Rune rev
 
 It points every opencode-rune and Rune pin in Cargo.toml at the new pair, rebuilds the
 `[patch.crates-io]` list from Rune's own at that rev (AGENTS.md, "Depending on Rune"), updates the
-short revs AGENTS.md and OPENCODE.md quote, then runs `rune check` and `cargo test` and renders
-the chat scenes to target/opencode-rune-update/ to compare. A failure leaves the change in place
+short revs AGENTS.md and OPENCODE.md quote, moves Cargo.lock to them, installs the rune CLI at
+the new Rune rev (whenever it's at another, even with the pins already current), then runs
+`rune check` and `cargo test` and renders the chat scenes to target/opencode-rune-update/ to
+compare. A failure leaves the change in place
 to fix; `git checkout Cargo.toml Cargo.lock AGENTS.md OPENCODE.md` undoes it.
 """
 
@@ -120,12 +121,24 @@ def run(cmd, **kw):
     return subprocess.run(cmd, cwd=ROOT, **kw).returncode == 0
 
 
+def install_cli(rune_rev):
+    """The rune CLI at `rune_rev` (AGENTS.md: the CLI matches the dependency), unless it is already."""
+    try:
+        cli = subprocess.run(["rune", "--version"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        cli = ""
+    if rune_rev[:12] in cli:
+        return
+    print(f"Installing the rune CLI at {rune_rev[:7]} (it's {cli.strip() or 'missing'})")
+    if not run(["cargo", "install", "--git", RUNE_URL, "--rev", rune_rev, "rune-cli", "--locked", "--force"]):
+        die("installing the rune CLI failed: see above.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("rev", nargs="?", help="opencode-rune commit or branch (default: dev's latest)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
-    ap.add_argument("--install-cli", action="store_true")
     args = ap.parse_args()
 
     text = CARGO.read_text()
@@ -136,6 +149,8 @@ def main():
     print(f"opencode-rune {old_ocr[:7]} -> {new_ocr[:7]}  {OCR_URL}/compare/{old_ocr[:7]}...{new_ocr[:7]}")
     print(f"rune          {old_rune[:7]} -> {new_rune[:7]}  {RUNE_URL}/compare/{old_rune[:7]}...{new_rune[:7]}")
     if (old_ocr, old_rune) == (new_ocr, new_rune):
+        if not args.dry_run:
+            install_cli(new_rune)
         print("Already up to date.")
         return
 
@@ -158,13 +173,13 @@ def main():
             doc.write_text(d2)
     print("Updated Cargo.toml, AGENTS.md and OPENCODE.md.")
 
-    cli = subprocess.run(["rune", "--version"], capture_output=True, text=True).stdout
-    if new_rune[:12] not in cli:
-        if args.install_cli:
-            run(["cargo", "install", "--git", RUNE_URL, "--rev", new_rune, "rune-cli", "--locked", "--force"])
-        else:
-            print(f"note: the rune CLI is {cli.strip() or 'missing'}; --install-cli installs it at {new_rune[:7]}")
+    install_cli(new_rune)
 
+    # Cargo.lock still names the old revs until a cargo command resolves the manifest again, and
+    # `rune check` reads the lock before running one. `cargo metadata` moves only what the
+    # manifest changed (the Rune and opencode-rune git sources), not crates.io versions.
+    if not run(["cargo", "metadata", "--format-version", "1"], stdout=subprocess.DEVNULL):
+        die("cargo couldn't resolve the new pins: see above.")
     if args.no_verify:
         return
     if not run(["rune", "check"]):
