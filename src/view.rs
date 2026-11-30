@@ -146,7 +146,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => col().key("detail-empty"),
     };
 
-    SplitView::new(main)
+    let shell = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
         .toolbar(toolbar(s, &k))
@@ -154,7 +154,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .frame_inset(8.0)
         .toolbar_in_panel()
         .reduced_motion(cx.is_reduced_motion())
-        .build(&borderless(&k))
+        .build(&borderless(&k));
+    let mut layer = Vec::new();
+    crate::agent::dialog(s, &k, &mut layer);
+    rune_kit::root(shell, layer)
 }
 
 /// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
@@ -800,10 +803,17 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k))
         .child(type_field(t.issue_type.as_deref(), k))
         .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
-        .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k))
-        .child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+        .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k));
+    let mut actions = row().gap(8.0).child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+    if s.settings.opencode {
+        actions = actions.child(crate::agent::start_button(&t.key, k));
+    }
+    pane = pane.child(actions);
     if let Some(envs) = feature_env_links(&feature_envs(s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key))), k) {
         pane = pane.child(envs);
+    }
+    if let Some(agents) = crate::agent::sessions(s, &t.key, k) {
+        pane = pane.child(agents);
     }
 
     let sessions: Vec<&Session> = s.sessions.iter().filter(|x| x.ticket_key.as_deref() == Some(t.key.as_str())).collect();

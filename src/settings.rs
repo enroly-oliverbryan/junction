@@ -27,6 +27,12 @@ pub struct Settings {
     pub t3: bool,
     /// Connect to the local OpenCode service (`sources::opencode`).
     pub opencode: bool,
+    /// Local checkouts an agent can start in, in the order added.
+    pub checkouts: Vec<Checkout>,
+    /// The Start agent dialog's worktree choice, as last started with.
+    pub agent_worktree: bool,
+    /// The Start agent dialog's model, as last started with. None until a start picked one.
+    pub agent_model: Option<ModelChoice>,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
     pub hotkey: String,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -45,6 +51,29 @@ pub struct Settings {
     pub theme: Option<Theme>,
 }
 
+/// A local repository checkout an agent can work in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Checkout {
+    pub name: String,
+    /// Absolute path.
+    pub path: String,
+}
+
+impl Checkout {
+    /// A checkout named after its folder.
+    pub fn at(path: &str) -> Checkout {
+        let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned());
+        Checkout { name, path: path.to_owned() }
+    }
+}
+
+/// An OpenCode model: its provider (`openai`, `claude-agent`, ...) and its id there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub provider: String,
+    pub id: String,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -55,6 +84,9 @@ impl Default for Settings {
             calendar: false,
             t3: false,
             opencode: false,
+            checkouts: Vec::new(),
+            agent_worktree: false,
+            agent_model: None,
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,

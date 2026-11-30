@@ -77,6 +77,29 @@ impl SessionState {
     }
 }
 
+/// An OpenCode session Junction started for a ticket (`store`'s `agent_sessions`). The link is
+/// explicit: no title or branch matching as with T3.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSession {
+    /// OpenCode's session id (`ses_…`), chosen by Junction before the session was created.
+    pub id: String,
+    pub ticket_key: String,
+    /// The OpenCode service's host (`/api/info` hostname) it was started on.
+    pub service: String,
+    /// The checkout's name in Settings when it was started.
+    pub checkout: String,
+    /// Where the session works: the checkout, or the worktree made from it.
+    pub directory: String,
+    pub worktree: bool,
+    pub title: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// The first prompt reached the session.
+    pub sent: bool,
+    /// Why the first prompt didn't send (it can be sent again).
+    pub error: Option<String>,
+}
+
 /// Something on a ticket waiting for me.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need<'a> {

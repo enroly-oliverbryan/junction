@@ -10,7 +10,7 @@ use rune_kit::{
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
-use crate::settings::{Settings, valid_project_key};
+use crate::settings::{Checkout, Settings, valid_project_key};
 use crate::sources::github::{self, Account};
 use crate::sources::google;
 use crate::sources::jira::{self, Site};
@@ -60,6 +60,10 @@ pub struct Form {
     /// greys, which a hex code can't), and its hex field.
     pub theme_hsv: [Hsv; 5],
     pub theme_hex: [TextEdit; 5],
+    /// Each checkout's name field, by its index in `Settings::checkouts`.
+    pub checkout_names: Vec<TextEdit>,
+    /// Why the last folder picked couldn't be added.
+    pub checkout_error: Option<String>,
 }
 
 impl Form {
@@ -79,6 +83,8 @@ impl Form {
             tab: SettingsTab::default(),
             theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
+            checkout_names: checkout_names(settings),
+            checkout_error: None,
         }
         .with_theme(settings.theme.as_ref())
     }
@@ -100,7 +106,46 @@ impl Form {
     }
 }
 
+fn checkout_names(settings: &Settings) -> Vec<TextEdit> {
+    settings.checkouts.iter().map(|c| TextEdit::new(&c.name)).collect()
+}
+
 impl State {
+    /// Adds a picked folder as a checkout, named after it. A folder already there isn't added twice.
+    fn add_checkout(&mut self, path: std::path::PathBuf) {
+        self.form.checkout_error = None;
+        if !path.is_dir() {
+            self.form.checkout_error = Some(format!("{} isn't a folder", path.display()));
+            return;
+        }
+        let path = path.to_string_lossy().into_owned();
+        if self.settings.checkouts.iter().any(|c| c.path == path) {
+            self.form.checkout_error = Some(format!("{path} is already a checkout"));
+            return;
+        }
+        self.update_settings(|s| s.checkouts.push(Checkout::at(&path)));
+        self.form.checkout_names = checkout_names(&self.settings);
+    }
+
+    fn remove_checkout(&mut self, i: usize) {
+        if i < self.settings.checkouts.len() {
+            self.update_settings(|s| {
+                s.checkouts.remove(i);
+            });
+        }
+        self.form.checkout_names = checkout_names(&self.settings);
+    }
+
+    /// Takes checkout `i`'s name field. A blank name goes back to the saved one.
+    fn rename_checkout(&mut self, i: usize) {
+        let Some(edit) = self.form.checkout_names.get(i) else { return };
+        let name = edit.text.trim().to_owned();
+        if !name.is_empty() && i < self.settings.checkouts.len() {
+            self.update_settings(|s| s.checkouts[i].name = name);
+        }
+        self.form.checkout_names = checkout_names(&self.settings);
+    }
+
     /// Changes the settings, saves them and tells the sync worker.
     pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         let before = self.settings.clone();
@@ -698,7 +743,7 @@ fn opencode_section(s: &State, k: &Kit) -> El {
                 .key("opencode-retry"),
         )
     };
-    match &s.opencode {
+    sec = match &s.opencode {
         None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Looking for the OpenCode service", k))),
         Some(Status::Connected { version, url }) => sec.child(note(format!("OpenCode {version} at {url}"), k)),
         Some(Status::Unauthorized { url }) => {
@@ -713,7 +758,53 @@ fn opencode_section(s: &State, k: &Kit) -> El {
             };
             sec.child(note(why, k)).child(note("Start the service, or open OpenCode Desktop, then check again:", k)).child(command("opencode serve --service", k)).child(retry())
         }
+    };
+    sec.child(Divider::horizontal().build(k)).child(checkouts(s, k))
+}
+
+/// The checkouts an agent can start in: a name field, the path and Remove for each, then Add.
+fn checkouts(s: &State, k: &Kit) -> El {
+    let mut list = col()
+        .key("checkouts")
+        .w_full()
+        .gap(10.0)
+        .child(text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one.", k));
+    for (i, c) in s.settings.checkouts.iter().enumerate() {
+        let Some(edit) = s.form.checkout_names.get(i) else { continue };
+        let name = TextInput::new(edit)
+            .label(format!("Name of {}", c.path))
+            .width(Some(180.0))
+            .on_edit(move |s: &mut State| &mut s.form.checkout_names[i])
+            .on_submit(move |s: &mut State, _| s.rename_checkout(i))
+            .on_blur(move |s: &mut State, _| s.rename_checkout(i))
+            .build(k)
+            .key(format!("checkout-name-{i}"));
+        let path = text(c.path.clone()).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).shrink().w(0.0);
+        let remove = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .label(format!("Remove {}", c.name))
+            .help("Remove")
+            .on_press(move |s: &mut State| s.remove_checkout(i))
+            .build(k)
+            .key(format!("checkout-remove-{i}"));
+        list = list.child(row().key(format!("checkout-{i}")).w_full().center_y().gap(12.0).child(name).child(path).child(remove));
     }
+    if let Some(err) = &s.form.checkout_error {
+        list = list.child(error(err.clone(), k));
+    }
+    let add = button("Add checkout")
+        .on_press_tx(|_: &mut State, tx| {
+            let options = rune::FileDialogOptions { title: "Choose a checkout".into(), ..Default::default() };
+            tx.open_folder(options, |s: &mut State, picked, _| match picked {
+                Ok(Some(path)) => s.add_checkout(path),
+                Ok(None) => {}
+                Err(e) => s.form.checkout_error = Some(e.0),
+            });
+        })
+        .build(k)
+        .key("checkout-add");
+    list.child(left(add))
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {

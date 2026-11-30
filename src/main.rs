@@ -1,6 +1,7 @@
 // `login.rs` calls ServiceManagement and allows it there; nothing else may.
 #![deny(unsafe_code)]
 
+mod agent;
 mod login;
 mod model;
 mod quick_note;
@@ -52,6 +53,8 @@ pub struct State {
     pub calendar: SourceStatus,
     /// What the last OpenCode probe found. None until one answered (or while checking again).
     pub opencode: Option<sources::opencode::Status>,
+    /// OpenCode sessions started from tickets, and the Start agent dialog.
+    pub agents: agent::Agents,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     /// Notes on top, today's calendar below.
@@ -205,6 +208,9 @@ impl State {
             }
             Event::GhAccounts(accounts) => self.got_accounts(accounts),
             Event::OpenCode(status) => self.opencode = Some(status),
+            Event::AgentSessions(sessions) => self.got_agent_sessions(sessions),
+            Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
+            Event::Models(models) => self.got_models(models),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -319,6 +325,7 @@ fn init() -> State {
         events: Vec::new(),
         calendar: SourceStatus::default(),
         opencode: None,
+        agents: agent::Agents::default(),
         now: chrono::Utc::now().timestamp(),
         sidebar: PaneState::new(260.0).range(200.0, 420.0),
         framed: false,
@@ -331,6 +338,7 @@ fn init() -> State {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
                 s.notes = db.notes().unwrap_or_default();
+                s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
                 // Yesterday's cached agenda isn't today's.
                 let today = chrono::Local::now().date_naive();
                 s.events = db
@@ -525,7 +533,82 @@ fn scene_connections(s: &mut State) {
     scene_settings(s);
     s.form.tab = setup::SettingsTab::Connections;
     s.settings.opencode = true;
+    s.settings.checkouts = checkout_fixtures();
+    s.form.checkout_names = Form::new(&s.settings).checkout_names;
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+}
+
+/// Checkouts for scenes.
+fn checkout_fixtures() -> Vec<settings::Checkout> {
+    vec![settings::Checkout::at("/Users/oliver/work/cas-shield"), settings::Checkout { name: "junction".into(), path: "/Users/oliver/work/junction".into() }]
+}
+
+/// Models as the service lists them, for scenes; OpenCode last used GPT-6.2 Sol.
+fn model_fixtures() -> sources::opencode::Models {
+    let m = |provider: &str, id: &str, name: &str| sources::opencode::ModelOption { choice: settings::ModelChoice { provider: provider.into(), id: id.into() }, name: name.into() };
+    sources::opencode::Models {
+        list: vec![
+            m("openai", "gpt-6.2-sol", "GPT-6.2 Sol"),
+            m("openai", "gpt-6.2-astra", "GPT-6.2 Astra"),
+            m("claude-agent", "opus", "Opus"),
+            m("claude-agent", "sonnet", "Sonnet"),
+            m("opencode", "big-pickle", "Big Pickle"),
+        ],
+        recent: Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() }),
+    }
+}
+
+/// The detail scene with OpenCode on, two checkouts and the service's models listed.
+fn scene_opencode_detail(s: &mut State) {
+    scene_detail(s);
+    s.settings.opencode = true;
+    s.agents.models = Some(Ok(model_fixtures()));
+    s.settings.checkouts = checkout_fixtures();
+    s.form = Form::new(&s.settings);
+    s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+}
+
+/// The Start agent dialog on ENROLY-6268, notes typed.
+fn scene_start_agent(s: &mut State) {
+    scene_opencode_detail(s);
+    s.open_start_agent("ENROLY-6268");
+    if let Some(d) = &mut s.agents.dialog {
+        d.notes = rune::TextEdit::new("The bulk-apply menu is built in the tag service; leave the catalog page alone.");
+    }
+}
+
+/// The Start agent dialog with its model menu open.
+fn scene_start_agent_models(s: &mut State) {
+    scene_start_agent(s);
+    if let Some(d) = &mut s.agents.dialog {
+        d.open_menu = Some(agent::MODEL_MENU);
+    }
+}
+
+/// The Start agent dialog with no checkouts yet.
+fn scene_start_agent_empty(s: &mut State) {
+    scene_opencode_detail(s);
+    s.settings.checkouts.clear();
+    s.open_start_agent("ENROLY-6268");
+}
+
+/// ENROLY-6268's agents: one started in a worktree, one whose first prompt failed, one starting.
+fn scene_agents(s: &mut State) {
+    scene_opencode_detail(s);
+    let session = |id: &str, worktree: bool, sent: bool, error: Option<&str>| model::AgentSession {
+        id: id.into(),
+        ticket_key: "ENROLY-6268".into(),
+        service: "mac.local".into(),
+        checkout: "cas-shield".into(),
+        directory: if worktree { "/Users/oliver/.local/share/opencode/worktree/brave-otter".into() } else { "/Users/oliver/work/cas-shield".into() },
+        worktree,
+        title: "ENROLY-6268: Tag catalog: hide archived tags from the bulk-apply menu".into(),
+        created_at: view::FIXTURE_NOW,
+        sent,
+        error: error.map(String::from),
+    };
+    s.agents.sessions = vec![session("ses_2", true, true, None), session("ses_1", false, false, Some("OpenCode isn't answering at http://127.0.0.1:4096"))];
+    s.agents.starting.push(("ENROLY-6268".into(), "junction, new worktree".into()));
 }
 
 /// Settings' Connections tab with OpenCode on and no service answering.
@@ -544,7 +627,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

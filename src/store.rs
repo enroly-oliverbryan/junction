@@ -5,10 +5,17 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{CalEvent, Note, PullRequest, Ticket};
+use crate::model::{AgentSession, CalEvent, Note, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
+}
+
+/// An agent session's first prompt, kept so a failed send goes again with the same message id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirstPrompt {
+    pub text: String,
+    pub message_id: String,
 }
 
 /// Last sync outcome for one source.
@@ -30,6 +37,12 @@ impl Store {
             let _ = std::fs::create_dir_all(dir);
         }
         Self::init(Connection::open(path)?)
+    }
+
+    /// Another connection to the same database, for work on its own thread. None in memory.
+    pub fn reopen(&self) -> Option<rusqlite::Result<Store>> {
+        let path = self.conn.path().filter(|p| !p.is_empty())?;
+        Some(Store::open(Path::new(path)))
     }
 
     #[cfg(test)]
@@ -70,6 +83,22 @@ impl Store {
                  source     TEXT PRIMARY KEY,
                  last_ok    INTEGER,
                  last_error TEXT
+             );
+             -- OpenCode sessions started from a ticket. Written once the session exists and
+             -- before its first prompt goes, so a failed send is retried in the same session.
+             CREATE TABLE IF NOT EXISTS agent_sessions (
+                 session_id TEXT PRIMARY KEY,
+                 ticket_key TEXT NOT NULL,
+                 service    TEXT NOT NULL,
+                 checkout   TEXT NOT NULL,
+                 directory  TEXT NOT NULL,
+                 worktree   INTEGER NOT NULL,
+                 title      TEXT NOT NULL,
+                 prompt     TEXT NOT NULL,
+                 message_id TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 sent_at    INTEGER,
+                 error      TEXT
              );",
         )?;
         Ok(Store { conn })
@@ -180,6 +209,63 @@ impl Store {
         Ok(())
     }
 
+    /// Every agent session, newest first.
+    pub fn agent_sessions(&self) -> rusqlite::Result<Vec<AgentSession>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error
+             FROM agent_sessions ORDER BY created_at DESC, session_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AgentSession {
+                id: r.get(0)?,
+                ticket_key: r.get(1)?,
+                service: r.get(2)?,
+                checkout: r.get(3)?,
+                directory: r.get(4)?,
+                worktree: r.get(5)?,
+                title: r.get(6)?,
+                created_at: r.get(7)?,
+                sent: r.get(8)?,
+                error: r.get(9)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Records a session before its first prompt is sent, with that prompt and its message id.
+    pub fn add_agent_session(&self, s: &AgentSession, prompt: &FirstPrompt) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at],
+        )?;
+        Ok(())
+    }
+
+    /// The first prompt as recorded, to send again.
+    pub fn first_prompt(&self, session_id: &str) -> rusqlite::Result<Option<FirstPrompt>> {
+        self.conn
+            .query_row("SELECT prompt, message_id FROM agent_sessions WHERE session_id = ?1", [session_id], |r| {
+                Ok(FirstPrompt { text: r.get(0)?, message_id: r.get(1)? })
+            })
+            .optional()
+    }
+
+    /// A send of the first prompt is under way again: no error until it answers.
+    pub fn clear_first_prompt_error(&self, session_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE agent_sessions SET error = NULL WHERE session_id = ?1", [session_id])?;
+        Ok(())
+    }
+
+    /// The first prompt went (`error` None at `now`), or didn't.
+    pub fn first_prompt_result(&self, session_id: &str, error: Option<&str>, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE agent_sessions SET sent_at = CASE WHEN ?2 IS NULL THEN ?3 ELSE sent_at END, error = ?2 WHERE session_id = ?1",
+            params![session_id, error, now],
+        )?;
+        Ok(())
+    }
+
     pub fn sync_state(&self, source: &str) -> rusqlite::Result<SyncState> {
         Ok(self
             .conn
@@ -247,6 +333,37 @@ mod tests {
         s.set_setting("show_others", "true").unwrap();
         s.set_setting("show_others", "false").unwrap();
         assert_eq!(s.setting("show_others").unwrap().as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn agent_sessions_record_the_first_prompt_and_its_result() {
+        let s = Store::in_memory().unwrap();
+        let session = AgentSession {
+            id: "ses_1".into(),
+            ticket_key: "ENROLY-1".into(),
+            service: "mac.local".into(),
+            checkout: "cas-shield".into(),
+            directory: "/w/cas-shield".into(),
+            worktree: false,
+            title: "ENROLY-1: Fix it".into(),
+            created_at: 10,
+            sent: false,
+            error: None,
+        };
+        let prompt = FirstPrompt { text: "plan ENROLY-1".into(), message_id: "msg_1".into() };
+        s.add_agent_session(&session, &prompt).unwrap();
+        assert_eq!(s.agent_sessions().unwrap(), std::slice::from_ref(&session));
+        assert_eq!(s.first_prompt("ses_1").unwrap(), Some(prompt));
+
+        s.first_prompt_result("ses_1", Some("offline"), 20).unwrap();
+        let failed = &s.agent_sessions().unwrap()[0];
+        assert!(!failed.sent);
+        assert_eq!(failed.error.as_deref(), Some("offline"));
+
+        s.first_prompt_result("ses_1", None, 30).unwrap();
+        let sent = &s.agent_sessions().unwrap()[0];
+        assert!(sent.sent);
+        assert_eq!(sent.error, None);
     }
 
     #[test]

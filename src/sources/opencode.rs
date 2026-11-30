@@ -6,12 +6,22 @@
 
 use std::time::Duration;
 
-use opencode_kit::client::default_server;
+use opencode_kit::client::{Prompt, Server, default_server, message_id, session_id};
 use opencode_kit::local_service::read_local_service;
 use opencode_kit::servers::probe::{self, HttpBase, RequestError};
 
+use opencode_kit::model::ModelRef;
+use serde_json::Value;
+
+use crate::model::{AgentSession, Ticket};
+use crate::settings::{Checkout, ModelChoice};
+use crate::store::FirstPrompt;
+
 /// One probe's budget. The service is local: anything slower is as good as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The first prompt for a ticket: the `/ticket` skill's steps around the ticket.
+const TICKET_PROMPT: &str = include_str!("opencode_ticket.md");
 
 /// What the last `/api/info` probe found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,9 +68,237 @@ fn status(url: &str, registered: bool, info: Result<probe::ServerInfo, RequestEr
     }
 }
 
+/// What "Start agent" asks for.
+#[derive(Clone, Debug)]
+pub struct StartRequest {
+    pub ticket: Ticket,
+    pub checkout: Checkout,
+    /// Work in a new worktree made from the checkout instead of the checkout itself.
+    pub worktree: bool,
+    /// The user's own notes for the agent, possibly empty.
+    pub instructions: String,
+    /// None: the service's default.
+    pub model: Option<ModelChoice>,
+}
+
+/// A model the service offers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelOption {
+    pub choice: ModelChoice,
+    pub name: String,
+}
+
+/// The service's chat models, and the one last used in OpenCode's own apps.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Models {
+    pub list: Vec<ModelOption>,
+    pub recent: Option<ModelChoice>,
+}
+
+impl Models {
+    pub fn has(&self, m: &ModelChoice) -> bool {
+        self.list.iter().any(|o| o.choice == *m)
+    }
+
+    /// What a new start preselects: the model Junction last started with, else the one
+    /// OpenCode last used, when the service still offers it.
+    pub fn default_for(&self, remembered: Option<&ModelChoice>) -> Option<ModelChoice> {
+        remembered.into_iter().chain(self.recent.as_ref()).find(|m| self.has(m)).cloned()
+    }
+}
+
+/// `GET /api/model`, enabled ones only, plus OpenCode's recent model. Blocking.
+pub fn models() -> Result<Models, String> {
+    let (server, _) = connect()?;
+    let v = server.get("/api/model").map_err(|e| format!("listing models: {e}"))?;
+    let recent = std::fs::read_to_string(state_dir().join("opencode/model.json")).ok().and_then(|t| recent_model(&t));
+    Ok(Models { list: parse_models(&v), recent })
+}
+
+/// By provider, so the menu's groups don't repeat; the service's order (newest first) within one.
+fn parse_models(v: &Value) -> Vec<ModelOption> {
+    let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    let mut list: Vec<ModelOption> = items
+        .iter()
+        .filter(|m| m["enabled"].as_bool() != Some(false) && m["type"].as_str().is_none_or(|t| t == "chat"))
+        .filter_map(|m| {
+            let id = m["id"].as_str()?.to_owned();
+            let provider = m["providerID"].as_str()?.to_owned();
+            let name = m["name"].as_str().unwrap_or(&id).to_owned();
+            Some(ModelOption { choice: ModelChoice { provider, id }, name })
+        })
+        .collect();
+    list.sort_by(|a, b| a.choice.provider.cmp(&b.choice.provider));
+    list
+}
+
+/// The first of `model.json`'s `recent`, where OpenCode's apps keep the models last picked.
+fn recent_model(text: &str) -> Option<ModelChoice> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let m = v["recent"].as_array()?.first()?;
+    Some(ModelChoice { provider: m["providerID"].as_str()?.to_owned(), id: m["modelID"].as_str()?.to_owned() })
+}
+
+/// OpenCode's state folder's parent: `XDG_STATE_HOME`, else `~/.local/state`.
+fn state_dir() -> std::path::PathBuf {
+    match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => dir.into(),
+        None => std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".local/state"),
+    }
+}
+
+/// A session that exists on the service, its first prompt not sent yet.
+pub struct Created {
+    pub server: Server,
+    pub session: AgentSession,
+    pub prompt: FirstPrompt,
+}
+
+/// The service as a client, and its host (the session's service identity).
+fn connect() -> Result<(Server, String), String> {
+    let (http, _) = endpoint();
+    let info = probe::info(&http, PROBE_TIMEOUT).map_err(|e| match e {
+        RequestError::Status(401) => "OpenCode refused the password in its registration".to_owned(),
+        _ => format!("OpenCode isn't answering at {}", http.url),
+    })?;
+    let server = Server::anonymous(&http.url);
+    let server = match http.password.as_deref() {
+        Some(p) => server.with_password(p),
+        None => server,
+    };
+    Ok((server, info.hostname.unwrap_or_else(|| "local".into())))
+}
+
+/// Makes the worktree (when asked) and the session, titled after the ticket. Blocking; a
+/// worktree waits for the project's setup script, up to ten minutes.
+pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
+    let (server, service) = connect()?;
+    let directory = if req.worktree {
+        let location = server.resolve_location(&req.checkout.path).map_err(|e| format!("opening {}: {e}", req.checkout.path))?;
+        server.create_worktree(&location.project_id, &location.directory, None).map_err(|e| format!("making a worktree: {e}"))?
+    } else {
+        req.checkout.path.clone()
+    };
+    let id = session_id();
+    let model = req.model.as_ref().map(|m| ModelRef { id: m.id.clone(), provider: m.provider.clone(), variant: String::new() });
+    server.create_session_as(&id, &directory, None, model.as_ref()).map_err(|e| format!("creating the session: {e}"))?;
+    let title = format!("{}: {}", req.ticket.key, req.ticket.summary);
+    // The title is for finding it in OpenCode's own lists; a session without one still works.
+    if let Err(e) = server.rename_session(&id, &title) {
+        eprintln!("junction: naming session {id}: {e}");
+    }
+    let session = AgentSession {
+        id,
+        ticket_key: req.ticket.key.clone(),
+        service,
+        checkout: req.checkout.name.clone(),
+        directory: directory.clone(),
+        worktree: req.worktree,
+        title,
+        created_at: now,
+        sent: false,
+        error: None,
+    };
+    let prompt = FirstPrompt { text: ticket_prompt(&req.ticket, &req.checkout, &directory, req.worktree, &req.instructions), message_id: message_id() };
+    Ok(Created { server, session, prompt })
+}
+
+/// Sends a session's first prompt. Sending it again uses the same message id.
+pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Result<(), String> {
+    let p = Prompt { id: Some(prompt.message_id.clone()), text: prompt.text.clone(), ..Prompt::default() };
+    server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `send_first` to a recorded session, connecting first.
+pub fn resend_first(session: &str, prompt: &FirstPrompt) -> Result<(), String> {
+    let (server, _) = connect()?;
+    send_first(&server, session, prompt)
+}
+
+pub fn ticket_prompt(ticket: &Ticket, checkout: &Checkout, directory: &str, worktree: bool, instructions: &str) -> String {
+    let location = if worktree {
+        format!(
+            "You're in a new git worktree of {} at {directory}, on a detached HEAD. Create a branch for {} before you commit.",
+            checkout.name, ticket.key
+        )
+    } else {
+        format!("You're in the {} checkout at {directory}.", checkout.name)
+    };
+    // The ticket's own text goes in last, so braces in it are never taken for placeholders.
+    let mut text = TICKET_PROMPT
+        .replace("{key}", &ticket.key)
+        .replace("{url}", &ticket.url)
+        .replace("{location}", &location)
+        .replace("{summary}", &ticket.summary)
+        .replace("{description}", ticket.description.as_deref().unwrap_or("(No description.)"));
+    let notes = instructions.trim();
+    if !notes.is_empty() {
+        text.push_str(&format!("\n## My notes\n\nTake these into consideration:\n\n{notes}\n"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choice(provider: &str, id: &str) -> ModelChoice {
+        ModelChoice { provider: provider.into(), id: id.into() }
+    }
+
+    #[test]
+    fn models_list_enabled_chat_models() {
+        let v = serde_json::json!({"data": [
+            {"id": "gpt-6.2-sol", "providerID": "openai", "name": "GPT-6.2 Sol", "type": "chat", "enabled": true},
+            {"id": "opus", "providerID": "claude-agent", "name": "Opus"},
+            {"id": "old", "providerID": "openai", "name": "Old", "enabled": false},
+            {"id": "whisper", "providerID": "openai", "name": "Whisper", "type": "voice"},
+            {"id": "gpt-5.5", "providerID": "openai", "name": "GPT-5.5"},
+        ]});
+        let names: Vec<String> = parse_models(&v).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Opus", "GPT-6.2 Sol", "GPT-5.5"], "grouped by provider, newest first within one");
+    }
+
+    #[test]
+    fn the_recent_model_is_the_first_in_model_json() {
+        let text = r#"{"recent":[{"providerID":"openai","modelID":"gpt-6.2-sol"},{"providerID":"openai","modelID":"gpt-5.5"}]}"#;
+        assert_eq!(recent_model(text), Some(choice("openai", "gpt-6.2-sol")));
+        assert_eq!(recent_model(r#"{"recent":[]}"#), None);
+        assert_eq!(recent_model("nope"), None);
+    }
+
+    #[test]
+    fn the_default_is_the_remembered_model_then_the_recent_one_when_offered() {
+        let option = |c: ModelChoice| ModelOption { name: c.id.clone(), choice: c };
+        let models = Models { list: vec![option(choice("openai", "sol")), option(choice("claude-agent", "opus"))], recent: Some(choice("openai", "sol")) };
+        assert_eq!(models.default_for(Some(&choice("claude-agent", "opus"))), Some(choice("claude-agent", "opus")));
+        assert_eq!(models.default_for(Some(&choice("openai", "gone"))), Some(choice("openai", "sol")), "a remembered model no longer offered");
+        assert_eq!(models.default_for(None), Some(choice("openai", "sol")));
+        let none = Models { recent: Some(choice("openai", "gone")), ..models };
+        assert_eq!(none.default_for(None), None, "never a model the service doesn't offer");
+    }
+
+    #[test]
+    fn the_ticket_prompt_carries_the_ticket_location_and_notes() {
+        let mut t = crate::model::ticket("ENROLY-7", "In Progress", "In Progress");
+        t.summary = "Hide archived tags".into();
+        t.description = Some("### Functional requirements\n\n1. Hide them".into());
+        let checkout = Checkout::at("/w/cas-shield");
+        let p = ticket_prompt(&t, &checkout, "/w/wt/brave-otter", true, "  start with the tag service  ");
+        assert!(p.starts_with("Read the Jira ticket ENROLY-7 ("));
+        assert!(p.contains("new git worktree of cas-shield at /w/wt/brave-otter"));
+        assert!(p.contains("Create a branch for ENROLY-7"));
+        assert!(p.contains("**ENROLY-7: Hide archived tags**"));
+        assert!(p.contains("1. Hide them"));
+        assert!(p.ends_with("start with the tag service\n"));
+        assert!(!p.contains('{'), "every placeholder filled: {p}");
+
+        t.description = None;
+        let p = ticket_prompt(&t, &checkout, "/w/cas-shield", false, " ");
+        assert!(p.contains("You're in the cas-shield checkout at /w/cas-shield."));
+        assert!(p.contains("(No description.)"));
+        assert!(!p.contains("My notes"));
+    }
 
     #[test]
     fn maps_probe_answers() {
@@ -68,6 +306,38 @@ mod tests {
         assert_eq!(status("http://127.0.0.1:4096", true, Ok(ok)), Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
         assert_eq!(status("u", true, Err(RequestError::Status(401))), Status::Unauthorized { url: "u".into() });
         assert!(matches!(status("u", false, Err(RequestError::Transport("refused".into()))), Status::NotRunning { registered: false, .. }));
+    }
+
+    /// Creates and titles a session in this repository, then deletes it without prompting it
+    /// (no agent runs). Needs a running service: `cargo test live_create -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_create_session() {
+        let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
+        ticket.summary = "Junction live test".into();
+        let req = StartRequest { ticket, checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None };
+        let created = create(&req, 0).unwrap();
+        let id = &created.session.id;
+        let info = created.server.get(&format!("/api/session/{id}"));
+        created.server.delete_session(id).unwrap();
+        let info = info.unwrap();
+        let info = info.get("data").unwrap_or(&info);
+        assert_eq!(info["title"], "ENROLY-1: Junction live test");
+        assert_eq!(info["location"]["directory"].as_str().or(info["directory"].as_str()), Some(env!("CARGO_MANIFEST_DIR")), "{info}");
+        assert!(created.prompt.text.contains("ENROLY-1"));
+        assert!(created.prompt.message_id.starts_with("msg_"));
+    }
+
+    /// Needs a running service: `cargo test live_models -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_models() {
+        let models = models().unwrap();
+        for m in &models.list {
+            println!("{}/{}  {}", m.choice.provider, m.choice.id, m.name);
+        }
+        println!("recent: {:?}, default: {:?}", models.recent, models.default_for(None));
+        assert!(!models.list.is_empty());
     }
 
     /// Needs a running service: `cargo test live_opencode -- --ignored --nocapture`.

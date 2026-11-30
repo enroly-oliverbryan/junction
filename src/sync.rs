@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::{CalEvent, PullRequest, Session, Ticket};
+use crate::model::{AgentSession, CalEvent, PullRequest, Session, Ticket};
 use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
@@ -38,6 +38,13 @@ pub enum Command {
     GhAccounts,
     /// Probe the OpenCode service now (answered with `Event::OpenCode`).
     CheckOpenCode,
+    /// Start an OpenCode session on a ticket (answered with `Event::AgentSessions`, or
+    /// `Event::AgentStartFailed`).
+    StartAgent(Box<opencode::StartRequest>),
+    /// Send a recorded session's first prompt again.
+    ResendFirstPrompt(String),
+    /// List the service's models (answered with `Event::Models`).
+    ListModels,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +93,11 @@ pub enum Event {
     GhAccounts(Result<Vec<github::Account>, String>),
     /// What the OpenCode probe found (sent on every probe while OpenCode is on).
     OpenCode(opencode::Status),
+    /// Every recorded agent session, after one was added or its first prompt went (or didn't).
+    AgentSessions(Vec<AgentSession>),
+    /// Starting on this ticket failed before there was a session to record.
+    AgentStartFailed { ticket_key: String, error: String },
+    Models(Result<opencode::Models, String>),
 }
 
 /// The UI's end of the worker.
@@ -195,6 +207,12 @@ impl Worker {
                         self.check_opencode().await;
                         opencode_tick.reset();
                     }
+                    Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
+                    Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
+                    Some(Command::ListModels) => {
+                        let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
+                        self.send(Event::Models(models));
+                    }
                     Some(Command::Settings(next)) => {
                         let prev = std::mem::replace(&mut self.settings, next);
                         let s = &self.settings;
@@ -263,6 +281,26 @@ impl Worker {
                 self.github = None;
                 self.fail(Source::GitHub, e.to_string());
             }
+        }
+    }
+
+    /// Runs agent work on its own thread with its own store connection: making a worktree can
+    /// take minutes, and the other sources keep syncing meanwhile.
+    fn agent_thread(&self, work: impl FnOnce(Result<Store, String>, &dyn Fn(Event)) + Send + 'static) {
+        let (out, wake) = (self.out.clone(), self.wake.clone());
+        let store = match self.store.reopen() {
+            Some(r) => r.map_err(|e| format!("cache: {e}")),
+            None => Err("cache: in memory".into()),
+        };
+        let spawned = std::thread::Builder::new().name("junction-agent".into()).spawn(move || {
+            let emit = |e: Event| {
+                let _ = out.send(e);
+                wake();
+            };
+            work(store, &emit);
+        });
+        if let Err(e) = spawned {
+            eprintln!("junction: agent thread: {e}");
         }
     }
 
@@ -405,6 +443,62 @@ impl Worker {
     fn fail(&self, source: Source, msg: String) {
         let _ = self.store.record_error(source.store_key(), &msg);
         self.send(Event::Failed(source, msg));
+    }
+}
+
+/// Creates the session, records it, then sends its first prompt: a failed send leaves a recorded
+/// session to send to again.
+fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest) {
+    let ticket_key = req.ticket.key.clone();
+    let failed = |error: String| emit(Event::AgentStartFailed { ticket_key: ticket_key.clone(), error });
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    let created = match opencode::create(&req, chrono::Utc::now().timestamp()) {
+        Ok(c) => c,
+        Err(e) => return failed(e),
+    };
+    if let Err(e) = store.add_agent_session(&created.session, &created.prompt) {
+        // Unrecorded, it would run where Junction can't find it again.
+        if let Err(del) = created.server.delete_session(&created.session.id) {
+            eprintln!("junction: removing unrecorded session {}: {del}", created.session.id);
+        }
+        return failed(format!("recording the session: {e}"));
+    }
+    emit_sessions(&store, emit);
+    let sent = opencode::send_first(&created.server, &created.session.id, &created.prompt);
+    first_prompt_result(&store, emit, &created.session.id, sent);
+}
+
+fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return eprintln!("junction: resending to {session}: {e}"),
+    };
+    if let Err(e) = store.clear_first_prompt_error(session) {
+        eprintln!("junction: store write failed: {e}");
+    }
+    let sent = match store.first_prompt(session) {
+        Ok(Some(prompt)) => opencode::resend_first(session, &prompt),
+        Ok(None) => Err("Junction has no record of this session".into()),
+        Err(e) => Err(format!("cache: {e}")),
+    };
+    first_prompt_result(&store, emit, session, sent);
+}
+
+fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent: Result<(), String>) {
+    let error = sent.err();
+    if let Err(e) = store.first_prompt_result(session, error.as_deref(), chrono::Utc::now().timestamp()) {
+        eprintln!("junction: store write failed: {e}");
+    }
+    emit_sessions(store, emit);
+}
+
+fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {
+    match store.agent_sessions() {
+        Ok(all) => emit(Event::AgentSessions(all)),
+        Err(e) => eprintln!("junction: reading agent sessions: {e}"),
     }
 }
 
