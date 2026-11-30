@@ -513,7 +513,7 @@ dependencies = [
 [[package]]
 name = "browser-policy"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "libc",
  "serde_json",
@@ -1530,7 +1530,7 @@ dependencies = [
 [[package]]
 name = "harness-log"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "browser-policy",
  "rune",
@@ -2511,7 +2511,7 @@ dependencies = [
 [[package]]
 name = "net-trust"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "rustls",
  "rustls-native-certs",
@@ -3002,7 +3002,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "opencode-i18n"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "rune-i18n",
  "wasm-bindgen",
@@ -3013,7 +3013,7 @@ dependencies = [
 [[package]]
 name = "opencode-kit"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -3037,7 +3037,7 @@ dependencies = [
 [[package]]
 name = "opencode-runtime"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "http",
  "opencode-i18n",
@@ -3050,7 +3050,7 @@ dependencies = [
 [[package]]
 name = "opencode-search"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "opencode-ui"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "opencode-i18n",
  "opencode-kit",
@@ -4123,7 +4123,7 @@ dependencies = [
 [[package]]
 name = "rune-parts"
 version = "0.0.0"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "rune",
 ]
@@ -4492,7 +4492,7 @@ dependencies = [
 [[package]]
 name = "session-view"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "browser-policy",
  "harness-log",
@@ -5404,7 +5404,7 @@ dependencies = [
 [[package]]
 name = "ureq-web"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode-rune?rev=02e72ebd58ffe0fe5613168efa65d6e45412c524#02e72ebd58ffe0fe5613168efa65d6e45412c524"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
 dependencies = [
  "http",
  "js-sys",

@@ -26,9 +26,9 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "net",
 oauth2 = { version = "5", default-features = false }
 htmd = "0.6.1"
 # OpenCode V2 client (service discovery, HTTP, `/api/event`). Pin to an opencode-rune commit whose Rune rev matches ours.
-opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "02e72ebd58ffe0fe5613168efa65d6e45412c524" }
+opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "11f0e831ee5ff2641a0fcab9aa1231d326b18091" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
-session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "02e72ebd58ffe0fe5613168efa65d6e45412c524" }
+session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "11f0e831ee5ff2641a0fcab9aa1231d326b18091" }
 
 # Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
 [patch.crates-io]
