@@ -8,13 +8,13 @@ hot = ["rune/hot"]
 
 [dependencies]
 # `native-file-dialog`: the folder picker for OpenCode checkouts (`Tx::open_folder`).
-rune = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca", features = ["markdown"] }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e", features = ["markdown"] }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
 # session-view's tuning values (`TimelineHost::knobs`); Junction keeps the defaults.
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
 # OpenCode's fonts (Inter variable, IBM Plex Mono), so the chat's session view draws as in OpenCode.
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
 async-trait = "0.1.92"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "native-tls", "query"] }
@@ -26,23 +26,23 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "net",
 oauth2 = { version = "5", default-features = false }
 htmd = "0.6.1"
 # OpenCode V2 client (service discovery, HTTP, `/api/event`). Pin to an opencode-rune commit whose Rune rev matches ours.
-opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "11f0e831ee5ff2641a0fcab9aa1231d326b18091" }
+opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "645fd7d843d93ef07b23d5a6c73db77c4bf34fc1" }
 # OpenCode Desktop's editor list and launcher (which are installed, open a file in one), for the
 # editor setting that file links in the chat open in.
-opencode-feature-open-in = { git = "https://github.com/anomalyco/opencode-rune", rev = "11f0e831ee5ff2641a0fcab9aa1231d326b18091" }
+opencode-feature-open-in = { git = "https://github.com/anomalyco/opencode-rune", rev = "645fd7d843d93ef07b23d5a6c73db77c4bf34fc1" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
-session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "11f0e831ee5ff2641a0fcab9aa1231d326b18091" }
+session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "645fd7d843d93ef07b23d5a6c73db77c4bf34fc1" }
 
 # Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "17d203e4f5263766a4231e181676bd3ada90186e" }
 
 # No debug info for dependencies, as opencode-rune builds them: session-view's graph otherwise
 # outgrows the linker's compact unwind encoding (`__eh_frame section too large`). Junction's own

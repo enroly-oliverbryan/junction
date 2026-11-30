@@ -11,7 +11,7 @@ Junction is a desktop application that brings together:
 
 Layout:
 
-- `src/` - the app crate (single crate, Rune pinned to `f93467e`)
+- `src/` - the app crate (single crate, Rune pinned to `17d203e`)
   - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `light`, `custom`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`, `settings-models`, `connections`, `opencode-down`, `start-agent`, `start-agent-models`, `start-agent-empty`, `agents`, `agent-live`, `agent-chat`, `agent-custom`, `agent-question`, `delete-agent`; `--window note --scene typed`)
   - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, OpenCode checkouts and whether to start its service, the editor file links open in, code block wrapping in the chat, which OpenCode models the Start agent dialog offers, quick note shortcut, status-to-column overrides, UI zoom, pane widths (the chat's too), custom theme), one JSON row in the store's `settings` table
   - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (theme: Light / Dark / Custom maker, chat: editor and code wrapping, quick note shortcut, columns), Connections (Jira, GitHub, Calendar, OpenCode) and Models (a switch per OpenCode model, by provider; unswitched ones follow OpenCode Desktop's default list, through session-view's model picker)
