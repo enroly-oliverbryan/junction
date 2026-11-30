@@ -480,7 +480,7 @@ fn transcript(t: Option<&Transcript>, k: &Kit) -> El {
             Message::Assistant(a) => {
                 for part in &a.parts {
                     match part {
-                        Part::Text { text: said } if !said.trim().is_empty() => list = list.child(Markdown::new(said.as_str()).build(k)),
+                        Part::Text { text: said } if !said.trim().is_empty() => list = list.child(Markdown::new(said.as_str()).wrap_anywhere(true).build(k)),
                         Part::Tool { name, status, title, .. } => {
                             let line = row()
                                 .w_full()

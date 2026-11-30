@@ -674,7 +674,7 @@ fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
                     tool("t2", "grep", ToolStatus::Completed, "bulkApply|archived"),
                     tool("t3", "read", ToolStatus::Completed, "packages/tags/src/bulk-apply-menu.ts"),
                     Part::Text {
-                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.".into(),
+                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `configuration/lambdas/ts/config/src/routes/helpers/automationReferences.ts`\n- `configuration/lambdas/ts/config/src/routes/get-region-impact/index.ts`".into(),
                     },
                     tool("t4", "bash", ToolStatus::Running, "Run the tag service tests"),
                 ],

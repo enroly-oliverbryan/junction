@@ -894,6 +894,7 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     }
     if let Some(md) = &t.description {
         let body = Markdown::new(md.as_str())
+            .wrap_anywhere(true)
             .on_link_tx(|_: &mut State, url, tx| {
                 let _ = tx.open_url(url);
             })
