@@ -84,10 +84,15 @@ impl State {
     }
 
     fn default_model(&self) -> Option<ModelChoice> {
-        match &self.agents.models {
+        match self.offered_models() {
             Some(Ok(models)) => models.default_for(self.settings.agent_model.as_ref()),
             _ => None,
         }
+    }
+
+    /// The service's models the dialog offers: the ones Settings › Models shows.
+    fn offered_models(&self) -> Option<Result<Models, String>> {
+        self.agents.models.as_ref().map(|r| r.as_ref().map(|m| m.shown(&self.settings.model_visibility)).map_err(Clone::clone))
     }
 
     /// The service listed its models: an open dialog keeps its pick if still offered, else
@@ -95,7 +100,7 @@ impl State {
     pub fn got_models(&mut self, models: Result<Models, String>) {
         self.agents.models = Some(models);
         let fallback = self.default_model();
-        let Some(Ok(models)) = &self.agents.models else { return };
+        let Some(Ok(models)) = self.offered_models() else { return };
         if let Some(d) = &mut self.agents.dialog
             && !d.model.as_ref().is_some_and(|m| models.has(m))
         {
@@ -108,10 +113,12 @@ impl State {
     /// couldn't list any (then its default).
     fn can_start(&self, d: &StartDialog) -> bool {
         let checkout = self.settings.checkouts.iter().any(|c| Some(&c.path) == d.checkout.as_ref());
-        let model = match &self.agents.models {
-            None => false,
-            Some(Ok(m)) if !m.list.is_empty() => d.model.is_some(),
-            Some(_) => true,
+        let model = match (&self.agents.models, self.offered_models()) {
+            (None, _) => false,
+            (_, Some(Ok(m))) if !m.list.is_empty() => d.model.as_ref().is_some_and(|c| m.has(c)),
+            // The service lists models but Settings › Models hides them all.
+            (Some(Ok(all)), _) if !all.list.is_empty() => false,
+            _ => true,
         };
         checkout && model
     }
@@ -197,6 +204,13 @@ impl State {
     fn checkouts_in_settings(&mut self) {
         self.agents.dialog = None;
         self.form.tab = SettingsTab::Connections;
+        self.open_settings();
+    }
+
+    /// From the dialog with every model hidden: Settings › Models.
+    fn models_in_settings(&mut self) {
+        self.agents.dialog = None;
+        self.form.tab = SettingsTab::Models;
         self.open_settings();
     }
 }
@@ -396,14 +410,20 @@ fn model_labels(models: &Models) -> Vec<String> {
 /// The model menu, by provider, or why there isn't one.
 fn model_field(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
     let field = Field::new().label("Model");
-    let models = match &s.agents.models {
+    match &s.agents.models {
         None => return field.control(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(text("Listing models").font(k.ty.ui).color(k.c.text_muted))).build(k),
         Some(Err(e)) => return field.control(text(format!("Couldn't list models: {e}")).font(k.ty.ui).color(red(k)).wrap()).suffix("Starts on OpenCode's default model.").build(k),
         Some(Ok(m)) if m.list.is_empty() => return field.control(text("OpenCode offers no models").font(k.ty.ui).color(k.c.text_muted)).suffix("Starts on OpenCode's default model.").build(k),
-        Some(Ok(m)) => m,
-    };
+        Some(Ok(_)) => {}
+    }
+    let Some(Ok(offered)) = s.offered_models() else { return field.build(k) };
+    let models = &offered;
+    if models.list.is_empty() {
+        let choose = button("Choose models").on_press(|s: &mut State| s.models_in_settings()).build(k).key("choose-models");
+        return field.control(row().gap(10.0).center_y().child(text("Settings › Models hides every model").font(k.ty.ui).color(k.c.text_muted)).child(choose)).build(k);
+    }
     let labels = model_labels(models);
-    let options: Vec<(&str, &str)> = models.list.iter().zip(&labels).map(|(m, l)| (m.choice.provider.as_str(), l.as_str())).collect();
+    let options: Vec<(&str, &str)> = models.list.iter().zip(&labels).map(|(m, l)| (m.group.as_str(), l.as_str())).collect();
     let current = d.model.as_ref().and_then(|c| models.list.iter().position(|m| m.choice == *c)).map(|i| labels[i].as_str());
     let choices: Vec<(String, ModelChoice)> = labels.iter().cloned().zip(models.list.iter().map(|m| m.choice.clone())).collect();
     let picker = Select::grouped(MODEL_MENU, &options)
@@ -512,6 +532,28 @@ mod tests {
         s.agents.dialog = None;
         s.open_start_agent("ENROLY-6268");
         assert_eq!(s.agents.dialog.as_ref().unwrap().model, Some(choice("claude-agent", "opus")));
+    }
+
+    #[test]
+    fn the_dialog_offers_only_the_models_settings_shows() {
+        let mut s = state();
+        s.settings.model_visibility.insert("openai/gpt-6.2-sol".into(), false);
+        s.open_start_agent("ENROLY-6268");
+        let offered = s.offered_models().unwrap().unwrap();
+        let ids: Vec<&str> = offered.list.iter().map(|m| m.choice.id.as_str()).collect();
+        assert_eq!(ids, ["gpt-6.2-astra", "opus", "sonnet", "big-pickle"], "not the hidden one, nor one hidden by default");
+        assert_eq!(s.agents.dialog.as_ref().unwrap().model, None, "OpenCode's recent model is hidden, so nothing's preselected");
+
+        s.settings.model_visibility.insert("openai/gpt-5.6-luna".into(), true);
+        assert!(s.offered_models().unwrap().unwrap().has(&choice("openai", "gpt-5.6-luna")), "a model shown in Settings");
+
+        // Every model hidden: no start, and a way to Settings › Models.
+        s.settings.model_visibility = s.agents.models.as_ref().unwrap().as_ref().unwrap().list.iter().map(|m| (m.key(), false)).collect();
+        s.agents.dialog.as_mut().unwrap().model = Some(choice("claude-agent", "opus"));
+        assert!(!s.can_start(s.agents.dialog.as_ref().unwrap()), "a hidden model doesn't start");
+        s.models_in_settings();
+        assert!(s.agents.dialog.is_none() && s.settings_open);
+        assert_eq!(s.form.tab, SettingsTab::Models);
     }
 
     #[test]

@@ -569,6 +569,16 @@ fn scene_setup(s: &mut State) {
     ]));
 }
 
+/// Settings › Models with the service's models listed and two switched from their default.
+fn scene_settings_models(s: &mut State) {
+    scene_settings(s);
+    s.settings.opencode = true;
+    s.agents.models = Some(Ok(model_fixtures()));
+    s.settings.model_visibility.insert("openai/gpt-6.2-astra".into(), false);
+    s.settings.model_visibility.insert("openai/gpt-5.6-luna".into(), true);
+    s.form.tab = setup::SettingsTab::Models;
+}
+
 fn scene_settings(s: &mut State) {
     scene_board(s);
     s.settings.columns.insert("code review".into(), model::Column::Doing);
@@ -597,14 +607,22 @@ fn checkout_fixtures() -> Vec<settings::Checkout> {
 
 /// Models as the service lists them, for scenes; OpenCode last used GPT-6.2 Sol.
 fn model_fixtures() -> sources::opencode::Models {
-    let m = |provider: &str, id: &str, name: &str| sources::opencode::ModelOption { choice: settings::ModelChoice { provider: provider.into(), id: id.into() }, name: name.into() };
+    let m = |provider: &str, id: &str, name: &str, shown: bool| {
+        let group = match provider {
+            "openai" => "OpenAI",
+            "claude-agent" => "Claude Agent",
+            _ => "OpenCode",
+        };
+        sources::opencode::ModelOption { choice: settings::ModelChoice { provider: provider.into(), id: id.into() }, name: name.into(), group: group.into(), shown_by_default: shown }
+    };
     sources::opencode::Models {
         list: vec![
-            m("openai", "gpt-6.2-sol", "GPT-6.2 Sol"),
-            m("openai", "gpt-6.2-astra", "GPT-6.2 Astra"),
-            m("claude-agent", "opus", "Opus"),
-            m("claude-agent", "sonnet", "Sonnet"),
-            m("opencode", "big-pickle", "Big Pickle"),
+            m("openai", "gpt-6.2-sol", "GPT-6.2 Sol", true),
+            m("openai", "gpt-6.2-astra", "GPT-6.2 Astra", true),
+            m("openai", "gpt-5.6-luna", "GPT-5.6 Luna", false),
+            m("claude-agent", "opus", "Opus", true),
+            m("claude-agent", "sonnet", "Sonnet", true),
+            m("opencode", "big-pickle", "Big Pickle", true),
         ],
         recent: Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() }),
     }
@@ -787,7 +805,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -876,6 +894,36 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    #[test]
+    fn settings_models_switches_hide_and_show_models_and_reset() {
+        let mut rt = runtime(scene_settings_models);
+        settle(&mut rt);
+        let press = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        press(&mut rt, "model-claude-agent/opus");
+        assert_eq!(rt.state.settings.model_visibility.get("claude-agent/opus"), Some(&false), "hidden");
+        press(&mut rt, "model-claude-agent/opus");
+        assert!(!rt.state.settings.model_visibility.contains_key("claude-agent/opus"), "shown again is its default: no switch kept");
+
+        press(&mut rt, "models-all-openai");
+        let openai: Vec<bool> = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.6-luna"].iter().map(|id| rt.state.settings.model_visibility.get(&format!("openai/{id}")).copied().unwrap_or(true)).collect();
+        assert_eq!(openai, [true, true, true], "Show all, as one was hidden");
+        assert_eq!(rt.state.settings.model_visibility.get("openai/gpt-5.6-luna"), Some(&true), "kept: it's hidden by default");
+
+        press(&mut rt, "models-reset");
+        assert!(rt.state.settings.model_visibility.is_empty());
+
+        rt.state.form.model_filter = rune::TextEdit::new("opus");
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(rt.find("model-claude-agent/opus").is_some(), "opus matches");
+        assert!(rt.find("model-openai/gpt-6.2-sol").is_none(), "sol doesn't");
     }
 
     #[test]

@@ -25,15 +25,17 @@ pub enum SettingsTab {
     #[default]
     Customisation,
     Connections,
+    Models,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 2] = [SettingsTab::Customisation, SettingsTab::Connections];
+    const ALL: [SettingsTab; 3] = [SettingsTab::Customisation, SettingsTab::Connections, SettingsTab::Models];
 
     fn label(self) -> &'static str {
         match self {
             SettingsTab::Customisation => "Customisation",
             SettingsTab::Connections => "Connections",
+            SettingsTab::Models => "Models",
         }
     }
 }
@@ -65,6 +67,8 @@ pub struct Form {
     pub checkout_error: Option<String>,
     /// The installed editors, by `open-in` id; None until looked for.
     pub editors: Option<Vec<&'static str>>,
+    /// Settings › Models' filter.
+    pub model_filter: TextEdit,
 }
 
 impl Form {
@@ -86,6 +90,7 @@ impl Form {
             checkout_names: checkout_names(settings),
             checkout_error: None,
             editors: None,
+            model_filter: TextEdit::new(""),
         }
         .with_theme(settings.theme.as_ref())
     }
@@ -225,6 +230,9 @@ impl State {
     pub fn refresh_setup(&mut self) {
         self.send(Command::GhAccounts);
         self.send(Command::DetectEditors);
+        if self.settings.opencode && self.agents.models.is_none() {
+            self.send(Command::ListModels);
+        }
         if self.settings.opencode {
             self.send(Command::CheckOpenCode);
         }
@@ -342,6 +350,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         SettingsTab::Customisation => {
             panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
+        SettingsTab::Models => panel.children(models_sections(s, &k)),
         SettingsTab::Connections => panel
             .child(jira_section(s, &k, &mut layer))
             .child(github_section(s, &k, &mut layer))
@@ -385,6 +394,9 @@ fn tabs(tab: SettingsTab, k: &Kit) -> El {
         .on_pick(|s: &mut State, i, _| {
             s.form.tab = SettingsTab::ALL[i];
             s.form.open = None;
+            if s.form.tab == SettingsTab::Models && s.settings.opencode {
+                s.send(Command::ListModels);
+            }
         })
         .build(k)
         .key("settings-tabs");
@@ -840,6 +852,95 @@ fn editor_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
         .child(wrap)
         .child(note("Each code block's wrap button switches it on its own.", k))
+}
+
+/// Settings › Models: which of the service's models the Start agent dialog offers. One section
+/// to filter them and reset the switches, then one per provider, each model with its switch.
+fn models_sections(s: &State, k: &Kit) -> Vec<El> {
+    use crate::sources::opencode::ModelOption;
+    const ABOUT: &str = "Which of OpenCode's models the Start agent dialog offers. A model you haven't switched follows OpenCode Desktop's default: each provider's newest models, and OpenCode's free ones.";
+    let vis = &s.settings.model_visibility;
+    let intro = section("setup-models", "Models", None, k).child(note(ABOUT, k));
+    let models = match (&s.settings.opencode, &s.agents.models) {
+        (false, _) => return vec![intro.child(note("Turn on OpenCode in Connections to choose its models.", k))],
+        (true, None) => return vec![intro.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Listing OpenCode's models", k)))],
+        (true, Some(Err(e))) => return vec![intro.child(note(format!("Couldn't list OpenCode's models: {e}"), k))],
+        (true, Some(Ok(m))) => &m.list,
+    };
+    let shown = models.iter().filter(|m| m.shown(vis)).count();
+    let filter = TextInput::new(&s.form.model_filter)
+        .label("Filter models")
+        .placeholder("Filter by name or provider")
+        .width(Some(280.0))
+        .on_edit(|s: &mut State| &mut s.form.model_filter)
+        .build(k)
+        .key("model-filter");
+    let mut tools = row().w_full().gap(10.0).center_y().child(filter);
+    if !vis.is_empty() {
+        tools = tools.child(button("Reset to defaults").on_press(|s: &mut State| s.update_settings(|x| x.model_visibility.clear())).build(k).key("models-reset"));
+    }
+    let intro = section("setup-models", "Models", Some((format!("{shown} of {} shown", models.len()), k.c.text_muted)), k)
+        .child(note(ABOUT, k))
+        .child(tools);
+    let query = s.form.model_filter.text.trim().to_lowercase();
+    let matches = |m: &ModelOption| query.is_empty() || [&m.name, &m.choice.id, &m.group].iter().any(|t| t.to_lowercase().contains(&query));
+    let mut out = vec![intro];
+    let mut groups: Vec<(&str, Vec<&ModelOption>)> = Vec::new();
+    for m in models.iter().filter(|m| matches(m)) {
+        match groups.iter_mut().find(|(g, _)| *g == m.group) {
+            Some((_, list)) => list.push(m),
+            None => groups.push((&m.group, vec![m])),
+        }
+    }
+    if groups.is_empty() {
+        out.push(section("setup-models-none", "No models match", None, k));
+    }
+    for (group, list) in groups {
+        let on = list.iter().filter(|m| m.shown(vis)).count();
+        let all_on = on == list.len();
+        let keys: Vec<ModelOption> = list.iter().map(|m| (*m).clone()).collect();
+        let provider = list[0].choice.provider.clone();
+        let bulk = button(if all_on { "Hide all" } else { "Show all" })
+            .on_press(move |s: &mut State| {
+                s.update_settings(|x| {
+                    for m in &keys {
+                        set_model_shown(x, m, !all_on);
+                    }
+                })
+            })
+            .build(k)
+            .key(format!("models-all-{provider}"));
+        let mut sec = section(&format!("setup-models-{provider}"), group, Some((format!("{on} of {} shown", list.len()), k.c.text_muted)), k).child(left(bulk));
+        for m in list {
+            let on = m.shown(vis);
+            let changed = vis.contains_key(&m.key());
+            let model = m.clone();
+            let switch = Switch::new(on)
+                .label(format!("Offer {}", m.name))
+                .hide_label()
+                .on_toggle(move |s: &mut State| s.update_settings(|x| set_model_shown(x, &model, !on)))
+                .build(k)
+                .key(format!("model-{}", m.key()));
+            let mut name = row().gap(8.0).center_y().child(text(m.name.clone()).font(k.ty.ui).color(k.c.text_base));
+            if changed {
+                name = name.child(text("changed").font(k.ty.small).color(k.c.text_faint));
+            }
+            let label = col().grow(1.0).shrink().w(0.0).gap(2.0).child(name).child(text(m.choice.id.clone()).font(k.ty.small).color(k.c.text_faint));
+            sec = sec.child(row().key(format!("model-row-{}", m.key())).w_full().center_y().gap(12.0).child(label).child(switch));
+        }
+        out.push(sec);
+    }
+    out
+}
+
+/// Shows or hides `m` in the Start agent dialog, keeping a switch only where it differs from
+/// the default (so the default can still change under it).
+fn set_model_shown(x: &mut crate::settings::Settings, m: &crate::sources::opencode::ModelOption, shown: bool) {
+    if shown == m.shown_by_default {
+        x.model_visibility.remove(&m.key());
+    } else {
+        x.model_visibility.insert(m.key(), shown);
+    }
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {

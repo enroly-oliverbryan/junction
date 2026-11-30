@@ -37,6 +37,9 @@ pub struct Settings {
     /// The editor file links in the chat open in, by `open-in` app id (`vscode`, `zed`, ...).
     /// None: the system's default app for the file.
     pub editor: Option<String>,
+    /// Settings › Models' switches, by `provider/id`: shown (true) or hidden in the Start agent
+    /// dialog. A model not here follows OpenCode Desktop's default list (`ModelOption::shown`).
+    pub model_visibility: BTreeMap<String, bool>,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
@@ -96,6 +99,7 @@ impl Default for Settings {
             agent_worktree: false,
             agent_model: None,
             editor: None,
+            model_visibility: BTreeMap::new(),
             wrap_code: true,
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),

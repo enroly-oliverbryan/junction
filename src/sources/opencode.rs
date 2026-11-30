@@ -88,6 +88,23 @@ pub struct StartRequest {
 pub struct ModelOption {
     pub choice: ModelChoice,
     pub name: String,
+    /// Its provider's name (`/api/provider`), else the provider's id.
+    pub group: String,
+    /// Shown unless Settings › Models says otherwise: OpenCode Desktop's default list, each
+    /// provider's newest models, OpenCode's free ones and ones with no release date.
+    pub shown_by_default: bool,
+}
+
+impl ModelOption {
+    /// Its key in `Settings::model_visibility`: `provider/id`.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.choice.provider, self.choice.id)
+    }
+
+    /// Whether the Start agent dialog offers it: as Settings › Models switched it, else by default.
+    pub fn shown(&self, visibility: &std::collections::BTreeMap<String, bool>) -> bool {
+        visibility.get(&self.key()).copied().unwrap_or(self.shown_by_default)
+    }
 }
 
 /// The service's chat models, and the one last used in OpenCode's own apps.
@@ -100,6 +117,11 @@ pub struct Models {
 impl Models {
     pub fn has(&self, m: &ModelChoice) -> bool {
         self.list.iter().any(|o| o.choice == *m)
+    }
+
+    /// Only the models Settings › Models shows.
+    pub fn shown(&self, visibility: &std::collections::BTreeMap<String, bool>) -> Models {
+        Models { list: self.list.iter().filter(|m| m.shown(visibility)).cloned().collect(), recent: self.recent.clone() }
     }
 
     /// What a new start preselects: the model Junction last started with, else the one
@@ -122,7 +144,9 @@ pub fn models() -> Result<Models, String> {
             std::thread::sleep(std::time::Duration::from_millis(750));
         }
         let v = server.get("/api/model").map_err(|e| format!("listing models: {e}"))?;
-        list = parse_models(&v);
+        // Only for the providers' names: without them the groups go by id.
+        let providers = server.get("/api/provider").unwrap_or_default();
+        list = parse_models(&v, &providers);
         if !list.is_empty() {
             break;
         }
@@ -131,20 +155,28 @@ pub fn models() -> Result<Models, String> {
     Ok(Models { list, recent })
 }
 
-/// By provider, so the menu's groups don't repeat; the service's order (newest first) within one.
-fn parse_models(v: &Value) -> Vec<ModelOption> {
+/// The enabled chat models, by provider in the service's order (so the menu's groups don't
+/// repeat), the service's order (newest first) within one. Read through session-view's model
+/// picker, as OpenCode Desktop's: its names, its provider names, and which it lists by default;
+/// deprecated models are left out.
+fn parse_models(v: &Value, providers: &Value) -> Vec<ModelOption> {
     let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
-    let mut list: Vec<ModelOption> = items
+    let chat: Vec<Value> = items.into_iter().filter(|m| m["type"].as_str().is_none_or(|t| t == "chat")).collect();
+    let mut picker = session_view::pickers::Pickers::default();
+    picker.load_providers(providers.get("data").unwrap_or(providers));
+    picker.load_models(&Value::Array(chat));
+    let order = |provider: &str| picker.provider_order.iter().position(|p| p == provider).unwrap_or(usize::MAX);
+    let mut list: Vec<ModelOption> = picker
+        .models
         .iter()
-        .filter(|m| m["enabled"].as_bool() != Some(false) && m["type"].as_str().is_none_or(|t| t == "chat"))
-        .filter_map(|m| {
-            let id = m["id"].as_str()?.to_owned();
-            let provider = m["providerID"].as_str()?.to_owned();
-            let name = m["name"].as_str().unwrap_or(&id).to_owned();
-            Some(ModelOption { choice: ModelChoice { provider, id }, name })
+        .map(|m| ModelOption {
+            choice: ModelChoice { provider: m.provider.clone(), id: m.id.clone() },
+            name: m.name.clone(),
+            group: m.group.clone(),
+            shown_by_default: !m.hidden,
         })
         .collect();
-    list.sort_by(|a, b| a.choice.provider.cmp(&b.choice.provider));
+    list.sort_by(|a, b| order(&a.choice.provider).cmp(&order(&b.choice.provider)).then_with(|| a.choice.provider.cmp(&b.choice.provider)));
     list
 }
 
@@ -282,8 +314,34 @@ mod tests {
             {"id": "whisper", "providerID": "openai", "name": "Whisper", "type": "voice"},
             {"id": "gpt-5.5", "providerID": "openai", "name": "GPT-5.5"},
         ]});
-        let names: Vec<String> = parse_models(&v).into_iter().map(|m| m.name).collect();
+        let names: Vec<String> = parse_models(&v, &Value::Null).into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Opus", "GPT-6.2 Sol", "GPT-5.5"], "grouped by provider, newest first within one");
+    }
+
+    #[test]
+    fn models_take_their_providers_names_and_order_and_desktops_default_list() {
+        let day = 24 * 3600 * 1000;
+        let now = chrono::Utc::now().timestamp_millis();
+        let v = serde_json::json!({"data": [
+            {"id": "gpt-6.2-sol", "providerID": "openai", "name": "GPT-6.2 Sol", "family": "gpt-sol", "time": {"released": now - 10 * day}},
+            {"id": "gpt-6.1-sol", "providerID": "openai", "name": "GPT-6.1 Sol", "family": "gpt-sol", "time": {"released": now - 40 * day}},
+            {"id": "gpt-4", "providerID": "openai", "name": "GPT-4", "family": "gpt", "time": {"released": now - 900 * day}},
+            {"id": "big-pickle", "providerID": "opencode", "name": "Big Pickle", "cost": [{"input": 0, "output": 0}], "time": {"released": now - 900 * day}},
+            {"id": "gone", "providerID": "openai", "name": "Gone", "status": "deprecated"},
+        ]});
+        let providers = serde_json::json!({"data": [{"id": "opencode", "name": "OpenCode"}, {"id": "openai", "name": "OpenAI"}]});
+        let list = parse_models(&v, &providers);
+        let rows: Vec<(&str, &str, bool)> = list.iter().map(|m| (m.group.as_str(), m.choice.id.as_str(), m.shown_by_default)).collect();
+        assert_eq!(
+            rows,
+            [("OpenCode", "big-pickle", true), ("OpenAI", "gpt-6.2-sol", true), ("OpenAI", "gpt-6.1-sol", false), ("OpenAI", "gpt-4", false)],
+            "the providers' order; a family's newest and the free ones shown; deprecated ones gone"
+        );
+        let mut visibility = std::collections::BTreeMap::new();
+        visibility.insert("openai/gpt-4".to_owned(), true);
+        visibility.insert("opencode/big-pickle".to_owned(), false);
+        let shown: Vec<&str> = list.iter().filter(|m| m.shown(&visibility)).map(|m| m.choice.id.as_str()).collect();
+        assert_eq!(shown, ["gpt-6.2-sol", "gpt-4"], "Settings › Models' switches win");
     }
 
     #[test]
@@ -296,7 +354,7 @@ mod tests {
 
     #[test]
     fn the_default_is_the_remembered_model_then_the_recent_one_when_offered() {
-        let option = |c: ModelChoice| ModelOption { name: c.id.clone(), choice: c };
+        let option = |c: ModelChoice| ModelOption { name: c.id.clone(), group: c.provider.clone(), shown_by_default: true, choice: c };
         let models = Models { list: vec![option(choice("openai", "sol")), option(choice("claude-agent", "opus"))], recent: Some(choice("openai", "sol")) };
         assert_eq!(models.default_for(Some(&choice("claude-agent", "opus"))), Some(choice("claude-agent", "opus")));
         assert_eq!(models.default_for(Some(&choice("openai", "gone"))), Some(choice("openai", "sol")), "a remembered model no longer offered");
@@ -362,7 +420,7 @@ mod tests {
     fn live_models() {
         let models = models().unwrap();
         for m in &models.list {
-            println!("{}/{}  {}", m.choice.provider, m.choice.id, m.name);
+            println!("{}  {}/{}  {}", if m.shown_by_default { "shown " } else { "hidden" }, m.choice.provider, m.choice.id, m.name);
         }
         println!("recent: {:?}, default: {:?}", models.recent, models.default_for(None));
         assert!(!models.list.is_empty());
