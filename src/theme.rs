@@ -191,6 +191,12 @@ impl Look {
 fn neutral(dark: bool) -> Kit {
     let mut k = Kit::neutral(dark);
     k.c.border_focus = k.c.bg_accent;
+    if !dark {
+        // The light kit's `layer_04` (an off switch's track, rune-kit's only use of it) is near
+        // white with no border or shadow, so an off switch vanishes on a white pane. Step it
+        // towards the text as a custom theme does.
+        k.c.layer_04 = mix(k.c.layer_01, k.c.text_base, 0.13);
+    }
     k
 }
 
@@ -216,6 +222,13 @@ mod tests {
         assert!(kit(&Look::Dark).dark);
         assert!(!kit(&Look::Light).dark);
         assert_eq!(kit(&Look::Light).c.bg_base, Kit::neutral(false).c.bg_base);
+    }
+
+    #[test]
+    fn an_off_switch_shows_on_a_light_card() {
+        let c = kit(&Look::Light).c;
+        let (track, card) = (c.layer_04.luminance(), c.layer_01.luminance());
+        assert!((card + 0.05) / (track + 0.05) > 1.2, "track {track} on card {card}");
     }
 
     #[test]
