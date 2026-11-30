@@ -38,8 +38,10 @@ which column each Jira status goes in.
 Run `scripts/install-app` again after pulling to rebuild; it replaces the installed app and
 relaunches it if it's running. Turn on launch at login from the app menu: Junction > Open at Login.
 
-Without the signing identity the app is signed ad hoc, and macOS asks for Keychain access again
-after every rebuild.
+Without the signing identity the app is signed ad hoc, and macOS sees every rebuild as a new app.
+Sign-ins are kept in your Keychain through Apple's `security` tool (as `gh` keeps its tokens), so
+a rebuild doesn't ask for Keychain access again. The first run after updating from an older
+Junction asks once per saved sign-in, to move it.
 
 ## Develop
 

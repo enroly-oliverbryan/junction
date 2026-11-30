@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates "Junction Dev", a self-signed code-signing identity in the login keychain, for
-# scripts/install-app. A stable signature keeps Keychain "Always Allow" answers across rebuilds.
+# scripts/install-app. A stable signature lets macOS see every rebuild as the same app.
 # macOS asks for your password to trust the certificate. Run once per Mac.
 set -euo pipefail
 name="Junction Dev"

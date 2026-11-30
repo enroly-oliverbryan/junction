@@ -10,10 +10,8 @@ use tokio::net::TcpListener;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// Keychain reads by service. Each read of an item can prompt (debug builds are re-signed on
-/// every build, so "Always Allow" doesn't carry over), and some callers read per request, so
-/// each item is read once per process and written only when it changes. `None` in the map:
-/// read, nothing stored.
+/// Keychain reads by service, once per process (some callers read per request), written only
+/// when they change. `None` in the map: read, nothing stored.
 static CACHE: Mutex<Option<HashMap<String, Option<Vec<u8>>>>> = Mutex::new(None);
 
 pub fn read_secret(service: &str) -> Result<Option<Vec<u8>>, Error> {
@@ -22,8 +20,7 @@ pub fn read_secret(service: &str) -> Result<Option<Vec<u8>>, Error> {
     if let Some(v) = cache.get(service) {
         return Ok(v.clone());
     }
-    let found = rune::credentials::Credentials::system().read(service).map_err(|e| e.to_string())?;
-    let v = found.map(|c| c.secret().to_vec());
+    let v = keychain::read(service)?;
     cache.insert(service.to_string(), v.clone());
     Ok(v)
 }
@@ -34,15 +31,123 @@ pub fn write_secret(service: &str, account: &str, bytes: &[u8]) -> Result<(), Er
     if cache.get(service).and_then(|v| v.as_deref()) == Some(bytes) {
         return Ok(());
     }
-    rune::credentials::Credentials::system().write(service, account, bytes).map_err(|e| e.to_string())?;
+    keychain::write(service, account, bytes)?;
     cache.insert(service.to_string(), Some(bytes.to_vec()));
     Ok(())
 }
 
 pub fn delete_secret(service: &str) -> Result<(), Error> {
-    rune::credentials::Credentials::system().delete(service).map_err(|e| e.to_string())?;
+    keychain::delete(service)?;
     CACHE.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(service.to_string(), None);
     Ok(())
+}
+
+/// Junction's secrets in the login Keychain, written and read by Apple's `security` tool, as
+/// `gh` keeps its tokens (go-keyring). An item the tool makes trusts the tool, in partition
+/// `apple-tool:`, so no build of Junction ever needs to be let in: items Junction made itself got
+/// a `cdhash:` partition (a build without an Apple Team ID has no stabler one), so each new build
+/// asked for the login password, once per item. The tool takes the secret on stdin (`-i`), in
+/// hex, never in its arguments.
+///
+/// The items are named `<service>.v2`, apart from the ones Junction made, so the tool never
+/// touches an old item (that would prompt for the tool). An old item is read once through the
+/// Keychain API (its last prompt), moved to the new name, and deleted. Tests and headless runs use
+/// Rune's in-memory store instead.
+mod keychain {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    use super::Error;
+
+    const TOOL: &str = "/usr/bin/security";
+    /// `security`'s exit status for an item that isn't there.
+    const NOT_FOUND: i32 = 44;
+
+    pub(super) fn name(service: &str) -> String {
+        format!("{service}.v2")
+    }
+
+    pub fn read(service: &str) -> Result<Option<Vec<u8>>, Error> {
+        if !crate::live() {
+            return Ok(memory().read(service).map_err(|e| e.to_string())?.map(|c| c.secret().to_vec()));
+        }
+        if let Some(v) = find(&name(service))? {
+            return Ok(Some(v));
+        }
+        migrate(service)
+    }
+
+    pub fn write(service: &str, account: &str, bytes: &[u8]) -> Result<(), Error> {
+        if !crate::live() {
+            return Ok(memory().write(service, account, bytes).map_err(|e| e.to_string())?);
+        }
+        write_item(service, account, bytes)
+    }
+
+    pub(super) fn write_item(service: &str, account: &str, bytes: &[u8]) -> Result<(), Error> {
+        // `find-generic-password -w` prints text as it is (else in hex), so only text goes in.
+        if std::str::from_utf8(bytes).is_err() || bytes.iter().any(u8::is_ascii_control) {
+            return Err("a Keychain secret must be one line of text".into());
+        }
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let command = format!("add-generic-password -U -s \"{}\" -a \"{account}\" -X {hex}\n", name(service));
+        let mut child = Command::new(TOOL).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+        child.stdin.take().ok_or("no stdin")?.write_all(command.as_bytes())?;
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            return Err(format!("saving to the Keychain: {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim()).into());
+        }
+        Ok(())
+    }
+
+    pub fn delete(service: &str) -> Result<(), Error> {
+        if !crate::live() {
+            return Ok(memory().delete(service).map_err(|e| e.to_string())?);
+        }
+        delete_item(service)
+    }
+
+    pub(super) fn delete_item(service: &str) -> Result<(), Error> {
+        let out = Command::new(TOOL).args(["delete-generic-password", "-s", &name(service)]).output()?;
+        match out.status.code() {
+            Some(0 | NOT_FOUND) => Ok(()),
+            _ => Err(format!("removing from the Keychain: {}", String::from_utf8_lossy(&out.stderr).trim()).into()),
+        }
+    }
+
+    pub(super) fn find(item: &str) -> Result<Option<Vec<u8>>, Error> {
+        let out = Command::new(TOOL).args(["find-generic-password", "-s", item, "-w"]).output()?;
+        match out.status.code() {
+            Some(0) => {
+                let mut v = out.stdout;
+                if v.last() == Some(&b'\n') {
+                    v.pop();
+                }
+                Ok(Some(v))
+            }
+            Some(NOT_FOUND) => Ok(None),
+            _ => Err(format!("reading the Keychain: {}", String::from_utf8_lossy(&out.stderr).trim()).into()),
+        }
+    }
+
+    /// An item an earlier Junction made: read (it may prompt, a last time), written under the
+    /// new name, and deleted (the same build, now let in, deletes it without asking).
+    fn migrate(service: &str) -> Result<Option<Vec<u8>>, Error> {
+        let old = rune::credentials::Credentials::system();
+        let Some(found) = old.read(service).map_err(|e| e.to_string())? else { return Ok(None) };
+        let bytes = found.secret().to_vec();
+        write_item(service, found.account(), &bytes)?;
+        if let Err(e) = old.delete(service) {
+            eprintln!("junction: removing the old Keychain item {service}: {e}");
+        }
+        Ok(Some(bytes))
+    }
+
+    /// One in-memory store for the process: tests never touch the real Keychain.
+    fn memory() -> rune::credentials::Credentials {
+        static STORE: std::sync::OnceLock<rune::credentials::Credentials> = std::sync::OnceLock::new();
+        STORE.get_or_init(rune::credentials::Credentials::memory).clone()
+    }
 }
 
 pub fn open_browser(url: &str) -> Result<(), Error> {
@@ -112,6 +217,29 @@ fn percent_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The real round trip through `security`, under a scratch name (deleted after):
+    /// `cargo test live_keychain -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_keychain_round_trip_through_the_security_tool() {
+        use super::keychain::{delete_item, find, name, write_item};
+        let service = format!("dev.junction.test-{}", std::process::id());
+        let secret = br#"{"refresh_token":"a b \"quoted\""}"#;
+        write_item(&service, "test", secret).unwrap();
+        assert_eq!(find(&name(&service)).unwrap().as_deref(), Some(&secret[..]));
+        delete_item(&service).unwrap();
+        assert_eq!(find(&name(&service)).unwrap(), None);
+        delete_item(&service).expect("deleting what isn't there is fine");
+    }
+
+    #[test]
+    fn tests_keep_secrets_in_memory() {
+        super::write_secret("dev.junction.memory-test", "a", b"one").unwrap();
+        assert_eq!(super::keychain::read("dev.junction.memory-test").unwrap().as_deref(), Some(&b"one"[..]));
+        super::delete_secret("dev.junction.memory-test").unwrap();
+        assert_eq!(super::keychain::read("dev.junction.memory-test").unwrap(), None);
+    }
+
     use super::*;
 
     #[test]

@@ -3,7 +3,7 @@
 # scripts/mac-app, which swaps the bundle in place and relaunches a running copy.
 #
 # Signs with MAC_APP_SIGN, else the self-signed "Junction Dev" identity in the login keychain,
-# so the signature stays stable across rebuilds and Keychain "Always Allow" answers stick.
+# so the signature stays stable across rebuilds and macOS sees each one as the same app.
 # With neither, the bundle is signed ad hoc, which macOS treats as a new app every build.
 # Extra arguments go to mac-app (e.g. --wait-idle 30).
 set -euo pipefail
@@ -25,7 +25,7 @@ if [[ -z "${MAC_APP_SIGN:-}" ]] && security find-identity -v -p codesigning | gr
   export MAC_APP_SIGN="Junction Dev"
 fi
 if [[ -z "${MAC_APP_SIGN:-}" ]]; then
-  echo "install-app: no signing identity; signing ad hoc (Keychain prompts after every rebuild)." >&2
+  echo "install-app: no signing identity; signing ad hoc (macOS sees every rebuild as a new app)." >&2
   echo "install-app: run scripts/create-signing-identity once to fix that." >&2
 fi
 
