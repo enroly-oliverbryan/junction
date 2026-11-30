@@ -54,7 +54,6 @@ pub struct Form {
     /// None until `gh` answered.
     pub accounts: Option<Result<Vec<Account>, String>>,
     pub hotkey: ShortcutRecorderState,
-    pub t3_installed: bool,
     pub tab: SettingsTab,
     /// The theme maker's colours by `Role`: what each picker shows (it keeps the hue through
     /// greys, which a hex code can't), and its hex field.
@@ -79,7 +78,6 @@ impl Form {
             sites: Vec::new(),
             accounts: None,
             hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
-            t3_installed: false,
             tab: SettingsTab::default(),
             theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
@@ -220,14 +218,13 @@ impl State {
         self.refresh_setup();
     }
 
-    /// What setup shows that isn't pushed by the worker: `gh`'s accounts, T3, the Google client.
+    /// What setup shows that isn't pushed by the worker: `gh`'s accounts, OpenCode, the Google client.
     pub fn refresh_setup(&mut self) {
         self.send(Command::GhAccounts);
         if self.settings.opencode {
             self.send(Command::CheckOpenCode);
         }
         if crate::live() {
-            self.form.t3_installed = crate::sources::t3::installed();
             self.form.google_client = google::client_id();
         }
     }
@@ -308,7 +305,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     let first_run = !s.settings.ready();
     let (title, intro) = if first_run {
-        ("Set up Junction", "Junction needs Jira and GitHub. Calendar, T3 Code and OpenCode are optional, and everything here can be changed later in Settings.")
+        ("Set up Junction", "Junction needs Jira and GitHub. Calendar and OpenCode are optional, and everything here can be changed later in Settings.")
     } else {
         ("Settings", "Changes apply straight away.")
     };
@@ -345,7 +342,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(jira_section(s, &k, &mut layer))
             .child(github_section(s, &k, &mut layer))
             .child(calendar_section(s, &k))
-            .child(t3_section(s, &k))
             .child(opencode_section(s, &k)),
     };
     page = page.child(panel);
@@ -679,37 +675,6 @@ fn calendar_section(s: &State, k: &Kit) -> El {
 fn short_client(id: &str) -> String {
     let head: String = id.chars().take(12).collect();
     if id.chars().count() <= 12 { head } else { format!("{head}…") }
-}
-
-fn t3_section(s: &State, k: &Kit) -> El {
-    let state = if !s.settings.t3 {
-        Some(("Off".into(), k.c.text_faint))
-    } else if s.t3.error.is_some() {
-        Some(("Error".into(), crate::view::red(k)))
-    } else {
-        Some(("On".into(), crate::view::green(k)))
-    };
-    let on = Switch::new(s.settings.t3)
-        .label("Link T3 Code sessions to tickets")
-        .disabled(!s.form.t3_installed && !s.settings.t3)
-        .on_toggle(|s: &mut State| s.update_settings(|st| st.t3 = !st.t3))
-        .build(k)
-        .key("t3-enabled");
-    let mut sec = section("setup-t3", "T3 Code", state, k).child(on);
-    sec = sec.child(note(
-        if s.form.t3_installed {
-            "Reads T3 Code's sessions from ~/.t3 on this Mac. Sessions waiting on you move their ticket to Needs me."
-        } else {
-            "T3 Code isn't installed on this Mac (no ~/.t3/userdata/statev2.sqlite)."
-        },
-        k,
-    ));
-    if let Some(err) = &s.t3.error
-        && s.settings.t3
-    {
-        sec = sec.child(error(err.clone(), k));
-    }
-    sec
 }
 
 fn opencode_section(s: &State, k: &Kit) -> El {

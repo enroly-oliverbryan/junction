@@ -6,7 +6,7 @@ Junction is a desktop application that brings together:
 
 - Jira
 - GitHub PRs
-- T3 Code / Claude sessions
+- OpenCode agent sessions, started from tickets
 - Google Calendar
 
 Layout:
@@ -14,9 +14,9 @@ Layout:
 - `src/` - the app crate (single crate, Rune pinned to `f93467e`)
   - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `light`, `custom`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`, `connections`, `opencode-down`, `start-agent`, `start-agent-models`, `start-agent-empty`, `agents`, `agent-live`, `agent-question`; `--window note --scene typed`)
   - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, OpenCode checkouts, quick note shortcut, status-to-column overrides, UI zoom, pane widths, custom theme), one JSON row in the store's `settings` table
-  - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (theme: Light / Dark / Custom maker, quick note shortcut, columns) and Connections (Jira, GitHub, Calendar, T3, OpenCode)
+  - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (theme: Light / Dark / Custom maker, quick note shortcut, columns) and Connections (Jira, GitHub, Calendar, OpenCode)
   - `agent.rs` - starting OpenCode agents from a ticket: the Start agent dialog (checkout from `Settings::checkouts`, model, optional worktree, notes; the model and worktree choices are remembered in `Settings`) and the ticket's agent sessions in its detail pane
-  - `agent_live.rs` - the live side of OpenCode sessions: board status (beside T3's sessions, `State::board_sessions`), approvals, questions and Stop on the ticket's detail, and the chat pane (transcript and reply box) that `view.rs` puts between the board and the detail
+  - `agent_live.rs` - the live side of OpenCode sessions: board status (`State::board_sessions`, as `model::Session`s), approvals, questions and Stop on the ticket's detail, and the chat pane (transcript and reply box) that `view.rs` puts between the board and the detail
   - `view.rs` - the main window: sidebar (notes, unlinked sessions, today's calendar), toolbar, columns, detail pane (rune-kit `SplitView`)
   - `theme.rs` - themes: `Appearance` Dark / Light (rune-kit's neutral kits) or Custom, a `Theme` of five colours (window, panel, card, text, accent) built on `Kit::from_palette`. Every window builds its `Kit` with `theme::kit(..)`; Junction's own status colours (`view::red`, `green`, ...) take the kit so they read on light themes too
   - `quick_note.rs` - the global-hotkey note panel (non-activating, placed at the cursor)
@@ -24,15 +24,14 @@ Layout:
   - `model.rs` - normalised items and the status-to-column mapping
   - `store.rs` - SQLite cache at `~/Library/Application Support/Junction/junction.db`. `agent_sessions` is the one table that isn't a cache: the explicit Jira issue to OpenCode session link, recorded before the first prompt is sent
   - `sync.rs` - background worker thread (tokio) that runs sources and reports to the UI via `poll`. Starting an agent runs on its own thread with its own store connection, since a worktree's setup script can take minutes
-  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as the `gh` account picked in setup, token from `gh auth token`; `google.rs`: Calendar API, the user's own desktop OAuth client in the Keychain (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment override it), refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `t3.rs` + `t3_sessions.sql`: T3 Code sessions read-only from `~/.t3/userdata/statev2.sqlite`, guarded on its projection `schema_version`; `opencode_live.rs`: a thread on the OpenCode event stream (`opencode-kit`'s `EventHub`) reporting the recorded sessions' status, pending approvals and questions, and the focused transcript; `opencode.rs`: probes the local OpenCode V2 service's `/api/info` through `opencode-kit` (opencode-rune's client, a git dependency pinned to an opencode-rune commit on Junction's Rune rev), found via its `service.json` registration. Connects to a running service only. Also creates a ticket's session (optionally in a new worktree) and sends its first prompt, built from `opencode_ticket.md`, the `/ticket` skill's steps)
+  - `sources/` - one module per integration (`jira.rs`: Atlassian MCP, OAuth token in the Keychain; `github.rs`: GraphQL as the `gh` account picked in setup, token from `gh auth token`; `google.rs`: Calendar API, the user's own desktop OAuth client in the Keychain (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment override it), refresh token in the Keychain; `oauth.rs`: shared loopback redirect and cached Keychain secrets; `opencode_live.rs`: a thread on the OpenCode event stream (`opencode-kit`'s `EventHub`) reporting the recorded sessions' status, pending approvals and questions, and the focused transcript; `opencode.rs`: probes the local OpenCode V2 service's `/api/info` through `opencode-kit` (opencode-rune's client, a git dependency pinned to an opencode-rune commit on Junction's Rune rev), found via its `service.json` registration. Connects to a running service only. Also creates a ticket's session (optionally in a new worktree) and sends its first prompt, built from `opencode_ticket.md`, the `/ticket` skill's steps)
 - `scripts/install-app` - release build installed as `~/Applications/Junction.app` (`dev.junction.app`) via Rune's `scripts/mac-app`; relaunches a running copy. Signs with `MAC_APP_SIGN`, else the self-signed "Junction Dev" identity in the login keychain (falls back to ad hoc), so Keychain "Always Allow" survives rebuilds. A Finder launch has a bare PATH: `gh` falls back to `/opt/homebrew/bin` and `/usr/local/bin`
 - `assets/icon.svg` - the app icon, the single source. `scripts/make-icon` rasterises it with `examples/render_icon.rs` (resvg) and `iconutil` into `target/Junction.icns`, which `install-app` passes to `mac-app --icon`. Unbundled runs (`cargo run`) set the Dock icon from the SVG at launch with `rune::set_app_icon`
 - `scripts/create-signing-identity` - makes the self-signed "Junction Dev" code-signing identity in the login keychain, once per Mac (asks for the password to trust it)
 - `examples/spike_jira.rs` - M0 spike: Atlassian MCP OAuth + Jira. Spike-only crates are dev-dependencies
-- `docs/m0/` - M0 findings, e.g. the T3 session classification query
 - `todo.md` - known gaps and next steps
 
-Slack was planned and dropped; see the end of `PLAN.md`.
+Slack was planned and dropped; see the end of `PLAN.md`. T3 Code sessions were read from T3's state database until OpenCode replaced them (`OPENCODE.md`).
 
 Junction is for Enroly colleagues: Enroly values (the Atlassian site match, the `ENROLY` project, its workflow statuses, cas-shield feature envs) are defaults, and anything account-specific is a setting. Don't hardcode a new per-user value; add it to `Settings`.
 

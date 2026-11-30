@@ -4,7 +4,7 @@ Desktop app that brings together:
 
 - Jira
 - GitHub PRs
-- T3 Code / Claude sessions
+- OpenCode agent sessions, started from tickets
 - Google Calendar
 
 See [`PLAN.md`](PLAN.md) and [`AGENTS.md`](AGENTS.md).
@@ -28,7 +28,9 @@ On first launch Junction shows setup:
 - **GitHub** (required): pick the `gh` account to read pull requests as.
 - **Google Calendar** (optional): create your own Desktop OAuth client in Google Cloud. Setup lists
   the steps; the client ID and secret are kept in your Keychain.
-- **T3 Code** (optional): links T3 Code sessions to tickets, if T3 Code is installed.
+- **OpenCode** (optional): connects to the OpenCode service running on your Mac (`opencode serve
+  --service`, or OpenCode Desktop), so you can start an agent on a ticket and follow it on the board.
+  Add the checkouts agents work in under Connections.
 
 Everything can be changed later in Settings (⌘,), which also has the quick note shortcut and
 which column each Jira status goes in.

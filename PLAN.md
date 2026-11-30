@@ -70,7 +70,7 @@ Status columns organised by state across services, with a sidebar for notes, ses
 |---|---|---|---|
 | Jira | Atlassian MCP (remote, OAuth) | poll every 2 min (avoid rate limits) | the project's tickets (open sprints, or all for Kanban): assigned / involved, status, flag, transitions today |
 | GitHub | GraphQL as the `gh` account picked in setup, token from `gh auth token` | poll every 60s | my open PRs, review requested, reviewed, merged in the last 14 days; CI, review decision, mergeable, CodeRabbit state |
-| Claude / T3 | T3 state DB `~/.t3/userdata/statev2.sqlite`, read-only (query: `src/sources/t3_sessions.sql`), guarded on its projection `schema_version` | check the projection `last_sequence` every 2s, re-query on change | running, waiting on me (pending approval / question), finished awaiting review (completed after T3's `lastVisitedAt`), failed; linked ticket key |
+| OpenCode | the local OpenCode V2 service (`opencode-kit`), sessions Junction started from a ticket (`OPENCODE.md`) | its event stream, re-read on reconnect and when a run ends | running, waiting on me (pending approval / question), finished awaiting review (idle after it was last viewed), failed; linked ticket key |
 | Google Calendar | Google OAuth (desktop flow), Calendar API | poll every 5 min, tick countdown locally | today's events, join links |
 
 All sources also refresh immediately when the Sync button is pressed.
@@ -124,7 +124,7 @@ All sources also refresh immediately when the Sync button is pressed.
 
 ### M5 - Claude / T3 sessions
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
-- Built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (between Notes and Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
+- Replaced by OpenCode (`OPENCODE.md`), and the T3 integration removed. As built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (between Notes and Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
 
 ### M6 - App bundle
 - Release `.app` built with Rune's `scripts/mac-app`, signed with a stable identity so Keychain "Always Allow" survives rebuilds, launch at login. Details in `todo.md`.
@@ -135,13 +135,13 @@ Make Junction usable by other Enroly engineers. Decisions:
 - **Audience:** Enroly colleagues first (same Jira site, GitHub org, Google Workspace). Enroly values stay as defaults; account-specific values become settings. Other companies are out of scope.
 - **Distribution:** build from source (`scripts/create-signing-identity` + `scripts/install-app`). No notarized DMG, no Apple Developer account.
 - **Configuration:** in-app onboarding plus a Settings window. No `.env`, no config file.
-- **Required integrations:** Jira and GitHub. Calendar and T3 are optional and the UI hides them when not connected.
+- **Required integrations:** Jira and GitHub. Calendar and OpenCode are optional and the UI hides them when not connected.
 - **Google OAuth:** each user brings their own Desktop OAuth client, set up through in-app instructions.
 - **Repo location:** undecided (stay on `hex248` or move to the Enroly org). Out of scope here.
 
 - Built:
-  - `Settings` (`settings.rs`) replaces the hardcoded values: Atlassian site, project key and board type (Scrum adds `sprint in openSprints()`), `gh` account, Calendar and T3 on/off, quick note shortcut, status-to-column overrides on top of `model::DEFAULT_COLUMNS`. Stored as JSON in the `settings` table; the Google client is in the Keychain.
-  - Setup (`setup.rs`) is the whole window until Jira and GitHub are picked and it's finished once. It suggests the Enroly site and `gh`'s active account, shows `brew install gh` / `gh auth login` when `gh` is missing or logged out, walks through creating a Google Desktop OAuth client, and only offers T3 when `~/.t3` exists.
+  - `Settings` (`settings.rs`) replaces the hardcoded values: Atlassian site, project key and board type (Scrum adds `sprint in openSprints()`), `gh` account, Calendar and OpenCode on/off, OpenCode checkouts, quick note shortcut, status-to-column overrides on top of `model::DEFAULT_COLUMNS`. Stored as JSON in the `settings` table; the Google client is in the Keychain.
+  - Setup (`setup.rs`) is the whole window until Jira and GitHub are picked and it's finished once. It suggests the Enroly site and `gh`'s active account, shows `brew install gh` / `gh auth login` when `gh` is missing or logged out, walks through creating a Google Desktop OAuth client, and finds the local OpenCode service from its registration.
   - Settings (⌘, or the toolbar button) is the same page plus the quick note shortcut (rune-kit `ShortcutRecorder`, re-registered at runtime) and a column picker for every status on the board.
   - The Flagged field's id is read by name ("Flagged") off one of the project's issues (`view: evidence`), once per site and project.
   - A source that loses auth later keeps showing its error and a reconnect button in place (toolbar for Jira, sidebar for Calendar).
@@ -149,7 +149,7 @@ Make Junction usable by other Enroly engineers. Decisions:
 
 ## Later
 
-- Command-center actions: launch a T3/Claude session from a ticket, approve PRs, transition Jira tickets.
+- Command-center actions: approve PRs, transition Jira tickets. (Starting an agent from a ticket is built: `OPENCODE.md`.)
 - Alternative layouts (dashboard grid, sidebar + views).
 - Keyboard navigation and a command palette.
 - Dock badge with the Needs me count, native notifications.

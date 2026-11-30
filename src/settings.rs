@@ -24,7 +24,6 @@ pub struct Settings {
     /// The `gh` account Junction reads pull requests as. None until picked.
     pub github_account: Option<String>,
     pub calendar: bool,
-    pub t3: bool,
     /// Connect to the local OpenCode service (`sources::opencode`).
     pub opencode: bool,
     /// Local checkouts an agent can start in, in the order added.
@@ -82,7 +81,6 @@ impl Default for Settings {
             jira_sprints: true,
             github_account: None,
             calendar: false,
-            t3: false,
             opencode: false,
             checkouts: Vec::new(),
             agent_worktree: false,

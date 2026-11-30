@@ -7,12 +7,11 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::model::{AgentSession, CalEvent, PullRequest, Session, Ticket};
+use crate::model::{AgentSession, CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::t3::T3;
 use crate::sources::{opencode, opencode_live};
 use crate::store::Store;
 
@@ -20,8 +19,6 @@ use crate::store::Store;
 const JIRA_EVERY: Duration = Duration::from_secs(120);
 /// One GraphQL query a minute: 60 of GitHub's 5,000 points an hour.
 const GITHUB_EVERY: Duration = Duration::from_secs(60);
-/// T3's database is local: a cheap change check every 2 s, a full query only when it moved.
-const T3_EVERY: Duration = Duration::from_secs(2);
 /// Today's agenda changes rarely; the countdown ticks locally.
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 /// The OpenCode service is local and `/api/info` is cheap: notice it starting or stopping.
@@ -54,7 +51,6 @@ pub enum Source {
     Jira,
     GitHub,
     Calendar,
-    T3,
 }
 
 impl Source {
@@ -63,7 +59,6 @@ impl Source {
             Source::Jira => "jira",
             Source::GitHub => "github",
             Source::Calendar => "calendar",
-            Source::T3 => "t3",
         }
     }
 
@@ -72,7 +67,6 @@ impl Source {
             Source::Jira => "Jira",
             Source::GitHub => "GitHub",
             Source::Calendar => "Calendar",
-            Source::T3 => "T3",
         }
     }
 }
@@ -83,7 +77,6 @@ pub enum Event {
     Tickets { tickets: Vec<Ticket>, at: i64 },
     Prs { prs: Vec<PullRequest>, at: i64 },
     Events { events: Vec<CalEvent>, at: i64 },
-    Sessions(Vec<Session>),
     Failed(Source, String),
     /// No stored session for this source.
     NeedsSignIn(Source),
@@ -125,8 +118,6 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 jira: None,
                 github: None,
                 calendar: None,
-                t3: None,
-                last_t3_error: None,
                 involved,
                 live: None,
             };
@@ -153,8 +144,6 @@ struct Worker {
     jira: Option<Jira>,
     github: Option<GitHub>,
     calendar: Option<Calendar>,
-    t3: Option<T3>,
-    last_t3_error: Option<String>,
     involved: Vec<String>,
     /// The OpenCode live thread, while OpenCode is on and the UI asked for it.
     live: Option<opencode_live::Handle>,
@@ -170,8 +159,6 @@ impl Worker {
         let mut jira_tick = tokio::time::interval(JIRA_EVERY);
         let mut github_tick = tokio::time::interval(GITHUB_EVERY);
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
-        let mut t3_tick = tokio::time::interval(T3_EVERY);
-        t3_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
         opencode_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // GitHub first: its pull requests decide which tickets Jira fetches.
@@ -182,7 +169,6 @@ impl Worker {
                 _ = github_tick.tick() => self.sync_github().await,
                 _ = jira_tick.tick() => self.sync_jira().await,
                 _ = calendar_tick.tick() => self.sync_calendar().await,
-                _ = t3_tick.tick() => self.sync_t3(),
                 _ = opencode_tick.tick() => {
                     if self.settings.opencode {
                         self.check_opencode().await;
@@ -227,16 +213,8 @@ impl Worker {
                         let jira_changed = github_changed
                             || prev.jira_site != s.jira_site
                             || prev.jira_sprints != s.jira_sprints;
-                        let t3_changed = prev.t3 != s.t3 || prev.jira_project != s.jira_project;
                         let calendar_on = s.calendar && !prev.calendar;
                         let opencode_on = s.opencode && !prev.opencode;
-                        if t3_changed {
-                            self.t3 = None;
-                            self.last_t3_error = None;
-                            if !self.settings.t3 {
-                                self.send(Event::Sessions(Vec::new()));
-                            }
-                        }
                         if github_changed {
                             self.sync_github().await;
                             github_tick.reset();
@@ -334,39 +312,6 @@ impl Worker {
         match status {
             Ok(status) => self.send(Event::OpenCode(status)),
             Err(e) => eprintln!("junction: OpenCode probe panicked: {e}"),
-        }
-    }
-
-    /// Quiet unless something changed: no Syncing event every 2 s.
-    fn sync_t3(&mut self) {
-        if !self.settings.t3 {
-            return;
-        }
-        if self.t3.is_none() {
-            match T3::open(&self.settings.jira_project) {
-                Ok(t) => self.t3 = Some(t),
-                Err(e) => return self.fail_once(Source::T3, e.to_string()),
-            }
-        }
-        match self.t3.as_mut().expect("opened above").changed_sessions() {
-            Ok(Some(sessions)) => {
-                self.last_t3_error = None;
-                self.send(Event::Sessions(sessions));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                self.t3 = None;
-                self.fail_once(Source::T3, e.to_string());
-            }
-        }
-    }
-
-    /// Reports an error only when it differs from the last one (a missing T3 would otherwise
-    /// report every 2 s).
-    fn fail_once(&mut self, source: Source, msg: String) {
-        if self.last_t3_error.as_deref() != Some(msg.as_str()) {
-            self.fail(source, msg.clone());
-            self.last_t3_error = Some(msg);
         }
     }
 

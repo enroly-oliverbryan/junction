@@ -169,9 +169,9 @@ impl State {
         }
     }
 
-    /// T3's sessions and OpenCode's, as the board takes them.
+    /// Junction's OpenCode sessions with their live state, as the board takes them.
     pub fn board_sessions(&self) -> Vec<Session> {
-        let mut all = self.sessions.clone();
+        let mut all = Vec::new();
         if !self.settings.opencode {
             return all;
         }
@@ -183,11 +183,9 @@ impl State {
                 title: a.title.clone(),
                 provider: OPENCODE.into(),
                 project: a.checkout.clone(),
-                branch: None,
                 state: l.state,
                 ticket_key: Some(a.ticket_key.clone()),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
-                url: None,
             });
         }
         all
@@ -577,6 +575,21 @@ mod tests {
         s.close_chat();
         assert_eq!(s.agents.live.focused, None);
         assert_eq!(s.agents.live.chat.as_deref(), Some("ses_1"), "reopens where it was");
+    }
+
+    #[test]
+    fn selecting_another_ticket_closes_the_chat() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        s.open_chat("ses_2");
+        s.select("ENROLY-6268");
+        assert!(s.agents.live.pane.is_open(), "the same ticket keeps it");
+        s.select("ENROLY-6268");
+        s.select("ENROLY-6268");
+        assert!(s.agents.live.pane.is_open(), "closing and reopening its detail keeps it");
+        s.select("ENROLY-6890");
+        assert!(!s.agents.live.pane.is_open());
+        assert_eq!(s.agents.live.focused, None);
     }
 
     #[test]

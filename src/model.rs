@@ -31,22 +31,20 @@ fn yes() -> bool {
     true
 }
 
-/// A T3 Code (Claude / Codex) session.
+/// An agent session as the board shows it (`State::board_sessions` makes them from Junction's
+/// OpenCode sessions and their live state).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub id: String,
     pub title: String,
-    /// "Claude", "Codex", ...
+    /// `OPENCODE`.
     pub provider: String,
+    /// The checkout it works in.
     pub project: String,
-    pub branch: Option<String>,
     pub state: SessionState,
-    /// First ticket key in the title, else the branch, else the first prompt.
     pub ticket_key: Option<String>,
     /// RFC 3339.
     pub last_activity: String,
-    /// `t3code://threads/<environment>/<thread>`: opens this thread in T3.
-    pub url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +80,7 @@ impl SessionState {
 pub const OPENCODE: &str = "OpenCode";
 
 /// An OpenCode session Junction started for a ticket (`store`'s `agent_sessions`). The link is
-/// explicit: no title or branch matching as with T3.
+/// explicit: no title or branch matching.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentSession {
     /// OpenCode's session id (`ses_…`), chosen by Junction before the session was created.
@@ -721,13 +719,11 @@ mod tests {
         Session {
             id: id.into(),
             title: id.into(),
-            provider: "Claude".into(),
+            provider: OPENCODE.into(),
             project: "cas-shield".into(),
-            branch: None,
             state,
             ticket_key: key.map(String::from),
             last_activity: "2026-11-27T10:00:00Z".into(),
-            url: None,
         }
     }
 

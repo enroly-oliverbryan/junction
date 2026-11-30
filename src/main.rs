@@ -17,7 +17,7 @@ mod view;
 use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Shortcut, ShortcutError, ShortcutId, Tx, WindowOptions, WindowSpec};
 use rune_kit::shell::{self, PaneState};
 
-use crate::model::{CalEvent, Note, PullRequest, Session, Ticket};
+use crate::model::{CalEvent, Note, PullRequest, Ticket};
 use crate::quick_note::QuickNote;
 use crate::settings::Settings;
 use crate::setup::Form;
@@ -46,9 +46,6 @@ pub struct State {
     pub jira: SourceStatus,
     pub github: SourceStatus,
     pub notes: Vec<Note>,
-    /// T3 Code sessions (settled ones excluded).
-    pub sessions: Vec<Session>,
-    pub t3: SourceStatus,
     /// Today's calendar events, by start.
     pub events: Vec<CalEvent>,
     pub calendar: SourceStatus,
@@ -127,7 +124,6 @@ impl State {
             Source::Jira => &mut self.jira,
             Source::GitHub => &mut self.github,
             Source::Calendar => &mut self.calendar,
-            Source::T3 => &mut self.t3,
         }
     }
 
@@ -181,6 +177,10 @@ impl State {
         if self.selected.as_deref() == Some(key) && self.inspector.is_open() {
             self.inspector.set_open(false);
         } else {
+            // The chat belongs to the ticket it was opened from.
+            if self.selected.as_deref() != Some(key) {
+                self.agents.live.pane.set_open(false);
+            }
             self.selected = Some(key.to_string());
             self.inspector.set_open(true);
         }
@@ -219,10 +219,6 @@ impl State {
                 st.syncing = false;
                 st.signing_in = false;
                 st.needs_sign_in = true;
-            }
-            Event::Sessions(sessions) => {
-                self.sessions = sessions;
-                self.t3 = SourceStatus { last_ok: Some(chrono::Utc::now().timestamp()), ..SourceStatus::default() };
             }
             Event::Events { events, at } => {
                 self.events = events;
@@ -323,8 +319,6 @@ fn init() -> State {
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         notes: Vec::new(),
-        sessions: Vec::new(),
-        t3: SourceStatus::default(),
         events: Vec::new(),
         calendar: SourceStatus::default(),
         opencode: None,
@@ -444,10 +438,49 @@ fn ready_settings() -> Settings {
         jira_site: Some("https://enroly.atlassian.net".into()),
         github_account: Some("enroly-oliverbryan".into()),
         calendar: true,
-        t3: true,
+        opencode: true,
         onboarded: true,
         ..Settings::default()
     }
+}
+
+/// OpenCode sessions for the board scenes, with their live state: one waiting on me on
+/// ENROLY-6880, one running on ENROLY-6268, and a finished one and an idle one whose tickets
+/// aren't on the board.
+fn agent_fixtures(s: &mut State) {
+    use model::SessionState::*;
+    let fixtures = [
+        ("ses_t1", "ENROLY-6880", "Offer letter preview renders blank for multi-course offers", WaitingInput),
+        ("ses_t2", "ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", Running),
+        ("ses_t3", "ENROLY-6101", "Investigate flaky SITS import test", Finished),
+        ("ses_t4", "ENROLY-6102", "Draft CDK migration notes", Idle),
+    ];
+    s.agents.sessions = fixtures
+        .iter()
+        .map(|&(id, key, title, _)| model::AgentSession {
+            id: id.into(),
+            ticket_key: key.into(),
+            service: "mac.local".into(),
+            checkout: "cas-shield".into(),
+            directory: "/Users/oliver/work/cas-shield".into(),
+            worktree: false,
+            title: format!("{key}: {title}"),
+            created_at: view::FIXTURE_NOW - 3600,
+            sent: true,
+            error: None,
+        })
+        .collect();
+    s.agents.live.sessions = fixtures
+        .iter()
+        .map(|&(id, _, _, state)| sources::opencode_live::LiveSession {
+            id: id.into(),
+            state,
+            pending: vec![],
+            model: Some("openai/gpt-6.2-sol".into()),
+            updated: (view::FIXTURE_NOW - 1200) * 1000,
+            idle: None,
+        })
+        .collect();
 }
 
 /// Headless scenes with fixture data: `cargo run -- --snap target/out.png --scene board`.
@@ -457,7 +490,7 @@ fn scene_board(s: &mut State) {
     s.tickets = view::fixtures();
     s.prs = view::pr_fixtures();
     s.notes = view::note_fixtures();
-    s.sessions = view::session_fixtures();
+    agent_fixtures(s);
     s.jira.last_ok = Some(1_795_780_000);
     s.github.last_ok = Some(1_795_780_030);
     s.now = view::FIXTURE_NOW;
@@ -521,7 +554,6 @@ fn scene_setup(s: &mut State) {
         sources::github::Account { login: "enroly-oliverbryan".into(), active: true },
         sources::github::Account { login: "hex248".into(), active: false },
     ]));
-    s.form.t3_installed = true;
 }
 
 fn scene_settings(s: &mut State) {
@@ -531,7 +563,6 @@ fn scene_settings(s: &mut State) {
     s.form.sites = view::site_fixtures();
     s.form.accounts = Some(Ok(vec![sources::github::Account { login: "enroly-oliverbryan".into(), active: true }]));
     s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
-    s.form.t3_installed = true;
 }
 
 /// Settings' Connections tab, OpenCode connected.
@@ -1067,7 +1098,7 @@ mod tests {
         assert!(rt.find("col-doing-list").is_some());
         // ENROLY-6871 is Awaiting Testing: Waiting by default.
         let in_col = |rt: &Runtime<State>, col: model::Column| {
-            model::board(&rt.state.tickets, &rt.state.prs, &rt.state.sessions, false, &rt.state.settings.columns)
+            model::board(&rt.state.tickets, &rt.state.prs, &rt.state.board_sessions(), false, &rt.state.settings.columns)
                 .into_iter()
                 .find(|(c, _)| *c == col)
                 .is_some_and(|(_, cards)| cards.iter().any(|c| c.ticket.key == "ENROLY-6871"))

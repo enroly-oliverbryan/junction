@@ -244,11 +244,10 @@ fn sidebar_sessions(s: &State, k: &Kit) -> El {
     let c = &k.c;
     let all = s.board_sessions();
     let sessions = unlinked_sessions(&s.tickets, &all);
-    let error = s.t3.error.as_ref();
-    if sessions.is_empty() && error.is_none() {
+    if sessions.is_empty() {
         return el().key("sessions");
     }
-    let mut section = col().key("sessions").w_full().shrink().gap(8.0).child(Divider::horizontal().build(k)).child(
+    let section = col().key("sessions").w_full().shrink().gap(8.0).child(Divider::horizontal().build(k)).child(
         row()
             .w_full()
             .center_y()
@@ -257,9 +256,6 @@ fn sidebar_sessions(s: &State, k: &Kit) -> El {
             .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
             .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint)),
     );
-    if let Some(err) = error {
-        section = section.child(text(err.clone()).font(k.ty.small).color(red(k)).wrap().px(4.0));
-    }
     let mut list = col().w_full().max_h(240.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for sess in sessions {
         list = list.child(session_row(sess, k));
@@ -267,7 +263,7 @@ fn sidebar_sessions(s: &State, k: &Kit) -> El {
     section.child(list)
 }
 
-/// A session with its state, opening T3 on click.
+/// A session with its state, opening its chat on click.
 fn session_row(sess: &Session, k: &Kit) -> El {
     let c = &k.c;
     let row_ = row()
@@ -323,31 +319,16 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
-/// Opens the session's thread in T3 Code, or just brings T3 forward when there's no link. An
-/// OpenCode session opens its ticket's detail and its chat.
-/// `Tx::open_url` only takes http(s) and mailto, so this goes through `open` directly (the
-/// link is one argument, never a shell string).
+/// Opens the session's chat, and its ticket's detail when the ticket is on the board.
 fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
-    let url = sess.url.clone().filter(|u| u.starts_with("t3code://threads/"));
-    let opencode = (sess.provider == crate::model::OPENCODE).then(|| (sess.id.clone(), sess.ticket_key.clone()));
+    let (id, key) = (sess.id.clone(), sess.ticket_key.clone());
     move |s: &mut State| {
-        if let Some((id, key)) = &opencode {
-            if let Some(key) = key.as_deref().filter(|k| s.tickets.iter().any(|t| t.key == *k))
-                && !(s.selected.as_deref() == Some(key) && s.inspector.is_open())
-            {
-                s.select(key);
-            }
-            s.open_chat(id);
-            return;
+        if let Some(key) = key.as_deref().filter(|k| s.tickets.iter().any(|t| t.key == *k))
+            && !(s.selected.as_deref() == Some(key) && s.inspector.is_open())
+        {
+            s.select(key);
         }
-        if !crate::live() {
-            return;
-        }
-        let args: Vec<&str> = match &url {
-            Some(url) => vec![url.as_str()],
-            None => vec!["-b", "com.t3tools.t3code"],
-        };
-        let _ = std::process::Command::new("open").args(args).spawn();
+        s.open_chat(&id);
     }
 }
 
@@ -868,48 +849,6 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         pane = pane.child(agents);
     }
 
-    let sessions: Vec<&Session> = s.sessions.iter().filter(|x| x.ticket_key.as_deref() == Some(t.key.as_str())).collect();
-    if !sessions.is_empty() {
-        let mut list = col().w_full().gap(8.0).child(text("Sessions").font(k.ty.small).color(c.text_faint));
-        for sess in sessions {
-            let open = IconButton::new(&OPEN_EXTERNAL)
-                .variant(IconButtonVariant::GhostMuted)
-                .label("Open in T3 Code")
-                .help("Open in T3 Code")
-                .on_press(open_session(sess))
-                .build(k)
-                .key(format!("open-session-{}", sess.id));
-            let row_ = row()
-                .key(format!("detail-session-{}", sess.id))
-                .role("button")
-                .label(sess.title.clone())
-                .w_full()
-                .items_start()
-                .padding(8.0)
-                .gap(8.0)
-                .radius(k.radius.sm)
-                .border(1.0, c.border_muted)
-                .child(el().pt(6.0).child(state_dot(sess.state, k)))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .w(0.0)
-                        .gap(4.0)
-                        .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                        .child(
-                            text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
-                                .font(k.ty.small)
-                                .color(session_color(sess.state, k))
-                                .wrap(),
-                        ),
-                )
-                .child(open)
-                .on_press(open_session(sess));
-            list = list.child(k.interactive(row_));
-        }
-        pane = pane.child(list);
-    }
 
     let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
     if !prs.is_empty() {
@@ -1050,27 +989,6 @@ pub fn event_fixtures() -> Vec<CalEvent> {
         declined,
         e("one-to-one", "1:1 with Michael", at(260), at(290), Some("https://enroly.zoom.us/j/123")),
         e("demo", "Sprint demo", at(350), at(410), None),
-    ]
-}
-
-/// Sample T3 sessions for headless scenes and tests.
-pub fn session_fixtures() -> Vec<Session> {
-    let s = |id: &str, title: &str, state: SessionState, key: Option<&str>| Session {
-        id: id.into(),
-        title: title.into(),
-        provider: "Claude".into(),
-        project: "cas-shield".into(),
-        branch: None,
-        state,
-        ticket_key: key.map(String::from),
-        last_activity: "2026-11-27T11:40:00Z".into(),
-        url: Some(format!("t3code://threads/env/{id}")),
-    };
-    vec![
-        s("t1", "Plan the offer letter preview fix", SessionState::WaitingInput, Some("ENROLY-6880")),
-        s("t2", "Tag catalog archived filter", SessionState::Running, Some("ENROLY-6268")),
-        s("t3", "Investigate flaky SITS import test", SessionState::Finished, None),
-        s("t4", "Draft CDK migration notes", SessionState::Idle, None),
     ]
 }
 
