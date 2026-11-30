@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Moves Junction to a newer opencode-rune: its crates (opencode-kit, session-view) and the Rune
+that opencode-rune builds against, which Junction must build against too (one Rune in the graph).
+
+    scripts/update-opencode-rune                 # opencode-rune's latest `dev` commit
+    scripts/update-opencode-rune <commit>        # a given opencode-rune commit
+    scripts/update-opencode-rune --dry-run       # say what would change, change nothing
+    scripts/update-opencode-rune --no-verify     # update the pins, skip check, tests and snapshots
+    scripts/update-opencode-rune --install-cli   # also install the rune CLI at the new Rune rev
+
+It points every opencode-rune and Rune pin in Cargo.toml at the new pair, rebuilds the
+`[patch.crates-io]` list from Rune's own at that rev (AGENTS.md, "Depending on Rune"), updates the
+short revs AGENTS.md and OPENCODE.md quote, then runs `rune check` and `cargo test` and renders
+the chat scenes to target/opencode-rune-update/ to compare. A failure leaves the change in place
+to fix; `git checkout Cargo.toml Cargo.lock AGENTS.md OPENCODE.md` undoes it.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CARGO = ROOT / "Cargo.toml"
+DOCS = [ROOT / "AGENTS.md", ROOT / "OPENCODE.md"]
+RUNE_URL = "https://github.com/anomalyco/rune"
+OCR_URL = "https://github.com/anomalyco/opencode-rune"
+SNAP_DIR = ROOT / "target" / "opencode-rune-update"
+SCENES = ["agent-live", "agent-chat", "agent-question", "board"]
+
+
+def die(msg):
+    print(f"update-opencode-rune: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def raw(repo_url, rev, path):
+    """A file from a GitHub repo at `rev`."""
+    url = repo_url.replace("https://github.com/", "https://raw.githubusercontent.com/") + f"/{rev}/{path}"
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return r.read().decode()
+    except Exception as e:
+        die(f"fetching {url}: {e}")
+
+
+def latest_dev():
+    out = subprocess.run(["git", "ls-remote", OCR_URL, "refs/heads/dev"], capture_output=True, text=True)
+    if out.returncode != 0 or not out.stdout.strip():
+        die(f"git ls-remote {OCR_URL} dev: {out.stderr.strip()}")
+    return out.stdout.split()[0]
+
+
+def resolve(rev):
+    """A full commit hash for `rev` (a short hash or a branch) on opencode-rune."""
+    if re.fullmatch(r"[0-9a-f]{40}", rev):
+        return rev
+    out = subprocess.run(["git", "ls-remote", OCR_URL], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        sha, ref = line.split("\t")
+        if sha.startswith(rev) or ref in (rev, f"refs/heads/{rev}"):
+            return sha
+    die(f"no opencode-rune commit or branch {rev} (a commit not at a branch head needs its full hash)")
+
+
+def current_pins(text):
+    def rev_of(url):
+        m = re.search(rf'git = "{re.escape(url)}", rev = "([0-9a-f]{{40}})"', text)
+        if not m:
+            die(f"Cargo.toml has no {url} dependency pinned by rev")
+        return m.group(1)
+
+    return rev_of(RUNE_URL), rev_of(OCR_URL)
+
+
+def upstream_rune_rev(ocr_rev):
+    """The Rune rev opencode-rune's workspace builds against at `ocr_rev`."""
+    ws = tomllib.loads(raw(OCR_URL, ocr_rev, "Cargo.toml"))
+    rune = ws.get("workspace", {}).get("dependencies", {}).get("rune", {})
+    if rune.get("git") != RUNE_URL or "rev" not in rune:
+        die(f"opencode-rune {ocr_rev[:7]} doesn't pin rune by rev on {RUNE_URL}: {rune}")
+    return rune["rev"]
+
+
+def patch_names(rune_rev):
+    """The crates Rune patches at `rune_rev`, in its order: every app that builds Rune patches them too."""
+    cargo = tomllib.loads(raw(RUNE_URL, rune_rev, "Cargo.toml"))
+    names = list(cargo.get("patch", {}).get("crates-io", {}))
+    if not names:
+        die(f"Rune {rune_rev[:7]} has no [patch.crates-io]")
+    return names
+
+
+def rewrite_cargo(text, old_rune, new_rune, old_ocr, new_ocr, patches):
+    text = text.replace(f'git = "{RUNE_URL}", rev = "{old_rune}"', f'git = "{RUNE_URL}", rev = "{new_rune}"')
+    text = text.replace(f'git = "{OCR_URL}", rev = "{old_ocr}"', f'git = "{OCR_URL}", rev = "{new_ocr}"')
+    # The patch section's entries become Rune's list at the new rev, where the first one was;
+    # every other line (comments, the next section's) stays as it is.
+    lines = text.splitlines(keepends=True)
+    try:
+        start = lines.index("[patch.crates-io]\n") + 1
+    except ValueError:
+        die("Cargo.toml has no [patch.crates-io]")
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
+    entry = re.compile(rf'^[\w-]+ = \{{ git = "{re.escape(RUNE_URL)}", rev = "[0-9a-f]{{40}}" \}}\n?$')
+    at = [i for i in range(start, end) if entry.match(lines[i])]
+    if not at:
+        die("Cargo.toml's [patch.crates-io] has no Rune entries")
+    entries = [f'{name} = {{ git = "{RUNE_URL}", rev = "{new_rune}" }}\n' for name in patches]
+    kept = [line for i, line in enumerate(lines) if i not in at]
+    first = at[0] - sum(1 for i in at if i < at[0])
+    return "".join(kept[:first] + entries + kept[first:])
+
+
+def run(cmd, **kw):
+    print(f"$ {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, cwd=ROOT, **kw).returncode == 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("rev", nargs="?", help="opencode-rune commit or branch (default: dev's latest)")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--install-cli", action="store_true")
+    args = ap.parse_args()
+
+    text = CARGO.read_text()
+    old_rune, old_ocr = current_pins(text)
+    new_ocr = resolve(args.rev) if args.rev else latest_dev()
+    new_rune = upstream_rune_rev(new_ocr)
+
+    print(f"opencode-rune {old_ocr[:7]} -> {new_ocr[:7]}  {OCR_URL}/compare/{old_ocr[:7]}...{new_ocr[:7]}")
+    print(f"rune          {old_rune[:7]} -> {new_rune[:7]}  {RUNE_URL}/compare/{old_rune[:7]}...{new_rune[:7]}")
+    if (old_ocr, old_rune) == (new_ocr, new_rune):
+        print("Already up to date.")
+        return
+
+    patches = patch_names(new_rune)
+    toolchain = tomllib.loads(raw(RUNE_URL, new_rune, "rust-toolchain.toml")).get("toolchain", {}).get("channel", "?")
+    rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True).stdout.strip()
+    if toolchain not in rustc:
+        print(f"note: Rune {new_rune[:7]} builds with Rust {toolchain}; this machine has {rustc}")
+
+    new_text = rewrite_cargo(text, old_rune, new_rune, old_ocr, new_ocr, patches)
+    if args.dry_run:
+        print(f"[patch.crates-io] at Rune {new_rune[:7]}: {', '.join(patches)}")
+        print("Dry run: nothing changed.")
+        return
+    CARGO.write_text(new_text)
+    for doc in DOCS:
+        d = doc.read_text()
+        d2 = d.replace(f"`{old_rune[:7]}`", f"`{new_rune[:7]}`").replace(f"`{old_ocr[:7]}`", f"`{new_ocr[:7]}`")
+        if d2 != d:
+            doc.write_text(d2)
+    print("Updated Cargo.toml, AGENTS.md and OPENCODE.md.")
+
+    cli = subprocess.run(["rune", "--version"], capture_output=True, text=True).stdout
+    if new_rune[:12] not in cli:
+        if args.install_cli:
+            run(["cargo", "install", "--git", RUNE_URL, "--rev", new_rune, "rune-cli", "--locked", "--force"])
+        else:
+            print(f"note: the rune CLI is {cli.strip() or 'missing'}; --install-cli installs it at {new_rune[:7]}")
+
+    if args.no_verify:
+        return
+    if not run(["rune", "check"]):
+        die("rune check failed: see above. The pins are updated; fix the build, or undo with git checkout.")
+    if not run(["cargo", "test"]):
+        die("cargo test failed: see above. opencode-rune may have changed an API Junction uses.")
+    SNAP_DIR.mkdir(parents=True, exist_ok=True)
+    for scene in SCENES:
+        out = SNAP_DIR / f"{scene}.png"
+        if not run(["cargo", "run", "-q", "--", "--snap", str(out), "--scene", scene, "--size", "1600x1000", "--at", "1.5"], capture_output=True):
+            die(f"rendering {scene} failed")
+    print(f"Done. Compare the chat scenes in {SNAP_DIR.relative_to(ROOT)}/ before committing.")
+
+
+if __name__ == "__main__":
+    main()
