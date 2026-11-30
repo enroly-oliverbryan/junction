@@ -688,7 +688,7 @@ fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
                     tool("t2", "grep", ToolStatus::Completed, "bulkApply|archived"),
                     tool("t3", "read", ToolStatus::Completed, "packages/tags/src/bulk-apply-menu.ts"),
                     Part::Text {
-                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `configuration/lambdas/ts/config/src/routes/helpers/automationReferences.ts`\n- `configuration/lambdas/ts/config/src/routes/get-region-impact/index.ts`".into(),
+                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `configuration/lambdas/ts/config/src/routes/helpers/automationReferences.ts`\n- `configuration/lambdas/ts/config/src/routes/get-region-impact/index.ts`\n\nThe query would become:\n\n```ts\nconst tags = await TagService.list({ institutionId, includeArchived: false, orderBy: { field: \"name\", direction: \"asc\" } });\n```".into(),
                     },
                     tool("t4", "bash", ToolStatus::Running, "Run the tag service tests"),
                 ],
@@ -876,6 +876,20 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    #[test]
+    fn code_blocks_wrap_and_each_blocks_button_unwraps_it() {
+        let mut rt = runtime(scene_agent_chat);
+        settle(&mut rt);
+        assert!(rt.state.settings.wrap_code, "wrapped by default");
+        let (x, y) = rt.find("wrap").expect("the code block's wrap button");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        let toggled: Vec<bool> = rt.state.agents.live.code_wrap.values().copied().collect();
+        assert_eq!(toggled, [false], "that block unwraps");
     }
 
     #[test]

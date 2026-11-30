@@ -828,7 +828,18 @@ fn editor_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         None => "Looking for installed editors.",
         Some(_) => "File links and paths in the OpenCode chat open here. VS Code and Cursor open at the line.",
     };
-    section("setup-editor", "Editor", None, k).child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
+    let wrap = Switch::new(s.settings.wrap_code)
+        .label("Wrap long lines in code blocks")
+        .on_toggle(|s: &mut State| {
+            s.agents.live.code_wrap.clear();
+            s.update_settings(|st| st.wrap_code = !st.wrap_code);
+        })
+        .build(k)
+        .key("wrap-code");
+    section("setup-editor", "Chat", None, k)
+        .child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
+        .child(wrap)
+        .child(note("Each code block's wrap button switches it on its own.", k))
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {

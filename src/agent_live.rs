@@ -56,6 +56,9 @@ pub struct AgentLive {
     pub dock_shown: Option<String>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
     pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashSet<String>>>>,
+    /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
+    /// session-view's `"{row}:{block}"` key. Kept while Junction runs.
+    pub code_wrap: HashMap<String, bool>,
 }
 
 impl Default for AgentLive {
@@ -81,6 +84,7 @@ impl Default for AgentLive {
             now_ms: 0,
             dock_shown: None,
             code_links: Default::default(),
+            code_wrap: HashMap::new(),
         }
     }
 }

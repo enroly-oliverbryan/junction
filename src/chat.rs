@@ -4,6 +4,7 @@
 //! approval or a question. The live thread supplies the transcript and the requests
 //! (`agent_live`); the replies go back to it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use opencode_kit::client::{PathAttachment, Prompt};
@@ -152,6 +153,18 @@ impl TimelineHost for State {
             Some(t) => crate::editor::open(&t, self.settings.editor.as_deref()),
             None => self.chat_error(format!("Can't open {url}")),
         }
+    }
+    fn wrap_code_blocks(&self) -> bool {
+        self.settings.wrap_code
+    }
+    fn code_wrap_overrides(&self) -> Option<&HashMap<String, bool>> {
+        Some(&self.agents.live.code_wrap)
+    }
+    fn set_code_wrap_override(&mut self, key: String, wrap: Option<bool>) {
+        match wrap {
+            Some(on) => self.agents.live.code_wrap.insert(key, on),
+            None => self.agents.live.code_wrap.remove(&key),
+        };
     }
     /// Inline code in a finished reply that names a file in the session's folder: those draw as
     /// links (OpenCode Desktop's file paths in code). Cached per reply, so it reads the disk once.
