@@ -35,8 +35,10 @@ pub struct AgentLive {
     watched: Vec<String>,
     /// Session and why the last request about it failed.
     pub errors: Vec<(String, String)>,
-    /// The chat's composer text.
+    /// The chat's composer text, and the files attached to it: inline (images, PDFs) and by path.
     pub composer: TextEdit,
+    pub files: Vec<opencode_kit::model::Attachment>,
+    pub paths: Vec<opencode_kit::client::PathAttachment>,
     /// Requests answered here whose answer the stream hasn't confirmed yet.
     pub answered: HashSet<String>,
     /// The idle time each session was last marked seen at, so it's sent once.
@@ -66,6 +68,8 @@ impl Default for AgentLive {
             watched: Vec::new(),
             errors: Vec::new(),
             composer: TextEdit::new(""),
+            files: Vec::new(),
+            paths: Vec::new(),
             answered: HashSet::new(),
             viewed: HashMap::new(),
             view: session_view::ViewState::default(),
@@ -148,6 +152,8 @@ impl State {
             live.focused = want.clone();
             live.transcript = None;
             live.composer = TextEdit::new("");
+            live.files.clear();
+            live.paths.clear();
             live.dock = session_view::dock::Dock::default();
             live.view.expanded.clear();
             self.live(LiveCommand::Focus(want));

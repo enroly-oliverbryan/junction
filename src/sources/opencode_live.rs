@@ -57,9 +57,9 @@ pub enum LiveCommand {
     Reply { session: String, request: String, decision: String },
     Answer { session: String, form: String, answer: Value },
     CancelForm { session: String, form: String },
-    /// A reply, under the message id the UI echoed it as (`id`), so the server's copy replaces
-    /// the echo rather than doubling it.
-    Send { session: String, text: String, id: String },
+    /// A reply, under the message id the UI echoed it as (`prompt.id`), so the server's copy
+    /// replaces the echo rather than doubling it. `text` is what the echo shows.
+    Send { session: String, text: String, prompt: Box<Prompt> },
     Stop(String),
     /// The UI showed the session's finished run: OpenCode stops counting it as unread.
     Viewed { session: String, idle: i64 },
@@ -514,12 +514,12 @@ impl Runner {
                 let r = server.cancel_form(&session, &form);
                 (session, r)
             }
-            LiveCommand::Send { session, text, id } => {
+            LiveCommand::Send { session, text, prompt } => {
                 // The server announces a prompt through its inbox (`session.inbox.*`), which the
                 // transcript doesn't take: echo it now, as OpenCode Desktop does, under the id
                 // the server's copy will carry.
+                let id = prompt.id.clone().unwrap_or_default();
                 self.echo(&session, &id, &text);
-                let prompt = Prompt { id: Some(id.clone()), text, ..Prompt::default() };
                 let r = server.send(&session, &prompt).map(|_| ());
                 if r.is_err() {
                     self.unecho(&session, &id);

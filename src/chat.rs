@@ -4,8 +4,12 @@
 //! approval or a question. The live thread supplies the transcript and the requests
 //! (`agent_live`); the replies go back to it.
 
-use opencode_kit::model::{Message, Pending, Transcript};
+use std::path::{Path, PathBuf};
+
+use opencode_kit::client::{PathAttachment, Prompt};
+use opencode_kit::model::{Attachment, Message, Pending, Transcript};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use session_view::composer::attachments as attach;
 use rune_kit::{IconButton, IconButtonVariant, Kit, glyphs};
 use session_view::composer::ComposerHost;
 use session_view::dock::{Dock, DockHost};
@@ -45,6 +49,19 @@ impl TimelineHost for State {
     }
     fn is_session_live(&self, session: &str) -> bool {
         self.agent_running(session)
+    }
+    /// A web or mail link opens in the browser; a file link (a path, maybe with `:line`) opens
+    /// in its default app, read against the session's checkout or worktree.
+    fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if ["http://", "https://", "mailto:"].iter().any(|p| url.starts_with(p)) {
+            let _ = tx.open_url(url);
+            return;
+        }
+        let dir = self.agents.live.focused.as_deref().and_then(|id| self.session_directory(id)).map(Path::new);
+        match link_path(url, dir) {
+            Some(path) => TimelineHost::open_file(self, path),
+            None => self.chat_error(format!("Can't open {url}")),
+        }
     }
 
     // `session_view::delegate_view_state!`, which takes a field of `self` and not a path.
@@ -106,25 +123,82 @@ impl ComposerHost for State {
         self.agents.live.focused.as_deref().is_some_and(|id| self.agent_running(id))
     }
     /// A reply goes to the session now: while it runs, the server steers the run with it.
+    /// Attached files go with it: inline ones in the prompt, by-path ones as `Attached file:`
+    /// lines the server reads, as OpenCode Desktop sends them.
     fn composer_send(&mut self, tx: &mut Tx) {
-        let text = self.agents.live.composer.text.trim().to_owned();
-        let Some(session) = self.agents.live.focused.clone() else { return };
-        if text.is_empty() {
+        let live = &mut self.agents.live;
+        let text = live.composer.text.trim().to_owned();
+        let Some(session) = live.focused.clone() else { return };
+        if text.is_empty() && live.files.is_empty() && live.paths.is_empty() {
             return;
         }
+        let files = std::mem::take(&mut live.files);
+        let paths = std::mem::take(&mut live.paths);
         // Its bubble shows now, under the id the server's copy will carry (the live thread
-        // echoes it into its own copy too, so its next snapshot keeps it).
+        // echoes it into its own copy too, so its next snapshot keeps it), with its files.
         let id = opencode_kit::client::message_id();
-        if let Some(t) = self.agents.live.transcript.as_mut().filter(|t| t.session == session) {
+        if !files.is_empty() {
+            opencode_kit::model::set_user_files(&id, files.clone());
+        }
+        if !paths.is_empty() {
+            opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
+        }
+        if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
             t.messages.push(Message::User { id: id.clone(), text: text.clone() });
         }
-        let focused = self.agents.live.composer.focused;
-        self.agents.live.composer = TextEdit::new("");
-        self.agents.live.composer.focused = focused;
+        let focused = live.composer.focused;
+        live.composer = TextEdit::new("");
+        live.composer.focused = focused;
+        let prompt = Prompt {
+            id: Some(id.clone()),
+            text: attach::path_lines(&text, &paths),
+            display_text: Some(text.clone()),
+            files: attach::inputs(&files),
+            attachments: paths,
+            ..Prompt::default()
+        };
         self.clear_agent_error(&session);
         session_view::composer::land(self, &session, &id, "prompt", tx);
-        self.live(LiveCommand::Send { session, text, id });
+        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt) });
         tx.instant();
+    }
+    fn composer_has_extra_payload(&self) -> bool {
+        !self.agents.live.files.is_empty() || !self.agents.live.paths.is_empty()
+    }
+    fn composer_attachments(&self) -> &[Attachment] {
+        &self.agents.live.files
+    }
+    fn composer_remove_attachment(&mut self, identity: &str) {
+        self.agents.live.files.retain(|f| session_view::images::identity(f) != identity);
+    }
+    fn composer_paste_attachment(&mut self, a: Attachment) -> bool {
+        attach::push_unique(&mut self.agents.live.files, a);
+        true
+    }
+    fn composer_paste_files(&mut self, files: &[PathBuf]) -> bool {
+        for path in files {
+            self.attach_path(path);
+        }
+        true
+    }
+    /// "+": a file dialog, its picks attached.
+    fn composer_pick_attachment(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions { title: "Attach files".into(), ..Default::default() };
+        tx.open_files(options, |s: &mut State, picked, _| match picked {
+            Ok(Some(paths)) => {
+                for path in paths {
+                    s.attach_path(&path);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => s.chat_error(e.0),
+        });
+    }
+    fn composer_path_attachments(&self) -> &[PathAttachment] {
+        &self.agents.live.paths
+    }
+    fn composer_remove_path_attachment(&mut self, path: &str) {
+        self.agents.live.paths.retain(|p| p.path != path);
     }
     fn composer_stop(&mut self, tx: &mut Tx) {
         if let Some(session) = self.agents.live.focused.clone() {
@@ -184,6 +258,63 @@ impl DockHost for State {
     fn dock_pane_h(&self) -> Option<f32> {
         rune::memo::layout_with("agent-chat", |r| r[3])
     }
+}
+
+impl State {
+    /// Attaches a file as OpenCode Desktop does: inline when the model reads it natively and it
+    /// fits (images, PDFs, up to 20 MB), else by path for the server to read (it's this Mac's).
+    fn attach_path(&mut self, path: &Path) {
+        let name = attach::name_of(path);
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() && attach::native_mime(path).is_some() && m.len() as usize <= attach::MAX_BYTES => match attach::from_path(path) {
+                Ok(a) => {
+                    attach::push_unique(&mut self.agents.live.files, a);
+                }
+                Err(e) => self.chat_error(e),
+            },
+            Ok(m) if m.is_file() => {
+                let mime = match attach::head(path) {
+                    Ok(h) => attach::mime_for(path, &h).to_owned(),
+                    Err(e) => return self.chat_error(e),
+                };
+                let path = path.to_string_lossy().into_owned();
+                if !self.agents.live.paths.iter().any(|p| p.path == path) {
+                    self.agents.live.paths.push(PathAttachment { name, mime, path });
+                }
+            }
+            Ok(_) => self.chat_error(format!("{name} is a folder")),
+            Err(e) => self.chat_error(format!("{name}: {e}")),
+        }
+    }
+
+    /// Shows `error` in the chat's header, against its session.
+    fn chat_error(&mut self, error: String) {
+        let Some(session) = self.agents.live.focused.clone() else { return };
+        self.agents.live.errors.retain(|(s, _)| *s != session);
+        self.agents.live.errors.push((session, error));
+    }
+}
+
+/// The local file a reply's link names: a `file://` URL or a path, with any `:line[:col]` or
+/// `#L…` dropped, relative ones read against `dir`. None when there's no such file.
+fn link_path(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let raw = url.strip_prefix("file://").unwrap_or(url);
+    let raw = raw.split('#').next().unwrap_or(raw);
+    let mut candidates = vec![raw.to_owned()];
+    // `src/main.rs:42` and `src/main.rs:42:7`: try without the trailing numbers too.
+    let mut trimmed = raw;
+    while let Some((head, tail)) = trimmed.rsplit_once(':') {
+        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        trimmed = head;
+        candidates.push(trimmed.to_owned());
+    }
+    candidates
+        .into_iter()
+        .map(PathBuf::from)
+        .filter_map(|p| if p.is_relative() { dir.map(|d| d.join(&p)) } else { Some(p) })
+        .find(|p| p.exists())
 }
 
 /// One frame of the session view's animations and timers, and the dock opening or closing as
@@ -277,6 +408,42 @@ mod tests {
         s.got_live(crate::sources::opencode_live::LiveEvent::Sessions(vec![l]));
         assert!(!s.dock_busy("per_1"));
         assert_eq!(session_view::dock::shown(&s), None);
+    }
+
+    #[test]
+    fn a_link_names_a_file_against_the_sessions_folder_with_its_line_dropped() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let main = dir.join("src/main.rs");
+        assert_eq!(link_path("src/main.rs", Some(dir)), Some(main.clone()));
+        assert_eq!(link_path("src/main.rs:42", Some(dir)), Some(main.clone()));
+        assert_eq!(link_path("src/main.rs:42:7", Some(dir)), Some(main.clone()));
+        assert_eq!(link_path(&format!("file://{}#L3", main.display()), None), Some(main.clone()));
+        assert_eq!(link_path("src/nope.rs", Some(dir)), None);
+        assert_eq!(link_path("src/main.rs", None), None, "relative, with no folder to read it in");
+    }
+
+    #[test]
+    fn files_attach_inline_when_the_model_reads_them_else_by_path_and_go_with_the_reply() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let png = std::env::temp_dir().join(format!("junction-attach-{}.png", std::process::id()));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        s.attach_path(&png);
+        let _ = std::fs::remove_file(&png);
+        s.attach_path(&dir.join("Cargo.toml"));
+        s.attach_path(&dir.join("Cargo.toml"));
+        s.attach_path(&dir.join("src"));
+        let live = &s.agents.live;
+        assert_eq!(live.files.len(), 1, "the image goes inline");
+        assert_eq!(live.paths.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cargo.toml"], "the rest by path, once, and not the folder");
+        assert!(live.error("ses_2").is_some_and(|e| e.contains("folder")));
+
+        s.agents.live.composer = TextEdit::new("");
+        assert!(s.composer_has_extra_payload(), "files alone can be sent");
+        let mut tx = Tx::default();
+        s.composer_send(&mut tx);
+        assert!(s.agents.live.files.is_empty() && s.agents.live.paths.is_empty(), "they went with it");
     }
 
     #[test]

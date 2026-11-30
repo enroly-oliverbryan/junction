@@ -722,6 +722,11 @@ fn scene_agent_chat(s: &mut State) {
     l.state = model::SessionState::Running;
     l.pending.clear();
     s.agents.live.composer = rune::TextEdit::new("Filter in the menu's query, and add a test for archived tags.");
+    s.agents.live.paths.push(opencode_kit::client::PathAttachment {
+        name: "bulk-apply-menu.ts".into(),
+        mime: "text/plain".into(),
+        path: "/Users/oliver/work/cas-shield/packages/tags/src/bulk-apply-menu.ts".into(),
+    });
 }
 
 /// The agent asking a question with options.
