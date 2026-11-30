@@ -86,7 +86,10 @@ pub fn start() -> Result<Status, String> {
     let stderr = std::fs::File::create(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
     let mut cmd = Command::new(&cli);
     cmd.args(["serve", "--service"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr).current_dir(home());
-    if let Some(env) = env {
+    if let Some(mut env) = env {
+        // Junction's own say over where OpenCode keeps its state wins: `check` finds the
+        // registration under Junction's `XDG_STATE_HOME`, so the service must write it there.
+        env.extend(std::env::vars().filter(|(k, _)| k.starts_with("XDG_") || k.starts_with("OPENCODE_")));
         cmd.env_clear().envs(env);
     }
     // Its own process group: Junction quitting (or a signal to it) doesn't take the service down.
@@ -101,9 +104,8 @@ pub fn start() -> Result<Status, String> {
             return Ok(check());
         }
         if let Ok(Some(exit)) = child.try_wait() {
-            let tail = std::fs::read_to_string(&log).unwrap_or_default();
-            let tail = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
-            return Err(if tail.is_empty() { format!("it exited ({exit})") } else { format!("it exited ({exit}): {tail}") });
+            let why = why_it_exited(&std::fs::read_to_string(&log).unwrap_or_default());
+            return Err(if why.is_empty() { format!("it exited ({exit})") } else { format!("it exited ({exit}): {why}") });
         }
         if Instant::now() >= deadline {
             std::thread::spawn(move || {
@@ -115,8 +117,22 @@ pub fn start() -> Result<Status, String> {
     }
 }
 
+/// The line of the service's output that says why it stopped: its first `Error:` (a stack and
+/// its causes follow it), else the last line.
+fn why_it_exited(log: &str) -> String {
+    let lines = || log.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines().find_map(|l| l.strip_prefix("Error:")).or_else(|| lines().next_back()).unwrap_or("").trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_error_line_says_why_it_exited_not_the_stack_after_it() {
+        let log = "Starting\nError: Managed service port 49374 is already in use.\n    at <anonymous> {\n  [cause]: ServeError\n}\n";
+        assert_eq!(why_it_exited(log), "Managed service port 49374 is already in use.");
+        assert_eq!(why_it_exited("starting\nkilled\n"), "killed");
+    }
+
     use super::*;
 
     #[test]
@@ -127,6 +143,28 @@ mod tests {
         let found = find_cli(Some(&format!("/nowhere:{}", dir.display())));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, Some(dir.join("opencode")));
+    }
+
+    /// Starts a second service, isolated from the user's, and stops it. Its state, data and
+    /// config go in a scratch folder, with a port of its own (unset, it takes the user's):
+    /// `export D=$(mktemp -d) XDG_STATE_HOME=$D/state XDG_DATA_HOME=$D/data XDG_CONFIG_HOME=$D/config;
+    /// opencode service set port 49999; cargo test live_service_start -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_service_start() {
+        let state = std::env::var("XDG_STATE_HOME").expect("XDG_STATE_HOME set to a scratch folder, not the user's");
+        assert!(std::env::var("XDG_DATA_HOME").is_ok() && std::env::var("XDG_CONFIG_HOME").is_ok(), "XDG_DATA_HOME and XDG_CONFIG_HOME too (the config holds the service's port)");
+        assert!(state.starts_with(std::env::temp_dir().to_str().unwrap()) || state.starts_with("/var/folders") || state.starts_with("/tmp"), "{state} isn't a scratch folder");
+        assert!(matches!(check(), Status::NotRunning { .. }), "nothing runs there yet");
+        let started = Instant::now();
+        let status = start();
+        println!("{status:?} after {:?}", started.elapsed());
+        let svc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(Path::new(&state).join("opencode/service.json")).unwrap()).unwrap();
+        let pid = svc["pid"].as_i64().unwrap();
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+        assert!(matches!(status, Ok(Status::Connected { .. })), "{status:?}");
+        let log = std::fs::read_to_string(log_path()).unwrap_or_default();
+        println!("log: {} lines", log.lines().count());
     }
 
     /// Reads this Mac's login shell: `cargo test login_shell -- --ignored --nocapture`.
