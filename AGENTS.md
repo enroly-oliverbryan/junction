@@ -12,7 +12,7 @@ Junction is a desktop application that brings together:
 Layout:
 
 - `src/` - the app crate (single crate, Rune pinned to `f93467e`)
-  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `light`, `custom`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`, `connections`, `opencode-down`, `start-agent`, `start-agent-models`, `start-agent-empty`, `agents`, `agent-live`, `agent-question`; `--window note --scene typed`)
+  - `main.rs` - `State`, app wiring (two windows via `run_windows`: `main` and the `note` panel), headless scenes (`board`, `detail`, `light`, `custom`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `settings`, `connections`, `opencode-down`, `start-agent`, `start-agent-models`, `start-agent-empty`, `agents`, `agent-live`, `agent-question`, `delete-agent`; `--window note --scene typed`)
   - `settings.rs` - per-user `Settings` (Jira site, project key, board type, `gh` account, optional integrations, OpenCode checkouts, quick note shortcut, status-to-column overrides, UI zoom, pane widths, custom theme), one JSON row in the store's `settings` table
   - `setup.rs` - the setup page (shown until `Settings::ready`, connections only) and the Settings page (⌘,), one view. Settings has tabs (`SettingsTab`): Customisation (theme: Light / Dark / Custom maker, quick note shortcut, columns) and Connections (Jira, GitHub, Calendar, OpenCode)
   - `agent.rs` - starting OpenCode agents from a ticket: the Start agent dialog (checkout from `Settings::checkouts`, model, optional worktree, notes; the model and worktree choices are remembered in `Settings`) and the ticket's agent sessions in its detail pane

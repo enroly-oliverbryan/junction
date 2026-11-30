@@ -212,6 +212,7 @@ impl State {
             Event::OpenCode(status) => self.opencode = Some(status),
             Event::AgentSessions(sessions) => self.got_agent_sessions(sessions),
             Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
+            Event::AgentDeleteFailed { session, error } => self.agent_delete_failed(session, error),
             Event::Models(models) => self.got_models(models),
             Event::Live(e) => self.got_live(e),
             Event::NeedsSignIn(src) => {
@@ -722,6 +723,12 @@ fn scene_agent_question(s: &mut State) {
     s.agents.live.picks.insert("frm_1/where".into(), vec!["menu".into()]);
 }
 
+/// The delete confirmation for ENROLY-6268's worktree session.
+fn scene_delete_agent(s: &mut State) {
+    scene_agents(s);
+    s.agents.confirm_delete = Some("ses_2".into());
+}
+
 /// Settings' Connections tab with OpenCode on and no service answering.
 fn scene_opencode_down(s: &mut State) {
     scene_connections(s);
@@ -738,7 +745,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-question", scene_agent_question)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

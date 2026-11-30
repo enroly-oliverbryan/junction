@@ -40,6 +40,9 @@ pub enum Command {
     StartAgent(Box<opencode::StartRequest>),
     /// Send a recorded session's first prompt again.
     ResendFirstPrompt(String),
+    /// Delete a session in OpenCode, then Junction's record of it (answered with
+    /// `Event::AgentSessions`, or `Event::AgentDeleteFailed`).
+    DeleteAgent(String),
     /// List the service's models (answered with `Event::Models`).
     ListModels,
     /// For the OpenCode live thread (started on the first one while OpenCode is on).
@@ -92,6 +95,8 @@ pub enum Event {
     AgentSessions(Vec<AgentSession>),
     /// Starting on this ticket failed before there was a session to record.
     AgentStartFailed { ticket_key: String, error: String },
+    /// Deleting this session failed; it's still there.
+    AgentDeleteFailed { session: String, error: String },
     Models(Result<opencode::Models, String>),
     Live(opencode_live::LiveEvent),
 }
@@ -201,6 +206,7 @@ impl Worker {
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
+                    Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::ListModels) => {
                         let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
@@ -454,6 +460,22 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
         Err(e) => Err(format!("cache: {e}")),
     };
     first_prompt_result(&store, emit, session, sent);
+}
+
+/// OpenCode first, so a failure there leaves the session listed (and deletable again).
+fn delete_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
+    let failed = |error: String| emit(Event::AgentDeleteFailed { session: session.to_owned(), error });
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    if let Err(e) = opencode::delete_session(session) {
+        return failed(e);
+    }
+    if let Err(e) = store.delete_agent_session(session) {
+        return failed(format!("cache: {e}"));
+    }
+    emit_sessions(&store, emit);
 }
 
 fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent: Result<(), String>) {

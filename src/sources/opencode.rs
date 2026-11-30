@@ -215,6 +215,17 @@ pub fn resend_first(session: &str, prompt: &FirstPrompt) -> Result<(), String> {
     send_first(&server, session, prompt)
 }
 
+/// Deletes a session on the service, with its messages. One the service no longer has counts as
+/// deleted. Its worktree, if it had one, stays.
+pub fn delete_session(session: &str) -> Result<(), String> {
+    let (server, _) = connect()?;
+    match server.delete_session(session) {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. }) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 pub fn ticket_prompt(ticket: &Ticket, checkout: &Checkout, directory: &str, worktree: bool, instructions: &str) -> String {
     let location = if worktree {
         format!(
@@ -319,7 +330,8 @@ mod tests {
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));
-        created.server.delete_session(id).unwrap();
+        delete_session(id).unwrap();
+        delete_session(id).expect("a session already gone counts as deleted");
         let info = info.unwrap();
         let info = info.get("data").unwrap_or(&info);
         assert_eq!(info["title"], "ENROLY-1: Junction live test");

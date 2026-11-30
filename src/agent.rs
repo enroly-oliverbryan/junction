@@ -27,6 +27,12 @@ pub struct Agents {
     pub models: Option<Result<Models, String>>,
     /// Live status, requests, the focused transcript and their controls (`agent_live`).
     pub live: crate::agent_live::AgentLive,
+    /// The session the delete confirmation asks about.
+    pub confirm_delete: Option<String>,
+    /// Sessions being deleted.
+    pub deleting: Vec<String>,
+    /// Session and why deleting it failed.
+    pub delete_errors: Vec<(String, String)>,
 }
 
 /// What a session recorded before its first prompt went shows when Junction didn't see the
@@ -151,8 +157,32 @@ impl State {
                 self.agents.starting.remove(i);
             }
         }
+        self.agents.deleting.retain(|id| sessions.iter().any(|s| s.id == *id));
+        // A deleted session's chat goes with it.
+        let live = &mut self.agents.live;
+        if live.chat.as_ref().is_some_and(|id| !sessions.iter().any(|s| s.id == *id)) {
+            live.chat = None;
+            live.pane.set_open(false);
+        }
         self.agents.sessions = sessions;
         self.watch_agents();
+    }
+
+    /// Deletes the session the confirmation asked about, in OpenCode and here.
+    fn delete_agent(&mut self) {
+        let Some(id) = self.agents.confirm_delete.take() else { return };
+        if self.agents.deleting.contains(&id) {
+            return;
+        }
+        self.agents.delete_errors.retain(|(s, _)| *s != id);
+        self.agents.deleting.push(id.clone());
+        self.send(Command::DeleteAgent(id));
+    }
+
+    pub fn agent_delete_failed(&mut self, session: String, error: String) {
+        self.agents.deleting.retain(|id| *id != session);
+        self.agents.delete_errors.retain(|(s, _)| *s != session);
+        self.agents.delete_errors.push((session, error));
     }
 
     pub fn agent_start_failed(&mut self, ticket_key: String, error: String) {
@@ -208,7 +238,26 @@ fn card(body: El, k: &Kit) -> El {
 fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
     let c = &k.c;
     let place = if sess.worktree { format!("{} · worktree {}", sess.checkout, folder_name(&sess.directory)) } else { sess.checkout.clone() };
-    let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(text(format!("OpenCode · {place}")).font(k.ty.ui).color(c.text_base).wrap());
+    let deleting = s.agents.deleting.contains(&sess.id);
+    let id = sess.id.clone();
+    let delete = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
+        .variant(rune_kit::IconButtonVariant::GhostMuted)
+        .label("Delete session")
+        .help(if deleting { "Deleting" } else { "Delete session" })
+        .disabled(deleting)
+        .on_press(move |s: &mut State| s.agents.confirm_delete = Some(id.clone()))
+        .build(k)
+        .key(format!("delete-{}", sess.id));
+    let head = row()
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .child(text(format!("OpenCode · {place}")).font(k.ty.ui).color(c.text_base).wrap().grow(1.0).shrink().w(0.0))
+        .child(delete);
+    let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(head);
+    if let Some((_, e)) = s.agents.delete_errors.iter().find(|(id, _)| *id == sess.id) {
+        body = body.child(text(format!("Couldn't delete: {e}")).font(k.ty.small).color(red(k)).wrap());
+    }
     if sess.sent {
         return card(body.child(crate::agent_live::live_body(s, sess, k)), k);
     }
@@ -226,6 +275,27 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
 
 fn folder_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_owned())
+}
+
+/// Asks before deleting a session: it goes from OpenCode too, which can't be undone.
+pub fn delete_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(sess) = s.agents.confirm_delete.as_deref().and_then(|id| s.agents.sessions.iter().find(|x| x.id == id)) else { return };
+    let close = |s: &mut State| s.agents.confirm_delete = None;
+    let mut what = "Deletes it in OpenCode as well, with its messages. This can't be undone.".to_owned();
+    if sess.worktree {
+        what.push_str(&format!(" Its worktree stays at {}.", sess.directory));
+    }
+    let body = col()
+        .w_full()
+        .gap(14.0)
+        .padding(16.0)
+        .pt(0.0)
+        .child(text(what).font(k.ty.ui).color(k.c.text_muted).wrap())
+        .child(actions(vec![
+            button("Cancel").on_press(close).build(k).key("delete-cancel"),
+            button("Delete").on_press(|s: &mut State| s.delete_agent()).build(k).key("delete-confirm"),
+        ]));
+    Dialog::new("delete-agent", "Delete this session?").description(sess.title.clone()).width(460.0).fit().open(true).on_close(close).child(body).build(k, layer);
 }
 
 /// The Start agent dialog, when open. Its checkout menu goes above it in `layer`.
@@ -466,6 +536,30 @@ mod tests {
         s.start_agent();
         assert_eq!(s.agents.starting.len(), 1);
         assert_eq!(s.settings.agent_model, None, "nothing picked, nothing remembered");
+    }
+
+    #[test]
+    fn deleting_asks_first_then_drops_the_session_and_its_chat() {
+        let mut s = state();
+        s.agents.sessions = vec![session("ses_1", true, None), session("ses_2", true, None)];
+        s.open_chat("ses_1");
+        s.agents.confirm_delete = Some("ses_1".into());
+        s.delete_agent();
+        assert_eq!(s.agents.confirm_delete, None);
+        assert_eq!(s.agents.deleting, ["ses_1"]);
+
+        // A failure leaves it listed, with why.
+        s.agent_delete_failed("ses_1".into(), "offline".into());
+        assert!(s.agents.deleting.is_empty());
+        assert_eq!(s.agents.delete_errors, [("ses_1".to_owned(), "offline".to_owned())]);
+
+        s.agents.confirm_delete = Some("ses_1".into());
+        s.delete_agent();
+        assert!(s.agents.delete_errors.is_empty());
+        s.got_agent_sessions(vec![session("ses_2", true, None)]);
+        assert!(s.agents.deleting.is_empty());
+        assert_eq!(s.agents.live.chat, None, "its chat closes");
+        assert!(!s.agents.live.pane.is_open());
     }
 
     #[test]

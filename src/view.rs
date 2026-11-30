@@ -163,6 +163,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&borderless(&k));
     let mut layer = Vec::new();
     crate::agent::dialog(s, &k, &mut layer);
+    crate::agent::delete_dialog(s, &k, &mut layer);
     rune_kit::root(shell, layer)
 }
 

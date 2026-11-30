@@ -251,6 +251,11 @@ impl Store {
             .optional()
     }
 
+    pub fn delete_agent_session(&self, session_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [session_id])?;
+        Ok(())
+    }
+
     /// A send of the first prompt is under way again: no error until it answers.
     pub fn clear_first_prompt_error(&self, session_id: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET error = NULL WHERE session_id = ?1", [session_id])?;
@@ -364,6 +369,10 @@ mod tests {
         let sent = &s.agent_sessions().unwrap()[0];
         assert!(sent.sent);
         assert_eq!(sent.error, None);
+
+        s.delete_agent_session("ses_1").unwrap();
+        assert!(s.agent_sessions().unwrap().is_empty());
+        assert_eq!(s.first_prompt("ses_1").unwrap(), None);
     }
 
     #[test]
