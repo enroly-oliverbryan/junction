@@ -20,9 +20,94 @@ use crate::State;
 use crate::sources::opencode_live::LiveCommand;
 use crate::view::red;
 
-/// The session view's palette for Junction's light or dark kit.
+/// The session view's palette for Junction's kit (after `sync_theme`).
 pub fn palette(k: &Kit) -> &'static Pal {
     pal(k.dark)
+}
+
+/// The OpenCode theme a custom look registers as.
+const THEME_ID: &str = "junction";
+
+/// Paints the session view in Junction's look: Light and Dark are OpenCode's own theme, a custom
+/// theme is registered as an OpenCode theme made from Junction's kit (`theme_tokens`). Cheap to
+/// call every frame: it re-registers only when the look changes.
+pub fn sync_theme(look: &crate::theme::Look, k: &Kit) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<crate::theme::Look>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref() != Some(look) {
+        if matches!(look, crate::theme::Look::Custom(_)) {
+            let tokens = theme_tokens(k);
+            session_view::themes::register(THEME_ID, "Junction", [tokens.clone(), tokens]);
+        }
+        *last = Some(look.clone());
+    }
+    drop(last);
+    // Per thread in `opencode-ui`: set on the thread that draws, every time.
+    let id = if matches!(look, crate::theme::Look::Custom(_)) { THEME_ID } else { session_view::themes::DEFAULT };
+    session_view::themes::set_active(id);
+}
+
+/// OpenCode theme tokens from Junction's kit, whose palette names the same roles. What it leaves
+/// out (syntax, diff and agent colours) stays OpenCode's for the kit's appearance.
+fn theme_tokens(k: &Kit) -> serde_json::Map<String, serde_json::Value> {
+    let c = &k.c;
+    let pairs = [
+        ("background-bg-base", c.bg_base),
+        ("background-bg-deep", c.bg_deep),
+        ("background-bg-layer-01", c.layer_01),
+        ("background-bg-layer-02", c.layer_02),
+        ("background-bg-layer-03", c.layer_03),
+        ("background-bg-layer-04", c.layer_04),
+        ("background-bg-contrast", c.bg_contrast),
+        ("background-bg-accent", c.bg_accent),
+        ("background-bg-button-neutral", c.bg_button_neutral),
+        ("background-bg-icon-button-contrast", c.bg_icon_button_contrast),
+        ("background-bg-inverse", c.bg_inverse),
+        ("background-stronger", c.layer_02),
+        ("text-text-base", c.text_base),
+        ("text-text-muted", c.text_muted),
+        ("text-text-faint", c.text_faint),
+        ("text-text-accent", c.text_accent),
+        ("text-text-accent-hover", c.text_accent),
+        ("text-text-inverse", c.text_inverse),
+        ("text-text-contrast", c.text_contrast),
+        ("text-stronger", c.text_strong),
+        ("text-strong", c.text_strong),
+        ("text-base", c.text_base),
+        ("text-weak", c.text_weak),
+        ("icon-icon-base", c.icon_base),
+        ("icon-icon-muted", c.icon_muted),
+        ("icon-icon-faint", c.icon_faint),
+        ("icon-icon-contrast", c.icon_contrast),
+        ("icon-icon-inverse", c.icon_inverse),
+        ("icon-icon-accent", c.icon_accent),
+        ("icon-icon-accent-hover", c.icon_accent),
+        ("icon-base", c.icon_base),
+        ("icon-weak-base", c.icon_muted),
+        ("icon-interactive-base", c.icon_accent),
+        ("icon-warning-base", c.warning.icon),
+        ("border-border-base", c.border_base),
+        ("border-border-muted", c.border_muted),
+        ("border-border-strong", c.border_strong),
+        ("border-border-focus", c.border_focus),
+        ("overlay-simple-overlay-hover", c.hover),
+        ("overlay-simple-overlay-pressed", c.pressed),
+        ("overlay-simple-overlay-contrast-hover", c.contrast_hover),
+        ("overlay-simple-overlay-contrast-pressed", c.contrast_pressed),
+        ("overlay-simple-overlay-scrim", c.scrim),
+        ("surface-raised-base-hover", c.surface_raised_hover),
+    ];
+    let states = [("success", &c.success), ("danger", &c.danger), ("warning", &c.warning), ("info", &c.info)];
+    let states = states.into_iter().flat_map(|(name, st)| {
+        [(format!("state-bg-{name}"), st.bg), (format!("state-fg-{name}"), st.fg), (format!("state-border-{name}"), st.border)]
+    });
+    pairs
+        .into_iter()
+        .map(|(name, color)| (name.to_owned(), color))
+        .chain(states)
+        .map(|(name, color)| (name, serde_json::Value::String(color.hex())))
+        .collect()
 }
 
 impl TimelineHost for State {
@@ -426,6 +511,7 @@ mod tests {
     fn files_attach_inline_when_the_model_reads_them_else_by_path_and_go_with_the_reply() {
         let mut s = crate::init();
         crate::scene_agent_chat(&mut s);
+        s.agents.live.paths.clear();
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let png = std::env::temp_dir().join(format!("junction-attach-{}.png", std::process::id()));
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
@@ -459,6 +545,7 @@ mod tests {
     fn the_composer_is_busy_while_the_focused_session_runs_and_sends_nothing_empty() {
         let mut s = crate::init();
         crate::scene_agent_chat(&mut s);
+        s.agents.live.paths.clear();
         assert!(s.composer_busy());
         s.agents.live.composer = TextEdit::new("   ");
         let mut tx = Tx::default();
