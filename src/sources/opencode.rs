@@ -110,11 +110,25 @@ impl Models {
 }
 
 /// `GET /api/model`, enabled ones only, plus OpenCode's recent model. Blocking.
+///
+/// A service that has sat idle can answer its first listing with no models while it reloads its
+/// catalogue (seen on 2.4.3); an empty list is asked for again for a few seconds before it's
+/// believed.
 pub fn models() -> Result<Models, String> {
     let (server, _) = connect()?;
-    let v = server.get("/api/model").map_err(|e| format!("listing models: {e}"))?;
+    let mut list = Vec::new();
+    for attempt in 0..4 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+        }
+        let v = server.get("/api/model").map_err(|e| format!("listing models: {e}"))?;
+        list = parse_models(&v);
+        if !list.is_empty() {
+            break;
+        }
+    }
     let recent = std::fs::read_to_string(state_dir().join("opencode/model.json")).ok().and_then(|t| recent_model(&t));
-    Ok(Models { list: parse_models(&v), recent })
+    Ok(Models { list, recent })
 }
 
 /// By provider, so the menu's groups don't repeat; the service's order (newest first) within one.
