@@ -46,15 +46,14 @@ pub fn delete_secret(service: &str) -> Result<(), Error> {
 /// `gh` keeps its tokens (go-keyring). An item the tool makes trusts the tool, in partition
 /// `apple-tool:`, so no build of Junction ever needs to be let in: items Junction made itself got
 /// a `cdhash:` partition (a build without an Apple Team ID has no stabler one), so each new build
-/// asked for the login password, once per item. The tool takes the secret on stdin (`-i`), in
-/// hex, never in its arguments.
+/// asked for the login password, once per item. The tool takes the secret in hex, and nothing it
+/// prints on a failed write is shown (it can quote the secret).
 ///
 /// The items are named `<service>.v2`, apart from the ones Junction made, so the tool never
 /// touches an old item (that would prompt for the tool). An old item is read once through the
 /// Keychain API (its last prompt), moved to the new name, and deleted. Tests and headless runs use
 /// Rune's in-memory store instead.
 mod keychain {
-    use std::io::Write;
     use std::process::{Command, Stdio};
 
     use super::Error;
@@ -89,13 +88,18 @@ mod keychain {
         if std::str::from_utf8(bytes).is_err() || bytes.iter().any(u8::is_ascii_control) {
             return Err("a Keychain secret must be one line of text".into());
         }
+        // In hex, as an argument: `security -i` cuts a command line at about 4,000 characters
+        // (a Jira sign-in is longer), and a bare `-w` reads at most 128 from stdin. Only processes
+        // running as this user can see another's arguments, and those can read the item anyway.
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let command = format!("add-generic-password -U -s \"{}\" -a \"{account}\" -X {hex}\n", name(service));
-        let mut child = Command::new(TOOL).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
-        child.stdin.take().ok_or("no stdin")?.write_all(command.as_bytes())?;
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            return Err(format!("saving to the Keychain: {}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("").trim()).into());
+        let status = Command::new(TOOL)
+            .args(["add-generic-password", "-U", "-s", &name(service), "-a", account, "-X", &hex])
+            .stdout(Stdio::null())
+            // Its complaints can quote the command, secret and all: never shown.
+            .stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(format!("saving to the Keychain failed (security exited with {})", status.code().unwrap_or(-1)).into());
         }
         Ok(())
     }
@@ -224,9 +228,10 @@ mod tests {
     fn live_keychain_round_trip_through_the_security_tool() {
         use super::keychain::{delete_item, find, name, write_item};
         let service = format!("dev.junction.test-{}", std::process::id());
-        let secret = br#"{"refresh_token":"a b \"quoted\""}"#;
-        write_item(&service, "test", secret).unwrap();
-        assert_eq!(find(&name(&service)).unwrap().as_deref(), Some(&secret[..]));
+        // Quotes, spaces, and longer than `security -i` takes on one line (a Jira sign-in is).
+        let secret = format!(r#"{{"refresh_token":"a b \"quoted\"","access_token":"{}"}}"#, "x".repeat(6000)).into_bytes();
+        write_item(&service, "test", &secret).unwrap();
+        assert_eq!(find(&name(&service)).unwrap().as_deref(), Some(secret.as_slice()));
         delete_item(&service).unwrap();
         assert_eq!(find(&name(&service)).unwrap(), None);
         delete_item(&service).expect("deleting what isn't there is fine");
