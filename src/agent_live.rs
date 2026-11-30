@@ -120,6 +120,9 @@ impl State {
         let mut fresh = AgentLive::default();
         // The view's wakers were set up once, at launch.
         std::mem::swap(&mut fresh.view, &mut self.agents.live.view);
+        if let Some(w) = self.settings.chat_width {
+            fresh.pane.set_width(w);
+        }
         self.agents.live = fresh;
         self.watch_agents();
     }
@@ -137,6 +140,14 @@ impl State {
         self.agents.live.chat = Some(session.to_owned());
         self.agents.live.pane.set_open(true);
         self.sync_agent_focus();
+    }
+
+    /// Saves the chat pane's width (after a drag on its edge, or a reset).
+    pub fn save_chat_width(&mut self) {
+        let w = self.agents.live.pane.width();
+        if self.settings.chat_width.unwrap_or(self.agents.live.pane.default_width()) != w {
+            self.update_settings(|st| st.chat_width = Some(w));
+        }
     }
 
     pub fn close_chat(&mut self) {

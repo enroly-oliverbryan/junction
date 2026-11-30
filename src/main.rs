@@ -151,6 +151,9 @@ impl State {
         if let Some(w) = self.settings.inspector_width {
             self.inspector.set_width(w);
         }
+        if let Some(w) = self.settings.chat_width {
+            self.agents.live.pane.set_width(w);
+        }
     }
 
     /// Saves the panes' widths once a drag on an edge (or a double-click resetting one) ends.
@@ -875,12 +878,12 @@ mod tests {
     fn open_chat_opens_the_chat_pane_and_its_grip_resizes_it() {
         let mut rt = runtime(scene_agents);
         settle(&mut rt);
-        assert!(rt.find("agent-chat").is_none(), "closed until asked");
+        assert!(!rt.state.agents.live.pane.is_open() && rt.find("chat-grip").is_none(), "closed until asked");
         let (x, y) = rt.find("chat-ses_2").expect("Open chat on the card");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(rt.find("agent-chat").is_some());
+        assert!(rt.state.agents.live.pane.is_open() && rt.find("close-chat").is_some());
         assert_eq!(rt.state.agents.live.focused.as_deref(), Some("ses_2"));
 
         let before = rt.state.agents.live.pane.width();
@@ -891,12 +894,13 @@ mod tests {
         rt.pointer_up(x - 60.0, y);
         settle(&mut rt);
         assert_eq!(rt.state.agents.live.pane.width(), before + 60.0, "dragging left widens it");
+        assert_eq!(rt.state.settings.chat_width, Some(before + 60.0), "and the width is kept");
 
         let (x, y) = rt.find("close-chat").expect("the chat's close button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(rt.find("agent-chat").is_none());
+        assert!(!rt.state.agents.live.pane.is_open() && rt.find("chat-grip").is_none());
         assert_eq!(rt.state.agents.live.focused, None);
     }
 

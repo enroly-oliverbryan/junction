@@ -44,6 +44,8 @@ pub struct Settings {
     /// The sidebar's and the detail pane's widths as last dragged. None until resized.
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
+    /// The OpenCode chat pane's width as last dragged. None until resized.
+    pub chat_width: Option<f32>,
     /// Light, Dark, or the custom theme below.
     pub appearance: Appearance,
     /// The theme maker's colours, kept while Light or Dark is picked. None until made.
@@ -91,6 +93,7 @@ impl Default for Settings {
             zoom: 1.0,
             sidebar_width: None,
             inspector_width: None,
+            chat_width: None,
             appearance: Appearance::default(),
             theme: None,
         }

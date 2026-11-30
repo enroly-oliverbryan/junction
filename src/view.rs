@@ -145,8 +145,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(board.w(0.0).grow(1.0).shrink());
     // The OpenCode chat sits between the board and the ticket's detail, resized from its left
     // edge. (A nested `SplitView` would reserve a toolbar row it has no toolbar for.)
-    if s.settings.opencode && s.agents.live.pane.is_open() {
-        main = main.child(chat_column(s, &k));
+    if s.settings.opencode {
+        main = main.child(chat_column(s, &k, cx.is_reduced_motion()));
     }
 
     let inspector = match s.selection() {
@@ -170,10 +170,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     rune_kit::root(shell, layer)
 }
 
-/// The chat pane at its width, with a grip on its left edge: dragging left widens it, and
-/// dragging it below half its minimum closes it, as the other panes do.
-fn chat_column(s: &State, k: &Kit) -> El {
+/// The chat pane: a slot whose width springs between 0 and the pane's as it opens and closes,
+/// as `SplitView`'s panes do, its contents kept at the pane's width (clipped) so they don't
+/// reflow on the way. A grip on its left edge resizes it: dragging left widens it, below half its
+/// minimum closes it, and the width is saved when the drag ends.
+fn chat_column(s: &State, k: &Kit, reduced: bool) -> El {
     let pane = &s.agents.live.pane;
+    let open = pane.is_open();
+    let spring = if reduced { rune::Spring::NONE } else { rune_kit::shell::PaneMotion::new().spring_for(k, pane.width()) };
+    let body = col()
+        .key("chat-body")
+        .w(pane.width())
+        .h_full()
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .fill(crate::chat::palette(k).bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
+        .child(crate::chat::chat_pane(s, k));
+    let mut slot = el().key("chat-column").role("region").label("Chat").w(if open { pane.width() } else { 0.0 }).h_full().motion(spring).clip_soft(0.0).child(body);
+    if !open {
+        return slot.a11y_hidden();
+    }
     let grip = el()
         .key("chat-grip")
         .role("separator")
@@ -183,25 +199,23 @@ fn chat_column(s: &State, k: &Kit) -> El {
         .pin(Some(0.0), Some(0.0), None, Some(0.0))
         .cursor(rune::Cursor::ResizeColumn)
         .fill(Color::TRANSPARENT)
-        .on_drag(|s: &mut State, d: &mut rune::Drag, _: &mut rune::Tx| {
+        .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
             let p = &mut s.agents.live.pane;
             match d.phase {
                 rune::Phase::Down => d.data = p.width(),
-                rune::Phase::Move => p.drag_to(d.data - d.dx),
-                rune::Phase::Up => {}
+                rune::Phase::Move => {
+                    p.drag_to(d.data - d.dx);
+                    tx.instant();
+                }
+                rune::Phase::Up => s.save_chat_width(),
             }
         })
-        .on_double_press(|s: &mut State| s.agents.live.pane.reset_width());
-    col()
-        .key("chat-column")
-        .w(pane.width())
-        .h_full()
-        .shrink()
-        .min_w(0.0)
-        .fill(crate::chat::palette(k).bg_base)
-        .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-        .child(crate::chat::chat_pane(s, k))
-        .child(grip)
+        .on_double_press(|s: &mut State| {
+            s.agents.live.pane.reset_width();
+            s.save_chat_width();
+        });
+    slot = slot.child(grip);
+    slot
 }
 
 /// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
