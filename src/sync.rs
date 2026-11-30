@@ -50,6 +50,8 @@ pub enum Command {
     DeleteAgent(String),
     /// List the service's models (answered with `Event::Models`).
     ListModels,
+    /// Find the installed editors (answered with `Event::Editors`).
+    DetectEditors,
     /// For the OpenCode live thread (started on the first one while OpenCode is on).
     Live(opencode_live::LiveCommand),
 }
@@ -103,6 +105,8 @@ pub enum Event {
     /// Deleting this session failed; it's still there.
     AgentDeleteFailed { session: String, error: String },
     Models(Result<opencode::Models, String>),
+    /// The installed editors, by `open-in` id.
+    Editors(Vec<&'static str>),
     Live(opencode_live::LiveEvent),
 }
 
@@ -223,6 +227,10 @@ impl Worker {
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
+                    Some(Command::DetectEditors) => {
+                        let found = tokio::task::spawn_blocking(crate::editor::installed).await.unwrap_or_default();
+                        self.send(Event::Editors(found));
+                    }
                     Some(Command::ListModels) => {
                         let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
                         self.send(Event::Models(models));

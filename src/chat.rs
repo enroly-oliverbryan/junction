@@ -16,6 +16,9 @@ use session_view::dock::{Dock, DockHost};
 use session_view::palette::{Pal, pal};
 use session_view::TimelineHost;
 
+/// What a path in inline code links to (`session-view` builds these from `code_links`).
+const CODE_LINK: &str = "opencode-code-path:";
+
 use crate::State;
 use crate::sources::opencode_live::LiveCommand;
 use crate::view::red;
@@ -135,18 +138,37 @@ impl TimelineHost for State {
     fn is_session_live(&self, session: &str) -> bool {
         self.agent_running(session)
     }
-    /// A web or mail link opens in the browser; a file link (a path, maybe with `:line`) opens
-    /// in its default app, read against the session's checkout or worktree.
+    /// A web or mail link opens in the browser; a file link (a path, maybe with `:line`, or a
+    /// path in inline code the reply named) opens in the editor Settings picked, read against
+    /// the session's checkout or worktree.
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if ["http://", "https://", "mailto:"].iter().any(|p| url.starts_with(p)) {
             let _ = tx.open_url(url);
             return;
         }
+        let url = url.strip_prefix(CODE_LINK).unwrap_or(url);
         let dir = self.agents.live.focused.as_deref().and_then(|id| self.session_directory(id)).map(Path::new);
-        match link_path(url, dir) {
-            Some(path) => TimelineHost::open_file(self, path),
+        match crate::editor::target(url, dir) {
+            Some(t) => crate::editor::open(&t, self.settings.editor.as_deref()),
             None => self.chat_error(format!("Can't open {url}")),
         }
+    }
+    /// Inline code in a finished reply that names a file in the session's folder: those draw as
+    /// links (OpenCode Desktop's file paths in code). Cached per reply, so it reads the disk once.
+    fn code_links(&self, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashSet<String>>> {
+        if live {
+            return None;
+        }
+        let dir = self.agents.live.focused.as_deref().and_then(|id| self.session_directory(id))?;
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (dir, body).hash(&mut h);
+            h.finish()
+        };
+        let mut cache = self.agents.live.code_links.borrow_mut();
+        let found = cache.entry(key).or_insert_with(|| std::rc::Rc::new(file_spans(body, Path::new(dir)))).clone();
+        (!found.is_empty()).then_some(found)
     }
 
     // `session_view::delegate_view_state!`, which takes a field of `self` and not a path.
@@ -380,26 +402,28 @@ impl State {
     }
 }
 
-/// The local file a reply's link names: a `file://` URL or a path, with any `:line[:col]` or
-/// `#L…` dropped, relative ones read against `dir`. None when there's no such file.
-fn link_path(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
-    let raw = url.strip_prefix("file://").unwrap_or(url);
-    let raw = raw.split('#').next().unwrap_or(raw);
-    let mut candidates = vec![raw.to_owned()];
-    // `src/main.rs:42` and `src/main.rs:42:7`: try without the trailing numbers too.
-    let mut trimmed = raw;
-    while let Some((head, tail)) = trimmed.rsplit_once(':') {
-        if tail.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
-            break;
+/// Inline code spans in `body` that name a file under `dir` (a path, maybe with `:line`).
+fn file_spans(body: &str, dir: &Path) -> std::collections::HashSet<String> {
+    let mut found = std::collections::HashSet::new();
+    let mut in_fence = false;
+    for line in body.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
         }
-        trimmed = head;
-        candidates.push(trimmed.to_owned());
+        if in_fence {
+            continue;
+        }
+        let mut parts = line.split('`');
+        parts.next();
+        while let (Some(code), Some(_)) = (parts.next(), parts.next()) {
+            let looks_like_path = !code.is_empty() && !code.contains(char::is_whitespace) && (code.contains('/') || code.contains('.'));
+            if looks_like_path && crate::editor::target(code, Some(dir)).is_some() {
+                found.insert(code.to_owned());
+            }
+        }
     }
-    candidates
-        .into_iter()
-        .map(PathBuf::from)
-        .filter_map(|p| if p.is_relative() { dir.map(|d| d.join(&p)) } else { Some(p) })
-        .find(|p| p.exists())
+    found
 }
 
 /// One frame of the session view's animations and timers, and the dock opening or closing as
@@ -496,15 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn a_link_names_a_file_against_the_sessions_folder_with_its_line_dropped() {
+    fn inline_code_naming_a_file_in_the_folder_is_a_link() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let main = dir.join("src/main.rs");
-        assert_eq!(link_path("src/main.rs", Some(dir)), Some(main.clone()));
-        assert_eq!(link_path("src/main.rs:42", Some(dir)), Some(main.clone()));
-        assert_eq!(link_path("src/main.rs:42:7", Some(dir)), Some(main.clone()));
-        assert_eq!(link_path(&format!("file://{}#L3", main.display()), None), Some(main.clone()));
-        assert_eq!(link_path("src/nope.rs", Some(dir)), None);
-        assert_eq!(link_path("src/main.rs", None), None, "relative, with no folder to read it in");
+        let body = "Change `src/main.rs:42` and `src/nope.rs`, not `Cargo.lock` or `let x = 1`.\n```\n`src/agent.rs`\n```\nSee `src/chat.rs`.";
+        let found = file_spans(body, dir);
+        let mut found: Vec<&str> = found.iter().map(String::as_str).collect();
+        found.sort();
+        assert_eq!(found, ["Cargo.lock", "src/chat.rs", "src/main.rs:42"], "not a missing file, a sentence, or code in a fence");
     }
 
     #[test]

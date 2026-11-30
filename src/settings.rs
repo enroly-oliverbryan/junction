@@ -34,6 +34,9 @@ pub struct Settings {
     pub agent_worktree: bool,
     /// The Start agent dialog's model, as last started with. None until a start picked one.
     pub agent_model: Option<ModelChoice>,
+    /// The editor file links in the chat open in, by `open-in` app id (`vscode`, `zed`, ...).
+    /// None: the system's default app for the file.
+    pub editor: Option<String>,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
     pub hotkey: String,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -90,6 +93,7 @@ impl Default for Settings {
             checkouts: Vec::new(),
             agent_worktree: false,
             agent_model: None,
+            editor: None,
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,

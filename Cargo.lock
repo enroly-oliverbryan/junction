@@ -2172,6 +2172,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "opencode-feature-open-in",
  "opencode-kit",
  "reqwest",
  "resvg",
@@ -3000,6 +3001,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opencode-feature-open-in"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
+dependencies = [
+ "browser-policy",
+ "harness-log",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "rune",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "opencode-i18n"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
@@ -3008,6 +3025,15 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "opencode-kernel"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=11f0e831ee5ff2641a0fcab9aa1231d326b18091#11f0e831ee5ff2641a0fcab9aa1231d326b18091"
+dependencies = [
+ "opencode-i18n",
+ "rune",
 ]
 
 [[package]]

@@ -63,6 +63,8 @@ pub struct Form {
     pub checkout_names: Vec<TextEdit>,
     /// Why the last folder picked couldn't be added.
     pub checkout_error: Option<String>,
+    /// The installed editors, by `open-in` id; None until looked for.
+    pub editors: Option<Vec<&'static str>>,
 }
 
 impl Form {
@@ -83,6 +85,7 @@ impl Form {
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
             checkout_names: checkout_names(settings),
             checkout_error: None,
+            editors: None,
         }
         .with_theme(settings.theme.as_ref())
     }
@@ -221,6 +224,7 @@ impl State {
     /// What setup shows that isn't pushed by the worker: `gh`'s accounts, OpenCode, the Google client.
     pub fn refresh_setup(&mut self) {
         self.send(Command::GhAccounts);
+        self.send(Command::DetectEditors);
         if self.settings.opencode {
             self.send(Command::CheckOpenCode);
         }
@@ -336,7 +340,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
         SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
+            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
         SettingsTab::Connections => panel
             .child(jira_section(s, &k, &mut layer))
@@ -792,6 +796,39 @@ fn checkouts(s: &State, k: &Kit) -> El {
         .build(k)
         .key("checkout-add");
     list.child(left(add))
+}
+
+/// Which app file links in the OpenCode chat open in: the system's default for the file, or one
+/// of the editors installed (OpenCode Desktop's list).
+fn editor_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    const DEFAULT: &str = "System default";
+    let mut ids: Vec<&'static str> = s.form.editors.clone().unwrap_or_default();
+    // A saved editor that isn't found any more still shows, so the choice reads as it is.
+    if let Some(saved) = s.settings.editor.as_deref()
+        && let Some(id) = crate::editor::known().find(|id| *id == saved)
+        && !ids.contains(&id)
+    {
+        ids.push(id);
+    }
+    let labels: Vec<String> = std::iter::once(DEFAULT.to_owned()).chain(ids.iter().map(|id| crate::editor::label(id).to_owned())).collect();
+    let current = s.settings.editor.as_deref().and_then(|e| ids.iter().position(|id| *id == e)).map_or(DEFAULT.to_owned(), |i| labels[i + 1].clone());
+    let picker = Select::new("editor", &labels)
+        .current(Some(current.as_str()))
+        .label("Editor")
+        .open(s.form.open.as_deref() == Some("editor"))
+        .on_toggle(|s: &mut State| toggle(s, "editor"))
+        .on_close(|s: &mut State| s.form.open = None)
+        .on_choose(move |s: &mut State, label: &str, _: &mut Tx| {
+            let id = ids.iter().find(|id| crate::editor::label(id) == label).map(|id| (*id).to_owned());
+            s.form.open = None;
+            s.update_settings(|st| st.editor = id);
+        })
+        .build(k, layer);
+    let help = match &s.form.editors {
+        None => "Looking for installed editors.",
+        Some(_) => "File links and paths in the OpenCode chat open here. VS Code and Cursor open at the line.",
+    };
+    section("setup-editor", "Editor", None, k).child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {

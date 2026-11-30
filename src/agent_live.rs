@@ -54,6 +54,8 @@ pub struct AgentLive {
     pub now_ms: i64,
     /// The request the dock showed last frame, to animate it opening and closing.
     pub dock_shown: Option<String>,
+    /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
+    pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashSet<String>>>>,
 }
 
 impl Default for AgentLive {
@@ -78,6 +80,7 @@ impl Default for AgentLive {
             clock: 0.0,
             now_ms: 0,
             dock_shown: None,
+            code_links: Default::default(),
         }
     }
 }

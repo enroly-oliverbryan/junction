@@ -4,6 +4,7 @@
 mod agent;
 mod agent_live;
 mod chat;
+mod editor;
 mod fonts;
 mod login;
 mod model;
@@ -219,6 +220,7 @@ impl State {
             Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
             Event::AgentDeleteFailed { session, error } => self.agent_delete_failed(session, error),
             Event::Models(models) => self.got_models(models),
+            Event::Editors(found) => self.form.editors = Some(found),
             Event::Live(e) => self.got_live(e),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
@@ -574,6 +576,8 @@ fn scene_settings(s: &mut State) {
     s.form.sites = view::site_fixtures();
     s.form.accounts = Some(Ok(vec![sources::github::Account { login: "enroly-oliverbryan".into(), active: true }]));
     s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
+    s.form.editors = Some(vec!["vscode", "cursor", "zed"]);
+    s.settings.editor = Some("zed".into());
 }
 
 /// Settings' Connections tab, OpenCode connected.
