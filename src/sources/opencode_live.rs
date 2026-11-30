@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server};
-use opencode_kit::model::{Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
+use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
 use serde_json::Value;
 
 use super::opencode::{connect, endpoint};
@@ -270,6 +270,9 @@ struct Runner {
     live: Live,
     focus: Option<String>,
     transcript: Option<Transcript>,
+    /// The focused session's prompts the server admitted but hasn't delivered
+    /// (`session.inbox.*`): one goes into the transcript as it's delivered.
+    inbox: Inbox,
     dirty: bool,
     transcript_dirty: bool,
     last_emit: Instant,
@@ -291,6 +294,7 @@ impl Runner {
             live: Live::default(),
             focus: None,
             transcript: None,
+            inbox: Inbox::default(),
             dirty: false,
             transcript_dirty: false,
             last_emit: Instant::now(),
@@ -399,6 +403,24 @@ impl Runner {
         {
             self.transcript_dirty = true;
         }
+        self.inbox_event(ty, data);
+    }
+
+    /// The transcript doesn't take `session.inbox.*`, the only events that carry a prompt: a
+    /// delivered one goes in as the user's message, as OpenCode Desktop's inbox does, unless it's
+    /// there already (Junction's own sends are echoed as they go). Covers the first prompt Start
+    /// agent sends and prompts from OpenCode's other apps.
+    fn inbox_event(&mut self, ty: &str, data: &Value) {
+        let Some(focus) = self.focus.clone() else { return };
+        if !ty.starts_with("session.inbox.") || data["sessionID"].as_str() != Some(focus.as_str()) {
+            return;
+        }
+        if let InboxChange::Delivered(item) = self.inbox.apply(ty, data) {
+            if !item.files.is_empty() {
+                opencode_kit::model::set_user_files(&item.id, item.files);
+            }
+            self.echo(&focus, &item.id, &item.text);
+        }
     }
 
     /// Reads everything again: the running set, each root, and the focused transcript.
@@ -467,6 +489,7 @@ impl Runner {
                 if id != self.focus {
                     self.focus = id;
                     self.transcript = None;
+                    self.inbox = Inbox::default();
                     self.transcript_dirty = true;
                     // Drop the kit's per-message stores for transcripts no longer shown.
                     opencode_kit::model::retain_user_messages(&|_| false);
@@ -662,6 +685,225 @@ mod tests {
         assert_eq!(snapshot[0].id, id);
         assert_eq!(snapshot[0].state, SessionState::Idle, "never prompted");
         assert_eq!(transcript.expect("a transcript").session, id);
+    }
+
+    /// The whole flow against the real service, on a model (`JUNCTION_LIVE_MODEL`, default a
+    /// free one): Start agent's worktree and session in a scratch repository, its first prompt, the
+    /// live thread's status and transcript, a reply from the composer, a permission and a question
+    /// answered from the dock, Stop, then deleting it. Runs a model, so it's opt-in:
+    /// `cargo test live_agent_run -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_agent_run() {
+        use crate::settings::Checkout;
+        use crate::sources::opencode::{self, StartRequest, Status};
+        use opencode_kit::model::{FieldKind, Part};
+
+        assert!(matches!(opencode::check(), Status::Connected { .. }), "{:?}", opencode::check());
+        let models = opencode::models().unwrap();
+        let want = std::env::var("JUNCTION_LIVE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
+        let model = models.list.iter().map(|m| m.choice.clone()).find(|m| format!("{}/{}", m.provider, m.id) == want).unwrap_or_else(|| panic!("{want} isn't offered"));
+        println!("model {want}");
+
+        // A scratch repository with one commit, for the worktree.
+        let repo = std::env::temp_dir().join(format!("junction-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "# scratch\n").unwrap();
+        // Bash asks first here, whatever the user's own config allows, so the run meets a permission.
+        std::fs::write(repo.join("opencode.json"), r#"{"permission": {"bash": "ask"}}"#).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["-c", "user.name=junction", "-c", "user.email=junction@localhost", "commit", "-qm", "scratch"]);
+        let repo = repo.canonicalize().unwrap();
+
+        let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
+        ticket.summary = "Junction live run".into();
+        let req = StartRequest { ticket, checkout: Checkout::at(repo.to_str().unwrap()), worktree: true, instructions: String::new(), model: Some(model) };
+        let created = opencode::create(&req, 0).expect("Start agent makes the worktree and session");
+        let id = created.session.id.clone();
+        let dir = created.session.directory.clone();
+        println!("session {id} in {dir}");
+        // Deletes the session and removes its worktree and the scratch repository, pass or fail.
+        struct Cleanup(String, String, std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = opencode::delete_session(&self.0);
+                if let Ok((server, _)) = opencode::connect()
+                    && let Ok(loc) = server.resolve_location(&self.1)
+                    && let Err(e) = server.remove_worktree(&loc.project_id, &self.1)
+                {
+                    println!("removing the worktree {}: {e}", self.1);
+                }
+                // OpenCode leaves the project's folder of worktrees; it's empty now.
+                if let Some(parent) = std::path::Path::new(&self.1).parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+                let _ = std::fs::remove_dir_all(&self.2);
+            }
+        }
+        let _cleanup = Cleanup(id.clone(), dir.clone(), repo.clone());
+        assert_ne!(dir, repo.to_str().unwrap(), "a worktree, not the checkout");
+        assert!(std::path::Path::new(&dir).join("README.md").exists(), "the worktree has the repository's files");
+
+        let (tx, rx) = mpsc::channel();
+        let handle = spawn(move |e| {
+            let _ = tx.send(e);
+        });
+        handle.send(LiveCommand::Watch(vec![id.clone()]));
+        handle.send(LiveCommand::Focus(Some(id.clone())));
+
+        // Follows the live thread until `done` says so (or 3 minutes), answering what the agent
+        // asks with `answer`. Returns the last status and transcript.
+        #[derive(Default)]
+        struct Seen {
+            states: Vec<SessionState>,
+            transcript: Option<Transcript>,
+            permissions: usize,
+            forms: usize,
+            failures: Vec<String>,
+        }
+        let follow = |seen: &mut Seen, done: &dyn Fn(&Seen) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(180);
+            let mut answered = HashSet::new();
+            while !done(seen) {
+                assert!(Instant::now() < deadline, "timed out; states {:?}", seen.states);
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(LiveEvent::Sessions(v)) => {
+                        let Some(me) = v.into_iter().find(|l| l.id == id) else { continue };
+                        if seen.states.last() != Some(&me.state) {
+                            println!("  state {:?}", me.state);
+                            seen.states.push(me.state);
+                        }
+                        for p in me.pending {
+                            if !answered.insert(p.id().to_owned()) {
+                                continue;
+                            }
+                            match p {
+                                Pending::Permission { id: request, action, resources, .. } => {
+                                    println!("  permission {action} {resources:?}: once");
+                                    seen.permissions += 1;
+                                    handle.send(LiveCommand::Reply { session: id.clone(), request, decision: "once".into() });
+                                }
+                                Pending::Form { id: form, title, fields, .. } => {
+                                    println!("  question {title:?}: {:?}", fields.iter().map(|f| (&f.title, f.options.iter().map(|o| &o.label).collect::<Vec<_>>())).collect::<Vec<_>>());
+                                    seen.forms += 1;
+                                    let answer: serde_json::Map<String, Value> = fields
+                                        .iter()
+                                        .map(|f| {
+                                            let pick = f.options.iter().find(|o| o.label.to_lowercase().contains("blue")).or(f.options.first()).map_or("blue".to_owned(), |o| o.value.clone());
+                                            let v = match f.kind {
+                                                FieldKind::Multi => json!([pick]),
+                                                FieldKind::Boolean => json!(true),
+                                                _ => json!(pick),
+                                            };
+                                            (f.key.clone(), v)
+                                        })
+                                        .collect();
+                                    handle.send(LiveCommand::Answer { session: id.clone(), form, answer: Value::Object(answer) });
+                                }
+                            }
+                        }
+                    }
+                    Ok(LiveEvent::Transcript(t)) => seen.transcript = t,
+                    Ok(LiveEvent::Failed { error, .. }) => {
+                        println!("  failed: {error}");
+                        seen.failures.push(error);
+                    }
+                    Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
+                    Err(_) => {}
+                }
+            }
+        };
+        let replies = |seen: &Seen| -> String {
+            let t = seen.transcript.as_ref().map_or(&[][..], |t| &t.messages[..]);
+            t.iter()
+                .filter_map(|m| match m {
+                    Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("")),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let running_then_idle = |seen: &Seen, from: usize| {
+            let after = &seen.states[from.min(seen.states.len())..];
+            after.contains(&SessionState::Running) && matches!(after.last(), Some(SessionState::Finished | SessionState::Idle | SessionState::Failed))
+        };
+        let send = |text: &str| {
+            let prompt = Prompt { id: Some(opencode_kit::client::message_id()), text: text.to_owned(), ..Prompt::default() };
+            handle.send(LiveCommand::Send { session: id.clone(), text: text.to_owned(), prompt: Box::new(prompt) });
+        };
+        let mut seen = Seen::default();
+
+        // 1. The first prompt, as Start agent sends it (here a short one, not the ticket's).
+        println!("1. first prompt");
+        let first = crate::store::FirstPrompt { text: "Reply with exactly the word PONG and nothing else. Don't use any tools.".into(), message_id: created.prompt.message_id.clone() };
+        opencode::send_first(&created.server, &id, &first).expect("the first prompt sends");
+        follow(&mut seen, &|s| running_then_idle(s, 0) && replies(s).contains("PONG"));
+        assert!(replies(&seen).contains("PONG"), "the transcript has the reply: {:?}", replies(&seen));
+        assert!(seen.transcript.as_ref().unwrap().messages.iter().any(|m| matches!(m, Message::User { text, .. } if text.contains("PONG"))), "and the prompt");
+
+        // 2. A reply from the composer, running a command (a permission, if OpenCode asks).
+        println!("2. reply with a command");
+        let from = seen.states.len();
+        send("Run this exact shell command with your bash tool: `echo junction-ok > probe.txt`. Then reply with exactly DONE.");
+        follow(&mut seen, &|s| running_then_idle(s, from) && replies(s).contains("DONE"));
+        assert_eq!(std::fs::read_to_string(std::path::Path::new(&dir).join("probe.txt")).unwrap_or_default().trim(), "junction-ok", "the command ran in the worktree");
+        assert!(seen.permissions >= 1, "bash asked first (the scratch repository's opencode.json)");
+        assert!(seen.states[from..].contains(&SessionState::WaitingApproval), "the board showed it waiting on approval");
+
+        // 3. A question, answered from the dock.
+        println!("3. question");
+        let from = seen.states.len();
+        send("Use your question tool to ask me one question: which colour, with the options red and blue. Then reply with exactly CHOSE: followed by my answer.");
+        follow(&mut seen, &|s| running_then_idle(s, from) && replies(s).contains("CHOSE"));
+        let chose = replies(&seen).to_lowercase();
+        if seen.forms == 0 {
+            println!("  (the model didn't use the question tool)");
+        } else {
+            assert!(chose.contains("chose: blue") || chose.contains("chose:blue"), "the answer reached the agent: {chose}");
+        }
+
+        // 4. Stop, mid-run.
+        println!("4. stop");
+        let from = seen.states.len();
+        send("Run this exact shell command with your bash tool: `sleep 60`. Then reply with exactly SLEPT.");
+        follow(&mut seen, &|s| s.states[from.min(s.states.len())..].contains(&SessionState::Running));
+        let stopped_at = Instant::now();
+        handle.send(LiveCommand::Stop(id.clone()));
+        follow(&mut seen, &|s| running_then_idle(s, from));
+        assert!(stopped_at.elapsed() < Duration::from_secs(30), "Stop ends the run, not the command finishing");
+        assert!(!replies(&seen).contains("SLEPT"));
+
+        // 5. Viewed, then delete, as the detail pane's X does; the worktree is removed by hand.
+        handle.send(LiveCommand::Viewed { session: id.clone(), idle: chrono::Utc::now().timestamp_millis() });
+        drop(handle);
+        println!("states {:?}, permissions {}, questions {}, failures {:?}", seen.states, seen.permissions, seen.forms, seen.failures);
+        opencode::delete_session(&id).unwrap();
+        let (server, _) = opencode::connect().unwrap();
+        assert!(server.get(&format!("/api/session/{id}")).is_err(), "deleted");
+        assert!(seen.failures.is_empty(), "{:?}", seen.failures);
+    }
+
+    #[test]
+    fn a_prompt_the_server_delivers_joins_the_focused_transcript_once() {
+        let (tx, _rx) = mpsc::channel();
+        let mut r = Runner::new(tx, Box::new(|_| {}));
+        r.focus = Some("ses_root".into());
+        r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
+        let enqueued = |session: &str, id: &str| json!({"sessionID": session, "inboxID": id, "item": {"type": "user", "delivery": "steer", "payload": {"text": "Plan ENROLY-1"}}});
+        let delivered = |session: &str, id: &str| json!({"sessionID": session, "inboxID": id});
+        r.event("session.inbox.enqueued", &enqueued("ses_other", "msg_0"));
+        r.event("session.inbox.delivered", &delivered("ses_other", "msg_0"));
+        r.event("session.inbox.enqueued", &enqueued("ses_root", "msg_1"));
+        assert!(r.transcript.as_ref().unwrap().messages.is_empty(), "not another session's, and not before it's delivered");
+        r.event("session.inbox.delivered", &delivered("ses_root", "msg_1"));
+        let users = |r: &Runner| r.transcript.as_ref().unwrap().messages.iter().filter(|m| matches!(m, Message::User { text, .. } if text == "Plan ENROLY-1")).count();
+        assert_eq!(users(&r), 1);
+        r.echo("ses_root", "msg_1", "Plan ENROLY-1");
+        r.event("session.inbox.delivered", &delivered("ses_root", "msg_1"));
+        assert_eq!(users(&r), 1, "once");
     }
 
     #[test]
