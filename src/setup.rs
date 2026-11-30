@@ -178,6 +178,9 @@ impl State {
     /// What setup shows that isn't pushed by the worker: `gh`'s accounts, T3, the Google client.
     pub fn refresh_setup(&mut self) {
         self.send(Command::GhAccounts);
+        if self.settings.opencode {
+            self.send(Command::CheckOpenCode);
+        }
         if crate::live() {
             self.form.t3_installed = crate::sources::t3::installed();
             self.form.google_client = google::client_id();
@@ -260,7 +263,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     let first_run = !s.settings.ready();
     let (title, intro) = if first_run {
-        ("Set up Junction", "Junction needs Jira and GitHub. Calendar and T3 Code are optional, and everything here can be changed later in Settings.")
+        ("Set up Junction", "Junction needs Jira and GitHub. Calendar, T3 Code and OpenCode are optional, and everything here can be changed later in Settings.")
     } else {
         ("Settings", "Changes apply straight away.")
     };
@@ -297,7 +300,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(jira_section(s, &k, &mut layer))
             .child(github_section(s, &k, &mut layer))
             .child(calendar_section(s, &k))
-            .child(t3_section(s, &k)),
+            .child(t3_section(s, &k))
+            .child(opencode_section(s, &k)),
     };
     page = page.child(panel);
     if first_run {
@@ -661,6 +665,55 @@ fn t3_section(s: &State, k: &Kit) -> El {
         sec = sec.child(error(err.clone(), k));
     }
     sec
+}
+
+fn opencode_section(s: &State, k: &Kit) -> El {
+    use crate::sources::opencode::Status;
+    let state = match (s.settings.opencode, &s.opencode) {
+        (false, _) => Some(("Off".into(), k.c.text_faint)),
+        (true, None) => Some(("Checking".into(), k.c.text_muted)),
+        (true, Some(Status::Connected { .. })) => connected(k),
+        (true, Some(_)) => Some(("Not connected".into(), k.c.text_faint)),
+    };
+    let on = Switch::new(s.settings.opencode)
+        .label("Connect to OpenCode on this Mac")
+        .on_toggle(|s: &mut State| {
+            s.opencode = None;
+            s.update_settings(|st| st.opencode = !st.opencode);
+        })
+        .build(k)
+        .key("opencode-enabled");
+    let mut sec = section("setup-opencode", "OpenCode", state, k).child(on);
+    if !s.settings.opencode {
+        return sec.child(note("Uses the OpenCode service already running on this Mac, the one OpenCode Desktop and the CLI share.", k));
+    }
+    let retry = || {
+        left(
+            button("Check again")
+                .on_press(|s: &mut State| {
+                    s.opencode = None;
+                    s.send(Command::CheckOpenCode);
+                })
+                .build(k)
+                .key("opencode-retry"),
+        )
+    };
+    match &s.opencode {
+        None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Looking for the OpenCode service", k))),
+        Some(Status::Connected { version, url }) => sec.child(note(format!("OpenCode {version} at {url}"), k)),
+        Some(Status::Unauthorized { url }) => {
+            sec = sec.child(error(format!("The service at {url} refused the password in its registration."), k));
+            sec.child(note("Restart the service so it registers again:", k)).child(command("opencode serve --service", k)).child(retry())
+        }
+        Some(Status::NotRunning { url, registered, reason }) => {
+            let why = if *registered {
+                format!("The registered service at {url} isn't answering: {reason}.")
+            } else {
+                format!("No OpenCode service is registered, and {url} isn't answering: {reason}.")
+            };
+            sec.child(note(why, k)).child(note("Start the service, or open OpenCode Desktop, then check again:", k)).child(command("opencode serve --service", k)).child(retry())
+        }
+    }
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {

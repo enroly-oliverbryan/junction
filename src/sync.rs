@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
+use crate::sources::opencode;
 use crate::sources::t3::T3;
 use crate::store::Store;
 
@@ -23,6 +24,8 @@ const GITHUB_EVERY: Duration = Duration::from_secs(60);
 const T3_EVERY: Duration = Duration::from_secs(2);
 /// Today's agenda changes rarely; the countdown ticks locally.
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
+/// The OpenCode service is local and `/api/info` is cheap: notice it starting or stopping.
+const OPENCODE_EVERY: Duration = Duration::from_secs(30);
 
 pub enum Command {
     /// Refresh every source now.
@@ -33,6 +36,8 @@ pub enum Command {
     Settings(Settings),
     /// List the accounts `gh` is logged in to (answered with `Event::GhAccounts`).
     GhAccounts,
+    /// Probe the OpenCode service now (answered with `Event::OpenCode`).
+    CheckOpenCode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +84,8 @@ pub enum Event {
     /// The Atlassian sites the signed-in account can read, on every Jira connect.
     JiraSites(Vec<Site>),
     GhAccounts(Result<Vec<github::Account>, String>),
+    /// What the OpenCode probe found (sent on every probe while OpenCode is on).
+    OpenCode(opencode::Status),
 }
 
 /// The UI's end of the worker.
@@ -147,6 +154,8 @@ impl Worker {
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         let mut t3_tick = tokio::time::interval(T3_EVERY);
         t3_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
+        opencode_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // GitHub first: its pull requests decide which tickets Jira fetches.
         self.sync_github().await;
         github_tick.reset();
@@ -156,6 +165,11 @@ impl Worker {
                 _ = jira_tick.tick() => self.sync_jira().await,
                 _ = calendar_tick.tick() => self.sync_calendar().await,
                 _ = t3_tick.tick() => self.sync_t3(),
+                _ = opencode_tick.tick() => {
+                    if self.settings.opencode {
+                        self.check_opencode().await;
+                    }
+                }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
                         self.sync_github().await;
@@ -177,6 +191,10 @@ impl Worker {
                         let accounts = github::accounts().map_err(|e| e.to_string());
                         self.send(Event::GhAccounts(accounts));
                     }
+                    Some(Command::CheckOpenCode) => {
+                        self.check_opencode().await;
+                        opencode_tick.reset();
+                    }
                     Some(Command::Settings(next)) => {
                         let prev = std::mem::replace(&mut self.settings, next);
                         let s = &self.settings;
@@ -186,6 +204,7 @@ impl Worker {
                             || prev.jira_sprints != s.jira_sprints;
                         let t3_changed = prev.t3 != s.t3 || prev.jira_project != s.jira_project;
                         let calendar_on = s.calendar && !prev.calendar;
+                        let opencode_on = s.opencode && !prev.opencode;
                         if t3_changed {
                             self.t3 = None;
                             self.last_t3_error = None;
@@ -204,6 +223,10 @@ impl Worker {
                         if calendar_on {
                             self.sync_calendar().await;
                             calendar_tick.reset();
+                        }
+                        if opencode_on {
+                            self.check_opencode().await;
+                            opencode_tick.reset();
                         }
                     }
                     None => return, // the UI went away
@@ -240,6 +263,15 @@ impl Worker {
                 self.github = None;
                 self.fail(Source::GitHub, e.to_string());
             }
+        }
+    }
+
+    /// `opencode-kit`'s probe blocks (ureq), so it runs on tokio's blocking pool.
+    async fn check_opencode(&self) {
+        let status = tokio::task::spawn_blocking(opencode::check).await;
+        match status {
+            Ok(status) => self.send(Event::OpenCode(status)),
+            Err(e) => eprintln!("junction: OpenCode probe panicked: {e}"),
         }
     }
 

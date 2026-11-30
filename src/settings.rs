@@ -25,6 +25,8 @@ pub struct Settings {
     pub github_account: Option<String>,
     pub calendar: bool,
     pub t3: bool,
+    /// Connect to the local OpenCode service (`sources::opencode`).
+    pub opencode: bool,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
     pub hotkey: String,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -52,6 +54,7 @@ impl Default for Settings {
             github_account: None,
             calendar: false,
             t3: false,
+            opencode: false,
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,

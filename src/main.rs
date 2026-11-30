@@ -50,6 +50,8 @@ pub struct State {
     /// Today's calendar events, by start.
     pub events: Vec<CalEvent>,
     pub calendar: SourceStatus,
+    /// What the last OpenCode probe found. None until one answered (or while checking again).
+    pub opencode: Option<sources::opencode::Status>,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     /// Notes on top, today's calendar below.
@@ -202,6 +204,7 @@ impl State {
                 self.got_sites(sites);
             }
             Event::GhAccounts(accounts) => self.got_accounts(accounts),
+            Event::OpenCode(status) => self.opencode = Some(status),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -315,6 +318,7 @@ fn init() -> State {
         t3: SourceStatus::default(),
         events: Vec::new(),
         calendar: SourceStatus::default(),
+        opencode: None,
         now: chrono::Utc::now().timestamp(),
         sidebar: PaneState::new(260.0).range(200.0, 420.0),
         framed: false,
@@ -516,6 +520,20 @@ fn scene_settings(s: &mut State) {
     s.form.t3_installed = true;
 }
 
+/// Settings' Connections tab, OpenCode connected.
+fn scene_connections(s: &mut State) {
+    scene_settings(s);
+    s.form.tab = setup::SettingsTab::Connections;
+    s.settings.opencode = true;
+    s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+}
+
+/// Settings' Connections tab with OpenCode on and no service answering.
+fn scene_opencode_down(s: &mut State) {
+    scene_connections(s);
+    s.opencode = Some(sources::opencode::Status::NotRunning { url: "http://127.0.0.1:4096".into(), registered: false, reason: "nothing is listening".into() });
+}
+
 /// The main window's saved-frame name.
 const WINDOW_NAME: &str = "Junction";
 const DEFAULT_SIZE: (f32, f32) = (1480.0, 880.0);
@@ -526,7 +544,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
