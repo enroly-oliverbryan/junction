@@ -1,5 +1,4 @@
 # todo.md
 
-- "usage providers"
-  - select where the usage stats can come from, codex and claude are the only ones we should support for now
 - suggest next prompt functionality
+- keychain password prompt is getting annoying because its 3x on each reinstall

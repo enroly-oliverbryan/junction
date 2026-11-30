@@ -15,6 +15,7 @@ mod sources;
 mod store;
 mod sync;
 mod theme;
+mod usage;
 mod view;
 
 use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Shortcut, ShortcutError, ShortcutId, Tx, WindowOptions, WindowSpec};
@@ -56,6 +57,8 @@ pub struct State {
     pub opencode: Option<sources::opencode::Status>,
     /// OpenCode sessions started from tickets, and the Start agent dialog.
     pub agents: agent::Agents,
+    /// The Claude Code and Codex plan limits, and the toolbar's popover of them.
+    pub usage: usage::Usage,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     /// Notes on top, today's calendar below.
@@ -221,6 +224,7 @@ impl State {
             Event::AgentDeleteFailed { session, error } => self.agent_delete_failed(session, error),
             Event::Models(models) => self.got_models(models),
             Event::Editors(found) => self.form.editors = Some(found),
+            Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
@@ -331,6 +335,7 @@ fn init() -> State {
         calendar: SourceStatus::default(),
         opencode: None,
         agents: agent::Agents::default(),
+        usage: usage::Usage::default(),
         now: chrono::Utc::now().timestamp(),
         sidebar: PaneState::new(260.0).range(200.0, 420.0),
         framed: false,
@@ -569,6 +574,14 @@ fn scene_setup(s: &mut State) {
     ]));
 }
 
+/// The toolbar's usage popover open on Claude Code's and Codex's limits.
+fn scene_usage(s: &mut State) {
+    scene_board(s);
+    s.settings.usage = vec![sources::usage::Provider::Claude, sources::usage::Provider::Codex];
+    s.usage.reads = usage::fixture(s.now * 1000);
+    s.usage.open = true;
+}
+
 /// Settings › Models with the service's models listed and two switched from their default.
 fn scene_settings_models(s: &mut State) {
     scene_settings(s);
@@ -598,6 +611,7 @@ fn scene_connections(s: &mut State) {
     s.settings.checkouts = checkout_fixtures();
     s.form.checkout_names = Form::new(&s.settings).checkout_names;
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+    s.settings.usage = vec![sources::usage::Provider::Claude];
 }
 
 /// Checkouts for scenes.
@@ -805,7 +819,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

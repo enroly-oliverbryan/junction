@@ -154,16 +154,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         None => col().key("detail-empty"),
     };
 
+    let mut layer = Vec::new();
     let shell = SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
-        .toolbar(toolbar(s, &k))
+        .toolbar(toolbar(s, &k, &mut layer))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
         .toolbar_in_panel()
         .reduced_motion(cx.is_reduced_motion())
         .build(&borderless(&k));
-    let mut layer = Vec::new();
     crate::agent::dialog(s, &k, &mut layer);
     crate::agent::delete_dialog(s, &k, &mut layer);
     layer.extend(crate::chat::overlays(s, &k, cx));
@@ -503,7 +503,7 @@ fn note_row(n: &Note, k: &Kit) -> El {
         .child(delete)
 }
 
-fn toolbar(s: &State, k: &Kit) -> Toolbar {
+fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     let c = &k.c;
     let busy = s.jira.syncing || s.jira.signing_in || s.github.syncing || s.calendar.syncing;
     // Gives way first when the toolbar is narrow (zoomed in): the sync time truncates.
@@ -557,7 +557,11 @@ fn toolbar(s: &State, k: &Kit) -> Toolbar {
     // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
     // takes its content's width, so the row asks for more than any window and shrinks to fit.
     let leading = row().w(10_000.0).shrink().min_w(0.0).center_y().gap(8.0).child(others).child(el().grow(1.0)).child(status);
-    Toolbar::new().leading(leading).trailing(row().center_y().gap(10.0).child(sync).child(settings))
+    let mut trailing = row().center_y().gap(10.0).child(sync);
+    if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
+        trailing = trailing.child(usage);
+    }
+    Toolbar::new().leading(leading).trailing(trailing.child(settings))
 }
 
 fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {

@@ -13,7 +13,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{opencode, opencode_live, opencode_service};
+use crate::sources::{opencode, opencode_live, opencode_service, usage};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -24,6 +24,8 @@ const GITHUB_EVERY: Duration = Duration::from_secs(60);
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 /// The OpenCode service is local and `/api/info` is cheap: notice it starting or stopping.
 const OPENCODE_EVERY: Duration = Duration::from_secs(30);
+/// How often the enabled providers' plan limits are read again.
+const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// After a start that didn't take, the next automatic one waits this long (a Start press doesn't).
 const SERVICE_RETRY: Duration = Duration::from_secs(300);
 
@@ -52,6 +54,8 @@ pub enum Command {
     ListModels,
     /// Find the installed editors (answered with `Event::Editors`).
     DetectEditors,
+    /// Read these providers' plan limits now (answered with `Event::Usage`, one each).
+    ReadUsage(Vec<usage::Provider>),
     /// For the OpenCode live thread (started on the first one while OpenCode is on).
     Live(opencode_live::LiveCommand),
 }
@@ -107,6 +111,8 @@ pub enum Event {
     Models(Result<opencode::Models, String>),
     /// The installed editors, by `open-in` id.
     Editors(Vec<&'static str>),
+    /// A provider's plan limits, or why they couldn't be read.
+    Usage(usage::Provider, Result<usage::Limits, String>),
     Live(opencode_live::LiveEvent),
 }
 
@@ -180,6 +186,8 @@ impl Worker {
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
         opencode_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut usage_tick = tokio::time::interval(USAGE_EVERY);
+        usage_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // GitHub first: its pull requests decide which tickets Jira fetches.
         self.sync_github().await;
         github_tick.reset();
@@ -193,6 +201,7 @@ impl Worker {
                         self.check_opencode().await;
                     }
                 }
+                _ = usage_tick.tick() => self.read_usage(self.settings.usage.clone()),
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
                         self.sync_github().await;
@@ -227,6 +236,7 @@ impl Worker {
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
+                    Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::DetectEditors) => {
                         let found = tokio::task::spawn_blocking(crate::editor::installed).await.unwrap_or_default();
                         self.send(Event::Editors(found));
@@ -244,6 +254,10 @@ impl Worker {
                             || prev.jira_sprints != s.jira_sprints;
                         let calendar_on = s.calendar && !prev.calendar;
                         let opencode_on = s.opencode && !prev.opencode;
+                        let usage_on: Vec<usage::Provider> = s.usage.iter().filter(|p| !prev.usage.contains(p)).copied().collect();
+                        if !usage_on.is_empty() {
+                            self.read_usage(usage_on);
+                        }
                         if github_changed {
                             self.sync_github().await;
                             github_tick.reset();
@@ -266,6 +280,20 @@ impl Worker {
                     }
                     None => return, // the UI went away
                 },
+            }
+        }
+    }
+
+    /// Reads each provider's plan limits on its own thread (a CLI each, about a second).
+    fn read_usage(&self, providers: Vec<usage::Provider>) {
+        for p in providers {
+            let (out, wake) = (self.out.clone(), self.wake.clone());
+            let spawned = std::thread::Builder::new().name(format!("junction-usage-{}", p.key())).spawn(move || {
+                let _ = out.send(Event::Usage(p, usage::read(p)));
+                wake();
+            });
+            if let Err(e) = spawned {
+                eprintln!("junction: usage thread: {e}");
             }
         }
     }

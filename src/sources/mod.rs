@@ -9,3 +9,4 @@ pub mod opencode;
 pub mod opencode_live;
 pub mod opencode_service;
 pub mod shell_env;
+pub mod usage;

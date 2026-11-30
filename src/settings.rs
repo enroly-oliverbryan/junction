@@ -24,6 +24,9 @@ pub struct Settings {
     /// The `gh` account Junction reads pull requests as. None until picked.
     pub github_account: Option<String>,
     pub calendar: bool,
+    /// Whose plan limits the toolbar's usage popover reads (`sources::usage`): Claude Code's,
+    /// Codex's, both or neither.
+    pub usage: Vec<crate::sources::usage::Provider>,
     /// Connect to the local OpenCode service (`sources::opencode`).
     pub opencode: bool,
     /// Start that service when it isn't running (`sources::opencode_service`).
@@ -93,6 +96,7 @@ impl Default for Settings {
             jira_sprints: true,
             github_account: None,
             calendar: false,
+            usage: Vec::new(),
             opencode: false,
             opencode_start: true,
             checkouts: Vec::new(),

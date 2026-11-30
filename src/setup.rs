@@ -355,7 +355,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(jira_section(s, &k, &mut layer))
             .child(github_section(s, &k, &mut layer))
             .child(calendar_section(s, &k))
-            .child(opencode_section(s, &k)),
+            .child(opencode_section(s, &k))
+            .child(crate::usage::settings_section(s, &k)),
     };
     page = page.child(panel);
     if first_run {
@@ -439,7 +440,7 @@ fn theme_section(s: &State, k: &Kit) -> El {
 }
 
 /// One integration: a title with its state on the right, then its controls.
-fn section(key: &str, title: &str, state: Option<(String, rune::Color)>, k: &Kit) -> El {
+pub(crate) fn section(key: &str, title: &str, state: Option<(String, rune::Color)>, k: &Kit) -> El {
     let c = &k.c;
     let mut head = row().w_full().center_y().justify_between().child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base));
     if let Some((label, color)) = state {
@@ -461,7 +462,7 @@ fn left(e: El) -> El {
     row().child(e)
 }
 
-fn note(msg: impl Into<String>, k: &Kit) -> El {
+pub(crate) fn note(msg: impl Into<String>, k: &Kit) -> El {
     text(msg.into()).font(k.ty.caption()).color(k.c.text_muted).wrap()
 }
 
