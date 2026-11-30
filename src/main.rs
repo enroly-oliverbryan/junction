@@ -768,6 +768,18 @@ fn scene_agent_chat(s: &mut State) {
     });
 }
 
+/// The agent's run finished, the chat's box empty, with the next prompt it suggests.
+fn scene_agent_suggestion(s: &mut State) {
+    scene_agent_chat(s);
+    let idle = view::FIXTURE_NOW * 1000;
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    l.idle = Some(idle);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    s.agents.live.suggestions.insert("ses_2".into(), (idle, "Add a test that archived tags stay out of the bulk-apply menu".into()));
+}
+
 /// The chat in a light custom theme: warm paper, teal accent.
 fn scene_agent_custom(s: &mut State) {
     scene_agent_chat(s);
@@ -819,7 +831,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

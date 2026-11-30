@@ -54,6 +54,10 @@ pub struct AgentLive {
     pub now_ms: i64,
     /// The request the dock showed last frame, to animate it opening and closing.
     pub dock_shown: Option<String>,
+    /// Each session's suggested next prompt, for the run that went idle at the time beside it
+    /// (Unix ms), and the ones Escape dismissed.
+    pub suggestions: HashMap<String, (i64, String)>,
+    pub dismissed: HashSet<(String, i64)>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
     pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashSet<String>>>>,
     /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
@@ -84,6 +88,8 @@ impl Default for AgentLive {
             now_ms: 0,
             dock_shown: None,
             code_links: Default::default(),
+            suggestions: HashMap::new(),
+            dismissed: HashSet::new(),
             code_wrap: HashMap::new(),
         }
     }
@@ -149,6 +155,48 @@ impl State {
         self.sync_agent_focus();
     }
 
+    /// The focused session's suggested next prompt, while the box is empty and the run it was
+    /// made after is still the session's latest (idle since, not dismissed).
+    pub fn prompt_suggestion(&self) -> Option<&str> {
+        let live = &self.agents.live;
+        if !self.settings.prompt_suggestions || !live.composer.text.is_empty() {
+            return None;
+        }
+        let id = live.focused.as_deref()?;
+        let (idle, text) = live.suggestions.get(id)?;
+        let l = live.get(id)?;
+        let resting = matches!(l.state, SessionState::Idle | SessionState::Finished) && l.idle == Some(*idle);
+        (resting && !live.dismissed.contains(&(id.to_owned(), *idle))).then_some(text.as_str())
+    }
+
+    /// Tab or → puts the suggestion in the empty box; Escape dismisses it. False when there's
+    /// none on show, so the keys do what they otherwise would.
+    pub fn suggestion_key(&mut self, ev: &rune::KeyEvent) -> bool {
+        use rune::Key;
+        let plain = !(ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl);
+        if !plain {
+            return false;
+        }
+        let Some(text) = self.prompt_suggestion().map(str::to_owned) else { return false };
+        let live = &mut self.agents.live;
+        let Some(id) = live.focused.clone() else { return false };
+        match ev.key {
+            Key::Tab | Key::Right => {
+                let focused = live.composer.focused;
+                live.composer = rune::TextEdit::new(text);
+                live.composer.focused = focused;
+                true
+            }
+            Key::Escape => {
+                if let Some((idle, _)) = live.suggestions.get(&id) {
+                    live.dismissed.insert((id, *idle));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Saves the chat pane's width (after a drag on its edge, or a reset).
     pub fn save_chat_width(&mut self) {
         let w = self.agents.live.pane.width();
@@ -203,6 +251,9 @@ impl State {
                 if t.as_ref().is_none_or(|t| Some(&t.session) == live.focused.as_ref()) {
                     live.transcript = t;
                 }
+            }
+            LiveEvent::Suggestion { session, idle, text } => {
+                live.suggestions.insert(session, (idle, text));
             }
             LiveEvent::Failed { session, error } => {
                 live.answered.clear();
@@ -294,6 +345,54 @@ pub(crate) fn status_line(s: &State, id: &str, k: &Kit) -> El {
 
 #[cfg(test)]
 mod tests {
+
+    fn key(k: rune::Key) -> rune::KeyEvent {
+        rune::KeyEvent { key: k, mods: rune::Mods::default() }
+    }
+
+    #[test]
+    fn a_suggestion_shows_in_the_empty_box_for_its_own_run_only() {
+        let mut s = crate::init();
+        crate::scene_agent_suggestion(&mut s);
+        let text = "Add a test that archived tags stay out of the bulk-apply menu";
+        assert_eq!(s.prompt_suggestion(), Some(text));
+
+        s.agents.live.composer = TextEdit::new("I");
+        assert_eq!(s.prompt_suggestion(), None, "not over what I type");
+        s.agents.live.composer = TextEdit::new("");
+
+        s.agents.live.sessions[0].state = SessionState::Running;
+        assert_eq!(s.prompt_suggestion(), None, "not while a run goes");
+        s.agents.live.sessions[0].state = SessionState::Idle;
+        s.agents.live.sessions[0].idle = Some(1);
+        assert_eq!(s.prompt_suggestion(), None, "not for a later run");
+        crate::scene_agent_suggestion(&mut s);
+
+        s.settings.prompt_suggestions = false;
+        assert_eq!(s.prompt_suggestion(), None, "not with the setting off");
+    }
+
+    #[test]
+    fn tab_or_right_takes_the_suggestion_and_escape_dismisses_it() {
+        let text = "Add a test that archived tags stay out of the bulk-apply menu";
+        for k in [rune::Key::Tab, rune::Key::Right] {
+            let mut s = crate::init();
+            crate::scene_agent_suggestion(&mut s);
+            assert!(s.suggestion_key(&key(k)));
+            assert_eq!(s.agents.live.composer.text, text);
+            assert_eq!(s.prompt_suggestion(), None);
+            assert!(!s.suggestion_key(&key(rune::Key::Tab)), "with text in the box, Tab is Tab");
+        }
+        let mut s = crate::init();
+        crate::scene_agent_suggestion(&mut s);
+        let shift_tab = rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } };
+        assert!(!s.suggestion_key(&shift_tab), "a chord is the editor's");
+        assert!(s.suggestion_key(&key(rune::Key::Escape)));
+        assert_eq!(s.prompt_suggestion(), None, "dismissed");
+        assert!(s.agents.live.composer.text.is_empty());
+        assert!(!s.suggestion_key(&key(rune::Key::Escape)), "nothing left to dismiss: Escape goes on");
+    }
+
     use super::*;
 
     #[test]

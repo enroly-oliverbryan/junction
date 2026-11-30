@@ -239,6 +239,12 @@ impl ComposerHost for State {
     fn composer_edit_mut(&mut self) -> &mut TextEdit {
         &mut self.agents.live.composer
     }
+    fn composer_ghost_text(&self) -> Option<(&str, &str)> {
+        self.prompt_suggestion().map(|t| (t, "suggestion"))
+    }
+    fn composer_on_key(&mut self, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+        self.suggestion_key(ev)
+    }
     fn composer_busy(&self) -> bool {
         self.agents.live.focused.as_deref().is_some_and(|id| self.agent_running(id))
     }
@@ -266,6 +272,8 @@ impl ComposerHost for State {
         if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
             t.messages.push(Message::User { id: id.clone(), text: text.clone() });
         }
+        // The suggestion was for the run this reply follows.
+        live.suggestions.remove(&session);
         let focused = live.composer.focused;
         live.composer = TextEdit::new("");
         live.composer.focused = focused;

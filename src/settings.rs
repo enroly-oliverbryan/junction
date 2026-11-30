@@ -43,6 +43,9 @@ pub struct Settings {
     /// Settings › Models' switches, by `provider/id`: shown (true) or hidden in the Start agent
     /// dialog. A model not here follows OpenCode Desktop's default list (`ModelOption::shown`).
     pub model_visibility: BTreeMap<String, bool>,
+    /// Suggest each OpenCode session's next prompt as its run finishes, as the composer's
+    /// placeholder (Tab or → takes it). Costs a short generation on the session's model.
+    pub prompt_suggestions: bool,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
@@ -105,6 +108,7 @@ impl Default for Settings {
             editor: None,
             model_visibility: BTreeMap::new(),
             wrap_code: true,
+            prompt_suggestions: true,
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server};
 use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::opencode::{connect, endpoint};
 use crate::model::SessionState;
@@ -63,6 +63,8 @@ pub enum LiveCommand {
     Stop(String),
     /// The UI showed the session's finished run: OpenCode stops counting it as unread.
     Viewed { session: String, idle: i64 },
+    /// Suggest each session's next prompt as its run finishes (`Settings::prompt_suggestions`).
+    Suggest(bool),
 }
 
 /// What the live thread reports.
@@ -74,12 +76,31 @@ pub enum LiveEvent {
     Transcript(Option<Transcript>),
     /// A request the UI made failed.
     Failed { session: String, error: String },
+    /// The prompt the user will likely send next, for the run that went idle at `idle` (Unix ms).
+    Suggestion { session: String, idle: i64, text: String },
 }
 
 enum Msg {
     Cmd(LiveCommand),
     Stream(Box<Incoming>),
+    /// A suggestion generated on its own thread.
+    Suggested { session: String, idle: i64, text: String },
     Stop,
+}
+
+/// What `/session/{id}/generate` is asked after a run, as T3 Code asks Codex's `thread/sample`
+/// (`CODEX_PROMPT_SUGGESTION_PROMPT`). Models asked to "reply with nothing" often say so in
+/// words instead, so this one asks for `NONE`, which `suggestion` drops.
+const SUGGESTION_PROMPT: &str = "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with exactly NONE.";
+
+/// A generated suggestion as the composer offers it: its first line, without wrapping quotes;
+/// none for `NONE` or nothing.
+fn suggestion(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let quotes = [('"', '"'), ('\'', '\''), ('`', '`'), ('\u{201c}', '\u{201d}')];
+    let line = quotes.iter().find_map(|(open, close)| line.strip_prefix(*open)?.strip_suffix(*close)).unwrap_or(line).trim();
+    let bare: String = line.chars().filter(|c| c.is_alphanumeric()).collect();
+    (!line.is_empty() && !bare.eq_ignore_ascii_case("none")).then(|| line.to_owned())
 }
 
 /// The live thread. Dropping it stops the thread.
@@ -270,6 +291,10 @@ struct Runner {
     live: Live,
     focus: Option<String>,
     transcript: Option<Transcript>,
+    /// Suggest the next prompt after a run (`LiveCommand::Suggest`), and the run each session's
+    /// last was asked for, by the time it went idle.
+    suggest: bool,
+    suggested: HashMap<String, i64>,
     /// The focused session's prompts the server admitted but hasn't delivered
     /// (`session.inbox.*`): one goes into the transcript as it's delivered.
     inbox: Inbox,
@@ -295,6 +320,8 @@ impl Runner {
             focus: None,
             transcript: None,
             inbox: Inbox::default(),
+            suggest: false,
+            suggested: HashMap::new(),
             dirty: false,
             transcript_dirty: false,
             last_emit: Instant::now(),
@@ -317,6 +344,7 @@ impl Runner {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Msg::Cmd(cmd)) => self.command(cmd),
                 Ok(Msg::Stream(m)) => self.incoming(*m),
+                Ok(Msg::Suggested { session, idle, text }) => (self.emit)(LiveEvent::Suggestion { session, idle, text }),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if (self.dirty || self.transcript_dirty) && self.last_emit.elapsed() >= EMIT_EVERY {
@@ -397,6 +425,7 @@ impl Runner {
         self.dirty |= changed;
         if let Some(root) = ended {
             self.refresh(&root);
+            self.suggest_next(&root);
         }
         if let Some(t) = &mut self.transcript
             && t.apply(ty, data, now_ms())
@@ -420,6 +449,37 @@ impl Runner {
                 opencode_kit::model::set_user_files(&item.id, item.files);
             }
             self.echo(&focus, &item.id, &item.text);
+        }
+    }
+
+    /// Asks for the next prompt of a run that just finished: OpenCode has no suggestion of its own,
+    /// so it generates one from the session's context (`/session/{id}/generate`, which leaves the
+    /// history alone; its tokens count toward the session), as T3 Code samples Codex's thread. Not
+    /// after a failed run or one waiting on the user, and once per run.
+    fn suggest_next(&mut self, root: &str) {
+        let Some(server) = self.server.clone().filter(|_| self.suggest) else { return };
+        if !matches!(self.live.state(root), SessionState::Idle | SessionState::Finished) {
+            return;
+        }
+        let Some(info) = self.live.info.get(root) else { return };
+        let Some(idle) = info.idle.filter(|_| info.outcome.as_deref() == Some("succeeded")) else { return };
+        if self.suggested.insert(root.to_owned(), idle) == Some(idle) {
+            return;
+        }
+        let (tx, session) = (self.stream_tx.clone(), root.to_owned());
+        let spawned = std::thread::Builder::new().name("junction-opencode-suggest".into()).spawn(move || {
+            let r = server.write("POST", &format!("/api/session/{session}/generate"), Some(json!({ "prompt": SUGGESTION_PROMPT })));
+            match r {
+                Ok(v) => {
+                    if let Some(text) = suggestion(v.get("data").unwrap_or(&v)["text"].as_str().unwrap_or("")) {
+                        let _ = tx.send(Msg::Suggested { session, idle, text });
+                    }
+                }
+                Err(e) => eprintln!("junction: suggesting {session}'s next prompt: {e}"),
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("junction: suggestion thread: {e}");
         }
     }
 
@@ -474,6 +534,7 @@ impl Runner {
 
     fn command(&mut self, cmd: LiveCommand) {
         match cmd {
+            LiveCommand::Suggest(on) => self.suggest = on,
             LiveCommand::Watch(roots) => {
                 let added: Vec<String> = roots.iter().filter(|r| !self.live.roots.contains(r)).cloned().collect();
                 self.live.watch(roots);
@@ -563,7 +624,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -751,6 +812,7 @@ mod tests {
         let handle = spawn(move |e| {
             let _ = tx.send(e);
         });
+        handle.send(LiveCommand::Suggest(true));
         handle.send(LiveCommand::Watch(vec![id.clone()]));
         handle.send(LiveCommand::Focus(Some(id.clone())));
 
@@ -763,6 +825,7 @@ mod tests {
             permissions: usize,
             forms: usize,
             failures: Vec<String>,
+            suggestions: Vec<String>,
         }
         let follow = |seen: &mut Seen, done: &dyn Fn(&Seen) -> bool| {
             let deadline = Instant::now() + Duration::from_secs(180);
@@ -807,6 +870,10 @@ mod tests {
                         }
                     }
                     Ok(LiveEvent::Transcript(t)) => seen.transcript = t,
+                    Ok(LiveEvent::Suggestion { text, .. }) => {
+                        println!("  suggested: {text:?}");
+                        seen.suggestions.push(text);
+                    }
                     Ok(LiveEvent::Failed { error, .. }) => {
                         println!("  failed: {error}");
                         seen.failures.push(error);
@@ -876,6 +943,21 @@ mod tests {
         assert!(stopped_at.elapsed() < Duration::from_secs(30), "Stop ends the run, not the command finishing");
         assert!(!replies(&seen).contains("SLEPT"));
 
+        // Each finished run's next prompt, generated from the session: at least one of these
+        // turns has a clear one (the first, "reply PONG", rightly has none). Generating adds
+        // nothing to the history: the transcript counted only the prompts and replies.
+        // Generating takes a second or three, and the next prompt here goes at once: wait for one
+        // still under way.
+        let until = Instant::now() + Duration::from_secs(20);
+        while seen.suggestions.is_empty() && Instant::now() < until {
+            if let Ok(LiveEvent::Suggestion { text, .. }) = rx.recv_timeout(Duration::from_millis(250)) {
+                seen.suggestions.push(text);
+            }
+        }
+        println!("suggestions {:?}", seen.suggestions);
+        assert!(!seen.suggestions.is_empty(), "a suggestion after a finished run");
+        assert!(seen.suggestions.iter().all(|t| !t.eq_ignore_ascii_case("none")));
+
         // 5. Viewed, then delete, as the detail pane's X does; the worktree is removed by hand.
         handle.send(LiveCommand::Viewed { session: id.clone(), idle: chrono::Utc::now().timestamp_millis() });
         drop(handle);
@@ -884,6 +966,17 @@ mod tests {
         let (server, _) = opencode::connect().unwrap();
         assert!(server.get(&format!("/api/session/{id}")).is_err(), "deleted");
         assert!(seen.failures.is_empty(), "{:?}", seen.failures);
+    }
+
+    #[test]
+    fn a_generated_suggestion_is_one_unquoted_line_and_none_is_none() {
+        assert_eq!(suggestion("  Add a test for it.\n"), Some("Add a test for it.".into()));
+        assert_eq!(suggestion("\"Run the tests\""), Some("Run the tests".into()));
+        assert_eq!(suggestion("`cat probe.txt`"), Some("cat probe.txt".into()));
+        assert_eq!(suggestion("Commit it\nthen push"), Some("Commit it".into()));
+        for none in ["NONE", "none.", "\"NONE\"", "", "  \n "] {
+            assert_eq!(suggestion(none), None, "{none:?}");
+        }
     }
 
     #[test]

@@ -853,6 +853,14 @@ fn editor_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
         .child(wrap)
         .child(note("Each code block's wrap button switches it on its own.", k))
+        .child(
+            Switch::new(s.settings.prompt_suggestions)
+                .label("Suggest the next prompt")
+                .on_toggle(|s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions))
+                .build(k)
+                .key("prompt-suggestions"),
+        )
+        .child(note("When a session's run finishes, its model guesses what you'll send next. It shows in the empty box; Tab or → takes it, Escape dismisses it. Each guess is a short generation on that session's model.", k))
 }
 
 /// Settings › Models: which of the service's models the Start agent dialog offers. One section

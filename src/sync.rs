@@ -274,6 +274,11 @@ impl Worker {
                             self.check_opencode().await;
                             opencode_tick.reset();
                         }
+                        if prev.prompt_suggestions != self.settings.prompt_suggestions
+                            && let Some(live) = &self.live
+                        {
+                            live.send(opencode_live::LiveCommand::Suggest(self.settings.prompt_suggestions));
+                        }
                         if !self.settings.opencode && self.live.take().is_some() {
                             self.send(Event::Live(opencode_live::LiveEvent::Sessions(Vec::new())));
                         }
@@ -333,12 +338,15 @@ impl Worker {
         if !self.settings.opencode {
             return;
         }
+        let suggest = self.settings.prompt_suggestions;
         let live = self.live.get_or_insert_with(|| {
             let (out, wake) = (self.out.clone(), self.wake.clone());
-            opencode_live::spawn(move |e| {
+            let live = opencode_live::spawn(move |e| {
                 let _ = out.send(Event::Live(e));
                 wake();
-            })
+            });
+            live.send(opencode_live::LiveCommand::Suggest(suggest));
+            live
         });
         live.send(cmd);
     }
