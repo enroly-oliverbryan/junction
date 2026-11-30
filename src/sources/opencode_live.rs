@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use opencode_kit::client::{EventHub, Incoming, Prompt, Server, message_id};
-use opencode_kit::model::{Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
+use opencode_kit::client::{EventHub, Incoming, Prompt, Server};
+use opencode_kit::model::{Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
 use serde_json::Value;
 
 use super::opencode::{connect, endpoint};
@@ -57,7 +57,9 @@ pub enum LiveCommand {
     Reply { session: String, request: String, decision: String },
     Answer { session: String, form: String, answer: Value },
     CancelForm { session: String, form: String },
-    Send { session: String, text: String },
+    /// A reply, under the message id the UI echoed it as (`id`), so the server's copy replaces
+    /// the echo rather than doubling it.
+    Send { session: String, text: String, id: String },
     Stop(String),
     /// The UI showed the session's finished run: OpenCode stops counting it as unread.
     Viewed { session: String, idle: i64 },
@@ -475,6 +477,25 @@ impl Runner {
         }
     }
 
+    /// Adds a sent prompt to the focused transcript, unless it's there already.
+    fn echo(&mut self, session: &str, id: &str, text: &str) {
+        if let Some(t) = self.transcript.as_mut().filter(|t| t.session == session)
+            && !t.messages.iter().any(|m| m.id() == id)
+        {
+            t.messages.push(Message::User { id: id.to_owned(), text: text.to_owned() });
+            self.transcript_dirty = true;
+        }
+    }
+
+    /// Takes back the echo of a prompt that didn't send.
+    fn unecho(&mut self, session: &str, id: &str) {
+        if let Some(t) = self.transcript.as_mut().filter(|t| t.session == session) {
+            let before = t.messages.len();
+            t.messages.retain(|m| m.id() != id);
+            self.transcript_dirty |= t.messages.len() != before;
+        }
+    }
+
     /// The UI's requests: answered by the stream's events, or `LiveEvent::Failed`.
     fn write(&mut self, cmd: LiveCommand) {
         let Some(server) = self.server.clone() else {
@@ -493,9 +514,16 @@ impl Runner {
                 let r = server.cancel_form(&session, &form);
                 (session, r)
             }
-            LiveCommand::Send { session, text } => {
-                let prompt = Prompt { id: Some(message_id()), text, ..Prompt::default() };
+            LiveCommand::Send { session, text, id } => {
+                // The server announces a prompt through its inbox (`session.inbox.*`), which the
+                // transcript doesn't take: echo it now, as OpenCode Desktop does, under the id
+                // the server's copy will carry.
+                self.echo(&session, &id, &text);
+                let prompt = Prompt { id: Some(id.clone()), text, ..Prompt::default() };
                 let r = server.send(&session, &prompt).map(|_| ());
+                if r.is_err() {
+                    self.unecho(&session, &id);
+                }
                 (session, r)
             }
             LiveCommand::Stop(session) => {
@@ -634,6 +662,21 @@ mod tests {
         assert_eq!(snapshot[0].id, id);
         assert_eq!(snapshot[0].state, SessionState::Idle, "never prompted");
         assert_eq!(transcript.expect("a transcript").session, id);
+    }
+
+    #[test]
+    fn a_sent_prompt_is_echoed_once_into_its_sessions_transcript_and_taken_back_on_failure() {
+        let (tx, _rx) = mpsc::channel();
+        let mut r = Runner::new(tx, Box::new(|_| {}));
+        r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
+        r.echo("ses_other", "msg_1", "not this one");
+        assert!(r.transcript.as_ref().unwrap().messages.is_empty(), "another session's transcript");
+        r.echo("ses_root", "msg_1", "Add a test");
+        r.echo("ses_root", "msg_1", "Add a test");
+        assert_eq!(r.transcript.as_ref().unwrap().messages.len(), 1, "once");
+        assert!(r.transcript_dirty);
+        r.unecho("ses_root", "msg_1");
+        assert!(r.transcript.as_ref().unwrap().messages.is_empty());
     }
 
     #[test]

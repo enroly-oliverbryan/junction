@@ -4,7 +4,7 @@
 //! approval or a question. The live thread supplies the transcript and the requests
 //! (`agent_live`); the replies go back to it.
 
-use opencode_kit::model::{Pending, Transcript};
+use opencode_kit::model::{Message, Pending, Transcript};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{IconButton, IconButtonVariant, Kit, glyphs};
 use session_view::composer::ComposerHost;
@@ -112,11 +112,18 @@ impl ComposerHost for State {
         if text.is_empty() {
             return;
         }
+        // Its bubble shows now, under the id the server's copy will carry (the live thread
+        // echoes it into its own copy too, so its next snapshot keeps it).
+        let id = opencode_kit::client::message_id();
+        if let Some(t) = self.agents.live.transcript.as_mut().filter(|t| t.session == session) {
+            t.messages.push(Message::User { id: id.clone(), text: text.clone() });
+        }
         let focused = self.agents.live.composer.focused;
         self.agents.live.composer = TextEdit::new("");
         self.agents.live.composer.focused = focused;
         self.clear_agent_error(&session);
-        self.live(LiveCommand::Send { session, text });
+        session_view::composer::land(self, &session, &id, "prompt", tx);
+        self.live(LiveCommand::Send { session, text, id });
         tx.instant();
     }
     fn composer_stop(&mut self, tx: &mut Tx) {
@@ -290,8 +297,12 @@ mod tests {
         let mut tx = Tx::default();
         s.composer_send(&mut tx);
         assert_eq!(s.agents.live.composer.text, "   ", "blank text isn't sent");
+        let before = s.agents.live.transcript.as_ref().unwrap().messages.len();
         s.agents.live.composer = TextEdit::new("Add a test");
         s.composer_send(&mut tx);
         assert_eq!(s.agents.live.composer.text, "", "sent, and the box clears");
+        let t = s.agents.live.transcript.as_ref().unwrap();
+        assert_eq!(t.messages.len(), before + 1, "its bubble shows at once");
+        assert!(matches!(t.messages.last(), Some(Message::User { text, .. }) if text == "Add a test"));
     }
 }
