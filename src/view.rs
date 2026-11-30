@@ -522,7 +522,7 @@ fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
         list = list.child(empty(empty_text(col_), k));
     }
     for card in cards {
-        let selected = s.selected.as_deref() == Some(card.ticket.key.as_str());
+        let selected = s.shows_selected(&card.ticket.key);
         list = list.child(ticket_card(card, selected, s.show_others, k));
     }
     col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().gap(10.0).child(header).child(list)

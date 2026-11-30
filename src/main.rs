@@ -165,6 +165,12 @@ impl State {
         }
     }
 
+    /// Whether `key`'s card draws as selected: only while its detail is open. Closing the pane
+    /// keeps `selected` so the detail stays drawn as the pane slides shut.
+    pub fn shows_selected(&self, key: &str) -> bool {
+        self.selected.as_deref() == Some(key) && self.inspector.is_open()
+    }
+
     pub fn select(&mut self, key: &str) {
         if self.selected.as_deref() == Some(key) && self.inspector.is_open() {
             self.inspector.set_open(false);
@@ -599,6 +605,26 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"));
         assert!(rt.state.inspector.is_open());
         assert!(rt.find("open-in-jira").is_some());
+    }
+
+    #[test]
+    fn closing_the_detail_deselects_the_card() {
+        let mut rt = runtime(scene_board);
+        let (x, y) = rt.find("ENROLY-6268").expect("card is on screen");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.shows_selected("ENROLY-6268"));
+        let (x, y) = rt.find("close-detail").expect("close button is on screen");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(!rt.state.inspector.is_open());
+        assert!(!rt.state.shows_selected("ENROLY-6268"));
     }
 
     #[test]
