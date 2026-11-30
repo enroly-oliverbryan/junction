@@ -11,6 +11,10 @@ hot = ["rune/hot"]
 rune = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca", features = ["markdown"] }
 rune-mac = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+# session-view's tuning values (`TimelineHost::knobs`); Junction keeps the defaults.
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+# OpenCode's fonts (Inter variable, IBM Plex Mono), so the chat's session view draws as in OpenCode.
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
 async-trait = "0.1.92"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "native-tls", "query"] }
@@ -23,6 +27,8 @@ oauth2 = { version = "5", default-features = false }
 htmd = "0.6.1"
 # OpenCode V2 client (service discovery, HTTP, `/api/event`). Pin to an opencode-rune commit whose Rune rev matches ours.
 opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "02e72ebd58ffe0fe5613168efa65d6e45412c524" }
+# OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
+session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "02e72ebd58ffe0fe5613168efa65d6e45412c524" }
 
 # Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
 [patch.crates-io]
@@ -34,6 +40,12 @@ parley_engine = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "f93467ec2b85322bff24caf0b2c71321538c8eca" }
+
+# No debug info for dependencies, as opencode-rune builds them: session-view's graph otherwise
+# outgrows the linker's compact unwind encoding (`__eh_frame section too large`). Junction's own
+# code keeps its debug info.
+[profile.dev.package."*"]
+debug = false
 
 [profile.rune-hot]
 inherits = "dev"

@@ -164,6 +164,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     crate::agent::dialog(s, &k, &mut layer);
     crate::agent::delete_dialog(s, &k, &mut layer);
+    layer.extend(crate::chat::overlays(s, &k, cx));
     rune_kit::root(shell, layer)
 }
 
@@ -195,9 +196,9 @@ fn chat_column(s: &State, k: &Kit) -> El {
         .h_full()
         .shrink()
         .min_w(0.0)
-        .fill(k.c.bg_base)
+        .fill(crate::chat::palette(k).bg_base)
         .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-        .child(crate::agent_live::chat_pane(s, k))
+        .child(crate::chat::chat_pane(s, k))
         .child(grip)
 }
 

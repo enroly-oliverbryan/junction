@@ -54,7 +54,7 @@ pub enum LiveCommand {
     /// The session whose transcript to keep, or none.
     Focus(Option<String>),
     /// `decision`: `once`, `always` or `reject`.
-    Reply { session: String, request: String, decision: &'static str },
+    Reply { session: String, request: String, decision: String },
     Answer { session: String, form: String, answer: Value },
     CancelForm { session: String, form: String },
     Send { session: String, text: String },
@@ -482,7 +482,7 @@ impl Runner {
         };
         let (session, result) = match cmd {
             LiveCommand::Reply { session, request, decision } => {
-                let r = server.reply_permission(&session, &request, decision);
+                let r = server.reply_permission(&session, &request, &decision);
                 (session, r)
             }
             LiveCommand::Answer { session, form, answer } => {

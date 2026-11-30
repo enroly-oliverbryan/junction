@@ -3,6 +3,7 @@
 
 mod agent;
 mod agent_live;
+mod chat;
 mod login;
 mod model;
 mod quick_note;
@@ -363,6 +364,7 @@ fn init() -> State {
 }
 
 fn setup(s: &mut State, wake: rune::Waker) {
+    s.agents.live.view.setup(wake.clone(), !live());
     if !live() {
         return;
     }
@@ -374,7 +376,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     s.watch_agents();
 }
 
-fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if live() && !s.framed {
         s.framed = rune_mac::remember_frame(WINDOW_NAME);
         if !s.framed {
@@ -384,23 +386,27 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     s.save_pane_widths();
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let Some(link) = &s.link else { return false };
+    let chat_changed = chat::poll(s, now, tx);
+    let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
-    let mut changed = !events.is_empty();
+    let mut changed = chat_changed || !events.is_empty();
     for ev in events {
         s.apply(ev);
     }
     // The countdown moves a minute at a time: wake at the next minute boundary.
-    let now = chrono::Utc::now().timestamp();
-    if now / 60 != s.now / 60 {
+    let unix = chrono::Utc::now().timestamp();
+    if unix / 60 != s.now / 60 {
         changed = true;
     }
-    s.now = now;
-    tx.wake_after(std::time::Duration::from_secs((60 - now % 60) as u64));
+    s.now = unix;
+    tx.wake_after(std::time::Duration::from_secs((60 - unix % 60) as u64));
     changed
 }
 
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if chat::on_key(s, ev, tx) {
+        return true;
+    }
     if ev.is_command(',') {
         s.open_settings();
         return true;
@@ -708,6 +714,15 @@ fn scene_agent_live(s: &mut State) {
     s.agents.live.transcript = Some(transcript_fixture("ses_2"));
 }
 
+/// The agent running with nothing pending: the chat shows its composer.
+fn scene_agent_chat(s: &mut State) {
+    scene_agent_live(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Running;
+    l.pending.clear();
+    s.agents.live.composer = rune::TextEdit::new("Filter in the menu's query, and add a test for archived tags.");
+}
+
 /// The agent asking a question with options.
 fn scene_agent_question(s: &mut State) {
     scene_agent_live(s);
@@ -720,7 +735,7 @@ fn scene_agent_question(s: &mut State) {
     let l = &mut s.agents.live.sessions[0];
     l.state = model::SessionState::WaitingInput;
     l.pending = vec![form];
-    s.agents.live.picks.insert("frm_1/where".into(), vec!["menu".into()]);
+    s.agents.live.dock.picks.insert("frm_1/where".into(), vec!["menu".into()]);
 }
 
 /// The delete confirmation for ENROLY-6268's worktree session.
@@ -745,11 +760,15 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((960.0, 560.0)),
+        // OpenCode's faces: Inter as a variable font (the chat's in-between weights) and IBM
+        // Plex Mono, which the session view is drawn for.
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
         ..AppSpec::new("Junction", size, init, view::view)
     };
     // Closing the board hides it and keeps the app (and the note hotkey) running; the Dock icon
@@ -770,6 +789,8 @@ fn main() {
 
     let note_spec = AppSpec::<QuickNote> {
         scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
         ..AppSpec::new("Quick note", quick_note::SIZE, || QuickNote::new(None, None), quick_note::view)
     };
     let note_app = App::new(note_spec).windowless();
