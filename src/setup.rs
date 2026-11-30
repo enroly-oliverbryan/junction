@@ -682,6 +682,7 @@ fn opencode_section(s: &State, k: &Kit) -> El {
     let state = match (s.settings.opencode, &s.opencode) {
         (false, _) => Some(("Off".into(), k.c.text_faint)),
         (true, None) => Some(("Checking".into(), k.c.text_muted)),
+        (true, Some(Status::Starting)) => Some(("Starting".into(), k.c.text_muted)),
         (true, Some(Status::Connected { .. })) => connected(k),
         (true, Some(_)) => Some(("Not connected".into(), k.c.text_faint)),
     };
@@ -696,8 +697,14 @@ fn opencode_section(s: &State, k: &Kit) -> El {
         .key("opencode-enabled");
     let mut sec = section("setup-opencode", "OpenCode", state, k).child(on);
     if !s.settings.opencode {
-        return sec.child(note("Uses the OpenCode service already running on this Mac, the one OpenCode Desktop and the CLI share.", k));
+        return sec.child(note("Uses OpenCode's service on this Mac, the one OpenCode Desktop and the CLI share.", k));
     }
+    let start = Switch::new(s.settings.opencode_start)
+        .label("Start the service when it isn't running")
+        .on_toggle(|s: &mut State| s.update_settings(|st| st.opencode_start = !st.opencode_start))
+        .build(k)
+        .key("opencode-start");
+    sec = sec.child(start);
     let retry = || {
         left(
             button("Check again")
@@ -709,8 +716,20 @@ fn opencode_section(s: &State, k: &Kit) -> El {
                 .key("opencode-retry"),
         )
     };
+    let start_now = || {
+        left(
+            button("Start the service")
+                .on_press(|s: &mut State| {
+                    s.opencode = Some(Status::Starting);
+                    s.send(Command::StartOpenCode);
+                })
+                .build(k)
+                .key("opencode-start-now"),
+        )
+    };
     sec = match &s.opencode {
         None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Looking for the OpenCode service", k))),
+        Some(Status::Starting) => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Starting OpenCode's service (opencode serve --service)", k))),
         Some(Status::Connected { version, url }) => sec.child(note(format!("OpenCode {version} at {url}"), k)),
         Some(Status::Unauthorized { url }) => {
             sec = sec.child(error(format!("The service at {url} refused the password in its registration."), k));
@@ -722,7 +741,9 @@ fn opencode_section(s: &State, k: &Kit) -> El {
             } else {
                 format!("No OpenCode service is registered, and {url} isn't answering: {reason}.")
             };
-            sec.child(note(why, k)).child(note("Start the service, or open OpenCode Desktop, then check again:", k)).child(command("opencode serve --service", k)).child(retry())
+            sec.child(note(why, k))
+                .child(note(format!("Junction runs opencode serve --service; its output goes to {}.", crate::sources::opencode_service::log_path().display()), k))
+                .child(row().gap(8.0).child(start_now()).child(retry()))
         }
     };
     sec.child(Divider::horizontal().build(k)).child(checkouts(s, k))

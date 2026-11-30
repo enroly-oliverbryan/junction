@@ -26,6 +26,8 @@ pub struct Settings {
     pub calendar: bool,
     /// Connect to the local OpenCode service (`sources::opencode`).
     pub opencode: bool,
+    /// Start that service when it isn't running (`sources::opencode_service`).
+    pub opencode_start: bool,
     /// Local checkouts an agent can start in, in the order added.
     pub checkouts: Vec<Checkout>,
     /// The Start agent dialog's worktree choice, as last started with.
@@ -84,6 +86,7 @@ impl Default for Settings {
             github_account: None,
             calendar: false,
             opencode: false,
+            opencode_start: true,
             checkouts: Vec::new(),
             agent_worktree: false,
             agent_model: None,

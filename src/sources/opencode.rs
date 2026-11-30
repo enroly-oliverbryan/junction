@@ -31,6 +31,8 @@ pub enum Status {
     Unauthorized { url: String },
     /// Nothing answered as OpenCode there.
     NotRunning { url: String, registered: bool, reason: String },
+    /// Junction is starting the service (`opencode_service`).
+    Starting,
 }
 
 /// The service to talk to: the registered one, else the default address with the environment's

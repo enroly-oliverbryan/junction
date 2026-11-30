@@ -2,7 +2,8 @@
 //! schedule or when asked, writes to the store, and reports to the UI through a channel drained
 //! in `poll`.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -12,7 +13,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{opencode, opencode_live};
+use crate::sources::{opencode, opencode_live, opencode_service};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -23,6 +24,8 @@ const GITHUB_EVERY: Duration = Duration::from_secs(60);
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 /// The OpenCode service is local and `/api/info` is cheap: notice it starting or stopping.
 const OPENCODE_EVERY: Duration = Duration::from_secs(30);
+/// After a start that didn't take, the next automatic one waits this long (a Start press doesn't).
+const SERVICE_RETRY: Duration = Duration::from_secs(300);
 
 pub enum Command {
     /// Refresh every source now.
@@ -35,6 +38,8 @@ pub enum Command {
     GhAccounts,
     /// Probe the OpenCode service now (answered with `Event::OpenCode`).
     CheckOpenCode,
+    /// Start the OpenCode service now, if it isn't running (answered with `Event::OpenCode`).
+    StartOpenCode,
     /// Start an OpenCode session on a ticket (answered with `Event::AgentSessions`, or
     /// `Event::AgentStartFailed`).
     StartAgent(Box<opencode::StartRequest>),
@@ -125,6 +130,8 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 calendar: None,
                 involved,
                 live: None,
+                service_starting: Arc::new(AtomicBool::new(false)),
+                service_tried: None,
             };
             rt.block_on(worker.run(cmd_rx));
         })
@@ -152,6 +159,9 @@ struct Worker {
     involved: Vec<String>,
     /// The OpenCode live thread, while OpenCode is on and the UI asked for it.
     live: Option<opencode_live::Handle>,
+    /// A service start is under way, and when Junction last tried one.
+    service_starting: Arc<AtomicBool>,
+    service_tried: Option<std::time::Instant>,
 }
 
 impl Worker {
@@ -202,6 +212,11 @@ impl Worker {
                     }
                     Some(Command::CheckOpenCode) => {
                         self.check_opencode().await;
+                        opencode_tick.reset();
+                    }
+                    Some(Command::StartOpenCode) => {
+                        self.service_tried = None;
+                        self.start_opencode_if_down(true).await;
                         opencode_tick.reset();
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
@@ -313,11 +328,41 @@ impl Worker {
     }
 
     /// `opencode-kit`'s probe blocks (ureq), so it runs on tokio's blocking pool.
-    async fn check_opencode(&self) {
-        let status = tokio::task::spawn_blocking(opencode::check).await;
-        match status {
-            Ok(status) => self.send(Event::OpenCode(status)),
-            Err(e) => eprintln!("junction: OpenCode probe panicked: {e}"),
+    async fn check_opencode(&mut self) {
+        let start = self.settings.opencode_start;
+        self.start_opencode_if_down(start).await;
+    }
+
+    /// Probes the service; when it isn't running and `start`, starts it on its own thread (a
+    /// start takes seconds) unless one is under way or the last try was too recent.
+    async fn start_opencode_if_down(&mut self, start: bool) {
+        if self.service_starting.load(Ordering::Relaxed) {
+            return;
+        }
+        let status = match tokio::task::spawn_blocking(opencode::check).await {
+            Ok(status) => status,
+            Err(e) => return eprintln!("junction: OpenCode probe panicked: {e}"),
+        };
+        let recent = self.service_tried.is_some_and(|at| at.elapsed() < SERVICE_RETRY);
+        if !(start && !recent && matches!(status, opencode::Status::NotRunning { .. })) {
+            return self.send(Event::OpenCode(status));
+        }
+        self.service_tried = Some(std::time::Instant::now());
+        self.service_starting.store(true, Ordering::Relaxed);
+        self.send(Event::OpenCode(opencode::Status::Starting));
+        let (out, wake, starting) = (self.out.clone(), self.wake.clone(), self.service_starting.clone());
+        let spawned = std::thread::Builder::new().name("junction-opencode-start".into()).spawn(move || {
+            let status = opencode_service::start().unwrap_or_else(|e| {
+                let (http, registered) = opencode::endpoint();
+                opencode::Status::NotRunning { url: http.url, registered, reason: format!("Junction couldn't start it: {e}") }
+            });
+            starting.store(false, Ordering::Relaxed);
+            let _ = out.send(Event::OpenCode(status));
+            wake();
+        });
+        if let Err(e) = spawned {
+            self.service_starting.store(false, Ordering::Relaxed);
+            eprintln!("junction: opencode start thread: {e}");
         }
     }
 
