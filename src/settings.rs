@@ -57,6 +57,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// The main window's UI zoom (⌘= / ⌘- / ⌘0), 1 unzoomed. One of `ZOOM_STEPS`.
     pub zoom: f32,
+    /// Whether the sidebar was open when last shown or hidden. None until it was.
+    pub sidebar_open: Option<bool>,
     /// The sidebar's and the detail pane's widths as last dragged. None until resized.
     pub sidebar_width: Option<f32>,
     pub inspector_width: Option<f32>,
@@ -113,6 +115,7 @@ impl Default for Settings {
             columns: BTreeMap::new(),
             onboarded: false,
             zoom: 1.0,
+            sidebar_open: None,
             sidebar_width: None,
             inspector_width: None,
             chat_width: None,
