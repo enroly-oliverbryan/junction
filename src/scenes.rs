@@ -1,0 +1,624 @@
+//! Headless scenes: fixture data for `cargo run -- --snap target/out.png --scene <name>`, the
+//! README's screenshots and the UI tests. Fixtures are the made-up "Lumen" product (`LUM-`
+//! keys, `lumen-labs/lumen`, Sam Rivera), so screenshots can be shared.
+
+use crate::settings::{self, Settings};
+use crate::setup::Form;
+use crate::*;
+
+/// A scene: the name `--scene` takes, and what it sets up.
+type Scene = (&'static str, fn(&mut State));
+
+/// Every scene.
+pub const ALL: &[Scene] = &[
+    ("board", scene_board),
+    ("board-list", scene_board_list),
+    ("board-loading", scene_board_loading),
+    ("detail", scene_detail),
+    ("detail-list", scene_detail_list),
+    ("light", scene_light),
+    ("custom", scene_custom),
+    ("others", scene_others),
+    ("meeting-now", scene_meeting_now),
+    ("calendar-sign-in", scene_calendar_sign_in),
+    ("sign-in", scene_sign_in),
+    ("setup", scene_setup),
+    ("settings", scene_settings),
+    ("settings-models", scene_settings_models),
+    ("usage", scene_usage),
+    ("connections", scene_connections),
+    ("opencode-down", scene_opencode_down),
+    ("start-agent", scene_start_agent),
+    ("start-agent-models", scene_start_agent_models),
+    ("start-agent-empty", scene_start_agent_empty),
+    ("start-agent-existing", scene_start_agent_existing),
+    ("agents", scene_agents),
+    ("agent-live", scene_agent_live),
+    ("agent-chat", scene_agent_chat),
+    ("agent-custom", scene_agent_custom),
+    ("agent-suggestion", scene_agent_suggestion),
+    ("agent-commits", scene_agent_commits),
+    ("agent-commit", scene_agent_commit),
+    ("agent-todos", scene_agent_todos),
+    ("agent-find", scene_agent_find),
+    ("agent-reverted", scene_agent_reverted),
+    ("agent-jump", scene_agent_jump),
+    ("agent-mentions", scene_agent_mentions),
+    ("agent-commands", scene_agent_commands),
+    ("agent-question", scene_agent_question),
+];
+
+/// Settings that make the board show, for scenes and tests.
+pub(crate) fn ready_settings() -> Settings {
+    Settings {
+        jira_site: Some("https://lumen.atlassian.net".into()),
+        jira_project: "LUM".into(),
+        github_account: Some("samrivera".into()),
+        calendar: true,
+        opencode: true,
+        onboarded: true,
+        ..Settings::default()
+    }
+}
+
+/// OpenCode sessions for the board scenes, with their live state: one waiting on me on
+/// LUM-880, one running on LUM-268, and a finished one and an idle one whose tickets
+/// aren't on the board.
+pub(crate) fn agent_fixtures(s: &mut State) {
+    use model::SessionState::*;
+    let fixtures = [
+        ("ses_t1", "LUM-880", "Invoice preview renders blank for multi-room bookings", WaitingInput),
+        ("ses_t2", "LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", Running),
+        ("ses_t3", "LUM-101", "Investigate flaky calendar import test", Finished),
+        ("ses_t4", "LUM-102", "Draft CDK migration notes", Idle),
+    ];
+    s.agents.sessions = fixtures
+        .iter()
+        .map(|&(id, key, title, _)| model::AgentSession {
+            id: id.into(),
+            ticket_key: key.into(),
+            service: "mac.local".into(),
+            checkout: "lumen".into(),
+            directory: "/Users/sam/work/lumen".into(),
+            worktree: false,
+            title: format!("{key}: {title}"),
+            created_at: view::FIXTURE_NOW - 3600,
+            sent: true,
+            error: None,
+        })
+        .collect();
+    s.agents.live.sessions = fixtures
+        .iter()
+        .map(|&(id, _, _, state)| sources::opencode_live::LiveSession {
+            id: id.into(),
+            state,
+            pending: vec![],
+            model: Some("openai/gpt-6.2-sol".into()),
+            updated: (view::FIXTURE_NOW - 1200) * 1000,
+            idle: None,
+            revert: None,
+        })
+        .collect();
+}
+
+/// Headless scenes with fixture data: `cargo run -- --snap target/out.png --scene board`.
+pub(crate) fn scene_board(s: &mut State) {
+    s.settings = ready_settings();
+    s.form = Form::new(&s.settings);
+    s.tickets = view::fixtures();
+    s.prs = view::pr_fixtures();
+    agent_fixtures(s);
+    s.jira.last_ok = Some(1_795_780_000);
+    s.github.last_ok = Some(1_795_780_030);
+    s.now = view::FIXTURE_NOW;
+    s.events = view::event_fixtures();
+    s.calendar.last_ok = Some(1_795_780_040);
+}
+
+/// The first run's board: nothing from Jira yet, the first sync under way.
+pub(crate) fn scene_board_loading(s: &mut State) {
+    scene_board(s);
+    s.tickets.clear();
+    s.prs.clear();
+    s.jira = SourceStatus { syncing: true, ..SourceStatus::default() };
+    s.github = SourceStatus { syncing: true, ..SourceStatus::default() };
+}
+
+/// The board as one list, a section per column.
+pub(crate) fn scene_board_list(s: &mut State) {
+    scene_board(s);
+    s.settings.board = settings::BoardLayout::List;
+}
+
+pub(crate) fn scene_detail_list(s: &mut State) {
+    scene_detail(s);
+    s.settings.board = settings::BoardLayout::List;
+}
+
+pub(crate) fn scene_meeting_now(s: &mut State) {
+    scene_board(s);
+    s.now = view::FIXTURE_NOW + 50 * 60;
+}
+
+pub(crate) fn scene_calendar_sign_in(s: &mut State) {
+    scene_board(s);
+    s.events.clear();
+    s.calendar = SourceStatus { needs_sign_in: true, ..SourceStatus::default() };
+}
+
+pub(crate) fn scene_others(s: &mut State) {
+    scene_board(s);
+    s.show_others = true;
+}
+
+/// The detail scene in the Light theme.
+pub(crate) fn scene_light(s: &mut State) {
+    scene_detail(s);
+    s.settings.appearance = theme::Appearance::Light;
+}
+
+/// The detail scene in a custom theme: black window, a lifted panel and cards, orange accent.
+pub(crate) fn scene_custom(s: &mut State) {
+    scene_detail(s);
+    s.settings.appearance = theme::Appearance::Custom;
+    s.settings.theme = Some(theme::Theme {
+        window: "#000000".into(),
+        bg: "#0e0e10".into(),
+        card: "#1a1a1d".into(),
+        fg: "#ededed".into(),
+        accent: "#e2703a".into(),
+    });
+}
+
+pub(crate) fn scene_detail(s: &mut State) {
+    scene_board(s);
+    s.selected = Some("LUM-268".into());
+    s.inspector.set_open(true);
+}
+
+pub(crate) fn scene_sign_in(s: &mut State) {
+    s.jira.needs_sign_in = true;
+    s.form.accounts = Some(Err(sources::github::NO_GH.into()));
+}
+
+/// First run, part way: Jira connected, GitHub accounts listed, Calendar on without a client.
+pub(crate) fn scene_setup(s: &mut State) {
+    s.settings.jira_site = Some("https://lumen.atlassian.net".into());
+    s.settings.jira_project = "LUM".into();
+    s.settings.github_account = Some("samrivera".into());
+    s.settings.calendar = true;
+    s.form.sites = view::site_fixtures();
+    s.form.accounts = Some(Ok(vec![
+        sources::github::Account { login: "samrivera".into(), active: true },
+        sources::github::Account { login: "sam-personal".into(), active: false },
+    ]));
+}
+
+/// The toolbar's usage popover open on Claude Code's and Codex's limits.
+pub(crate) fn scene_usage(s: &mut State) {
+    scene_board(s);
+    s.settings.usage = vec![sources::usage::Provider::Claude, sources::usage::Provider::Codex];
+    s.usage.reads = usage::fixture(s.now * 1000);
+    s.usage.open = true;
+}
+
+/// Settings › Models with the service's models listed and two switched from their default.
+pub(crate) fn scene_settings_models(s: &mut State) {
+    scene_settings(s);
+    s.settings.opencode = true;
+    s.agents.models = Some(Ok(model_fixtures()));
+    s.settings.model_visibility.insert("openai/gpt-6.2-astra".into(), false);
+    s.settings.model_visibility.insert("openai/gpt-5.6-luna".into(), true);
+    s.form.tab = setup::SettingsTab::Models;
+}
+
+pub(crate) fn scene_settings(s: &mut State) {
+    scene_board(s);
+    s.settings.columns.insert("code review".into(), model::Column::Doing);
+    s.settings_open = true;
+    s.form.sites = view::site_fixtures();
+    s.form.accounts = Some(Ok(vec![sources::github::Account { login: "samrivera".into(), active: true }]));
+    s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
+    s.form.editors = Some(vec!["vscode", "cursor", "zed"]);
+    s.settings.editor = Some("zed".into());
+}
+
+/// Settings' Connections tab, OpenCode connected.
+pub(crate) fn scene_connections(s: &mut State) {
+    scene_settings(s);
+    s.form.tab = setup::SettingsTab::Connections;
+    s.settings.opencode = true;
+    s.settings.checkouts = checkout_fixtures();
+    s.form.checkout_names = Form::new(&s.settings).checkout_names;
+    s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+    s.settings.usage = vec![sources::usage::Provider::Claude];
+}
+
+/// Checkouts for scenes.
+pub(crate) fn checkout_fixtures() -> Vec<settings::Checkout> {
+    vec![settings::Checkout::at("/Users/sam/work/lumen"), settings::Checkout { name: "junction".into(), path: "/Users/sam/work/junction".into() }]
+}
+
+/// Models as the service lists them, for scenes; OpenCode last used GPT-6.2 Sol.
+pub(crate) fn model_fixtures() -> sources::opencode::Models {
+    let m = |provider: &str, id: &str, name: &str, shown: bool| {
+        let group = match provider {
+            "openai" => "OpenAI",
+            "claude-agent" => "Claude Agent",
+            _ => "OpenCode",
+        };
+        sources::opencode::ModelOption { choice: settings::ModelChoice { provider: provider.into(), id: id.into() }, name: name.into(), group: group.into(), shown_by_default: shown }
+    };
+    sources::opencode::Models {
+        list: vec![
+            m("openai", "gpt-6.2-sol", "GPT-6.2 Sol", true),
+            m("openai", "gpt-6.2-astra", "GPT-6.2 Astra", true),
+            m("openai", "gpt-5.6-luna", "GPT-5.6 Luna", false),
+            m("claude-agent", "opus", "Opus", true),
+            m("claude-agent", "sonnet", "Sonnet", true),
+            m("opencode", "big-pickle", "Big Pickle", true),
+        ],
+        recent: Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() }),
+    }
+}
+
+/// The detail scene with OpenCode on, two checkouts and the service's models listed.
+pub(crate) fn scene_opencode_detail(s: &mut State) {
+    scene_detail(s);
+    s.settings.opencode = true;
+    s.agents.models = Some(Ok(model_fixtures()));
+    s.settings.checkouts = checkout_fixtures();
+    s.form = Form::new(&s.settings);
+    s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+}
+
+/// The Start agent dialog on LUM-268, notes typed.
+pub(crate) fn scene_start_agent(s: &mut State) {
+    scene_opencode_detail(s);
+    s.open_start_agent("LUM-268");
+    if let Some(d) = &mut s.agents.dialog {
+        d.notes = rune::TextEdit::new("The bulk-apply menu is built in the tag service; leave the catalog page alone.");
+    }
+}
+
+/// The Start agent dialog with its model menu open.
+pub(crate) fn scene_start_agent_models(s: &mut State) {
+    scene_start_agent(s);
+    if let Some(d) = &mut s.agents.dialog {
+        d.open_menu = Some(agent::MODEL_MENU);
+    }
+}
+
+/// The service's sessions for Connect existing: one naming LUM-268, a worktree's, one in
+/// another folder, and one Junction already records (ses_t2, on LUM-268).
+pub(crate) fn service_session_fixtures() -> Vec<opencode_kit::model::SessionInfo> {
+    let x = |id: &str, title: &str, dir: &str, mins: i64| opencode_kit::model::SessionInfo {
+        id: id.into(),
+        title: title.into(),
+        directory: dir.into(),
+        updated: (view::FIXTURE_NOW - mins * 60) * 1000,
+        ..Default::default()
+    };
+    vec![
+        x("ses_s1", "Why does bulk-apply ignore the archived flag?", "/Users/sam/work/lumen", 12),
+        x("ses_s2", "LUM-268 spike: archived tags in the tag query", "/Users/sam/work/worktrees/lumen/quiet-heron", 95),
+        x("ses_s3", "Draft the release notes for 4.12", "/Users/sam/work/lumen-docs", 300),
+        x("ses_t2", "LUM-268: Tag catalog: hide archived tags from the bulk-apply menu", "/Users/sam/work/lumen", 20),
+        x("ses_s4", "Tidy the storybook stories for tag chips", "/Users/sam/work/lumen", 60 * 26),
+    ]
+}
+
+/// The Start agent dialog's Connect existing mode, with a session picked.
+pub(crate) fn scene_start_agent_existing(s: &mut State) {
+    scene_opencode_detail(s);
+    agent_fixtures(s);
+    s.open_start_agent("LUM-268");
+    s.agents.service_sessions = Some(Ok(service_session_fixtures()));
+    if let Some(d) = &mut s.agents.dialog {
+        d.mode = agent::StartMode::Existing;
+        d.picked = Some("ses_s2".into());
+    }
+}
+
+/// The Start agent dialog with no checkouts yet.
+pub(crate) fn scene_start_agent_empty(s: &mut State) {
+    scene_opencode_detail(s);
+    s.settings.checkouts.clear();
+    s.open_start_agent("LUM-268");
+}
+
+/// LUM-268's agents: one started in a worktree, one whose first prompt failed, one starting.
+pub(crate) fn scene_agents(s: &mut State) {
+    scene_opencode_detail(s);
+    let session = |id: &str, worktree: bool, sent: bool, error: Option<&str>| model::AgentSession {
+        id: id.into(),
+        ticket_key: "LUM-268".into(),
+        service: "mac.local".into(),
+        checkout: "lumen".into(),
+        directory: if worktree { "/Users/sam/.local/share/opencode/worktree/brave-otter".into() } else { "/Users/sam/work/lumen".into() },
+        worktree,
+        title: "LUM-268: Tag catalog: hide archived tags from the bulk-apply menu".into(),
+        created_at: view::FIXTURE_NOW,
+        sent,
+        error: error.map(String::from),
+    };
+    s.agents.sessions = vec![session("ses_2", true, true, None), session("ses_1", false, false, Some("OpenCode isn't answering at http://127.0.0.1:4096"))];
+    s.agents.starting.push(("LUM-268".into(), "junction, new worktree".into()));
+}
+
+/// A transcript part way through planning, for scenes.
+pub(crate) fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    let tool = |id: &str, name: &str, status: ToolStatus, title: &str| Part::Tool {
+        id: id.into(),
+        name: name.into(),
+        status,
+        title: title.into(),
+        input: serde_json::Value::Null,
+        files: vec![],
+        metadata: serde_json::Value::Null,
+    };
+    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts, ..Assistant::default() });
+    opencode_kit::model::Transcript {
+        session: session.into(),
+        messages: vec![
+            Message::User { id: "msg_1".into(), text: "Read the Jira ticket LUM-268 and this codebase, and come up with a plan.".into() },
+            reply(
+                "msg_2",
+                vec![
+                    Part::Text { text: "I'll start with the ticket, then find where the bulk-apply menu gets its tags.".into() },
+                    tool("t1", "jira_get_issue", ToolStatus::Completed, "LUM-268"),
+                    tool("t2", "grep", ToolStatus::Completed, "bulkApply|archived"),
+                    tool("t3", "read", ToolStatus::Completed, "packages/tags/src/bulk-apply-menu.ts"),
+                    Part::Text {
+                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `packages/tags/src/tag-query.ts`\n- `packages/tags/src/bulk-apply-menu.ts`\n\nThe query would become:\n\n```ts\nconst tags = await TagService.list({ venueId, includeArchived: false, orderBy: { field: \"name\", direction: \"asc\" } });\n```".into(),
+                    },
+                    tool("t4", "bash", ToolStatus::Running, "Run the tag service tests"),
+                ],
+            ),
+        ],
+    }
+}
+
+/// LUM-268's agent waiting on approval to run tests, its transcript in focus; another
+/// card's agent asking a question.
+pub(crate) fn scene_agent_live(s: &mut State) {
+    scene_agents(s);
+    s.agents.starting.clear();
+    s.agents.sessions.retain(|a| a.sent);
+    let permission = opencode_kit::model::parse_permission(&serde_json::json!({
+        "id": "per_1", "sessionID": "ses_2", "action": "bash",
+        "resources": ["pnpm --filter @lumen/tags test"],
+        "message": "Run the tag service tests",
+    }))
+    .expect("permission parses");
+    s.agents.live.sessions = vec![sources::opencode_live::LiveSession {
+        id: "ses_2".into(),
+        state: model::SessionState::WaitingApproval,
+        pending: vec![permission],
+        model: Some("openai/gpt-6.2-sol".into()),
+        updated: view::FIXTURE_NOW * 1000,
+        idle: None,
+        revert: None,
+    }];
+    s.agents.live.online = Some(Ok(()));
+    s.open_chat("ses_2");
+    s.agents.live.transcript = Some(transcript_fixture("ses_2"));
+}
+
+/// The agent running with nothing pending: the chat shows its composer.
+pub(crate) fn scene_agent_chat(s: &mut State) {
+    scene_agent_live(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Running;
+    l.pending.clear();
+    s.agents.live.composer = rune::TextEdit::new("Filter in the menu's query, and add a test for archived tags.");
+    s.agents.live.paths.push(opencode_kit::client::PathAttachment {
+        name: "bulk-apply-menu.ts".into(),
+        mime: "text/plain".into(),
+        path: "/Users/sam/work/lumen/packages/tags/src/bulk-apply-menu.ts".into(),
+    });
+}
+
+/// The agent's run finished with three suggested commits: one as suggested, one whose files
+/// changed since, one with nothing left to commit; and one committed earlier.
+pub(crate) fn scene_agent_commits(s: &mut State) {
+    scene_agent_chat(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let dir = s.agents.sessions[0].directory.clone();
+    let suggest = |message: &str, files: &[&str]| model::CommitSuggestion {
+        id: 0,
+        session: "ses_2".into(),
+        directory: dir.clone(),
+        message: message.into(),
+        files: files.iter().map(|f| f.to_string()).collect(),
+        fingerprint: String::new(),
+        created_at: view::FIXTURE_NOW,
+        state: model::CommitState::Pending,
+    };
+    s.got_commit(suggest("Hide archived tags from the bulk-apply menu\n\nThe menu's query asks for unarchived tags; the catalog page still lists them all.", &["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-query.ts"]));
+    s.got_commit(suggest("Test that archived tags stay out of the bulk-apply menu", &["packages/tags/src/bulk-apply-menu.test.ts"]));
+    s.got_commit(suggest("Tidy the tag service's imports", &["packages/tags/src/tag-service.ts"]));
+    // The agent's calls, as code mode records them: one `execute` making each suggestion.
+    let calls: Vec<serde_json::Value> = s
+        .agents
+        .commits
+        .list
+        .iter()
+        .map(|c| serde_json::json!({"tool": "junction.suggest_commit", "status": "completed", "input": {"message": c.message, "files": c.files}}))
+        .collect();
+    let execute = opencode_kit::model::Part::Tool {
+        id: "t9".into(),
+        name: "execute".into(),
+        status: opencode_kit::model::ToolStatus::Completed,
+        title: String::new(),
+        input: serde_json::json!({"code": "await tools.junction.suggest_commit({ ... })"}),
+        files: vec![],
+        metadata: serde_json::json!({"toolCalls": calls}),
+    };
+    let summary = opencode_kit::model::Part::Text { text: "The change is in. I've suggested it as three commits for you to review.".into() };
+    if let Some(t) = &mut s.agents.live.transcript {
+        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary], ..Default::default() }));
+    }
+    use sources::git::Freshness;
+    s.agents.commits.fresh.insert(2, Ok(Freshness::Changed));
+    s.agents.commits.fresh.insert(3, Ok(Freshness::Clean));
+    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into()));
+}
+
+/// Commit's popover open on a worktree's detached HEAD: the message, the files and a branch to
+/// create.
+pub(crate) fn scene_agent_commit(s: &mut State) {
+    scene_agent_commits(s);
+    s.open_commit(1);
+    s.got_git(commits::GitDone::Branch { id: 1, result: Ok(None) });
+}
+
+/// The agent's run finished, the chat's box empty, with the next prompt it suggests.
+pub(crate) fn scene_agent_suggestion(s: &mut State) {
+    scene_agent_chat(s);
+    let idle = view::FIXTURE_NOW * 1000;
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    l.idle = Some(idle);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    s.agents.live.suggestions.insert("ses_2".into(), (idle, "Add a test that archived tags stay out of the bulk-apply menu".into()));
+}
+
+/// The running agent's plan: its pill over the composer, its list open.
+pub(crate) fn scene_agent_todos(s: &mut State) {
+    use opencode_kit::model::{Message, Part, ToolStatus};
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let plan = serde_json::json!({"todos": [
+        {"content": "Read LUM-268 and the bulk-apply menu", "status": "completed"},
+        {"content": "Filter archived tags in the menu's query", "status": "completed"},
+        {"content": "Add a test that archived tags stay out of the menu", "status": "in_progress"},
+        {"content": "Check the catalog page still lists them", "status": "pending"},
+        {"content": "Open a pull request", "status": "pending"},
+    ]});
+    if let Some(t) = s.agents.live.transcript.as_mut()
+        && let Some(Message::Assistant(a)) = t.messages.last_mut()
+    {
+        a.parts.insert(0, Part::Tool { id: "todo1".into(), name: "todowrite".into(), status: ToolStatus::Completed, title: String::new(), input: plan, files: vec![], metadata: serde_json::Value::Null });
+    }
+    s.agents.live.transcript_version += 1;
+    s.agents.live.todo_open = true;
+}
+
+/// A finished run with a second prompt and its answer, the chat's box empty.
+pub(crate) fn scene_agent_two_prompts(s: &mut State) {
+    use opencode_kit::model::{Assistant, Message, Part};
+    scene_agent_chat(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    l.idle = Some(view::FIXTURE_NOW * 1000);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    if let Some(t) = s.agents.live.transcript.as_mut() {
+        if let Some(Message::Assistant(a)) = t.messages.last_mut() {
+            a.parts.pop();
+            a.completed = Some(view::FIXTURE_NOW * 1000);
+        }
+        t.messages.push(Message::User { id: "msg_3".into(), text: "Filter in the menu's query, and add a test for archived tags.".into() });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_4".into(),
+            parts: vec![Part::Text { text: "Done: the menu's query filters archived tags, and `bulk-apply-menu.test.ts` covers it.".into() }],
+            completed: Some(view::FIXTURE_NOW * 1000),
+            ..Assistant::default()
+        }));
+    }
+    s.agents.live.transcript_version += 1;
+}
+
+/// The second prompt rewound: it and its answer leave the timeline, the prompt is back in the box
+/// and the bar over it offers Undo.
+pub(crate) fn scene_agent_reverted(s: &mut State) {
+    scene_agent_two_prompts(s);
+    opencode_feature_history::rewind::rewind_to(s, "ses_2", "msg_3", &mut rune::Tx::default());
+}
+
+/// Jump to message (⌥⌘G) open on the conversation's prompts.
+pub(crate) fn scene_agent_jump(s: &mut State) {
+    scene_agent_two_prompts(s);
+    opencode_feature_history::message_nav::jump::open(s, &mut rune::Tx::default());
+}
+
+/// Find open in the chat's transcript on "tags", its first match lit.
+pub(crate) fn scene_agent_find(s: &mut State) {
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let mut tx = rune::Tx::default();
+    opencode_feature_find::open(s, &mut tx);
+    s.agents.live.find.input.replace_text(String::from("tags"));
+    opencode_feature_find::typed(s, &mut tx);
+}
+
+/// The chat's `@` list open on the folder's skills, subagents and files (fixture data in the
+/// server's shapes; a live run asks the service).
+pub(crate) fn scene_agent_mentions(s: &mut State) {
+    scene_agent_suggestion(s);
+    s.agents.live.suggestions.clear();
+    s.agents.live.menus.mentions.load(&serde_json::json!({
+        "agent_list": [{"id": "explore", "description": "Fast codebase search", "mode": "subagent"}, {"id": "general", "description": "Multi-step research and tasks", "mode": "subagent"}],
+        "skills": [{"id": "ticket", "name": "ticket", "description": "Read a Jira ticket and the codebase to make a plan"}, {"id": "release-notes", "name": "release-notes", "description": "Draft release notes from merged pull requests"}],
+        "files": ["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-service.ts", "packages/tags/test/bulk-apply-menu.test.ts"],
+    }));
+    s.agents.live.composer = rune::TextEdit::new("Check @");
+    s.agents.live.composer.focused = true;
+    s.menus_input(&mut rune::Tx::default());
+}
+
+/// The chat's `/` list open on the service's commands.
+pub(crate) fn scene_agent_commands(s: &mut State) {
+    scene_agent_suggestion(s);
+    s.agents.live.suggestions.clear();
+    s.agents.live.menus.slash.commands = ["init", "review", "goal", "automation"]
+        .iter()
+        .map(|n| opencode_feature_composer_input::slash::Command { name: (*n).into(), description: format!("The {n} command") })
+        .collect();
+    s.agents.live.composer = rune::TextEdit::new("/");
+    s.agents.live.composer.focused = true;
+    s.menus_input(&mut rune::Tx::default());
+}
+
+/// The chat in a light custom theme: warm paper, teal accent.
+pub(crate) fn scene_agent_custom(s: &mut State) {
+    scene_agent_chat(s);
+    s.settings.appearance = theme::Appearance::Custom;
+    s.settings.theme = Some(theme::Theme {
+        window: "#e9dfcf".into(),
+        bg: "#f6efe3".into(),
+        card: "#fffaf1".into(),
+        fg: "#2b2118".into(),
+        accent: "#1f7a6b".into(),
+    });
+}
+
+/// The agent asking a question with options.
+pub(crate) fn scene_agent_question(s: &mut State) {
+    scene_agent_live(s);
+    let form = opencode_kit::model::parse_form(&serde_json::json!({"form": {
+        "id": "frm_1", "sessionID": "ses_2", "state": "pending", "title": "Where should archived tags be filtered?",
+        "fields": [{"key": "where", "title": "Filter in", "type": "string", "required": true,
+            "options": [{"value": "menu", "label": "The bulk-apply menu"}, {"value": "service", "label": "TagService.list()"}]}]
+    }}))
+    .expect("form parses");
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::WaitingInput;
+    l.pending = vec![form];
+    s.agents.live.dock.picks.insert("frm_1/where".into(), vec!["menu".into()]);
+}
+
+/// Settings' Connections tab with OpenCode on and no service answering.
+pub(crate) fn scene_opencode_down(s: &mut State) {
+    scene_connections(s);
+    s.opencode = Some(sources::opencode::Status::NotRunning { url: "http://127.0.0.1:4096".into(), registered: false, reason: "nothing is listening".into() });
+}
+
