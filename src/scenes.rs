@@ -38,6 +38,7 @@ pub const ALL: &[Scene] = &[
     ("agent-live", scene_agent_live),
     ("agent-chat", scene_agent_chat),
     ("agent-standalone", scene_agent_standalone),
+    ("agent-pushed", scene_agent_pushed),
     ("agent-custom", scene_agent_custom),
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-commits", scene_agent_commits),
@@ -312,6 +313,13 @@ pub(crate) fn scene_agent_standalone(s: &mut State) {
     s.inspector.set_open(false);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
+}
+
+/// A standalone session's branch just pushed.
+pub(crate) fn scene_agent_pushed(s: &mut State) {
+    scene_agent_standalone(s);
+    let id = s.agents.sessions[0].id.clone();
+    s.agents.commits.pushed.insert(id, Ok("junction-copy-link to origin".into()));
 }
 
 /// The Start agent dialog with its model menu open.

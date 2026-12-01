@@ -594,6 +594,16 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         None => (a.checkout.clone(), a.title.clone()),
     };
     let mut top = row().w_full().center_y().gap(8.0).child(text(format!("{label} · OpenCode")).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
+    let pushing = s.agents.commits.pushing.contains(&a.id);
+    let push_id = a.id.clone();
+    top = top.child(
+        crate::view::button(if pushing { "Pushing…" } else { "Push" })
+            .disabled(pushing)
+            .help("Push the branch this session's folder is on")
+            .on_press(move |s: &mut State| s.push_session(&push_id))
+            .build(k)
+            .key("push-chat"),
+    );
     // A ticket's session is disconnected from its detail; a standalone one has only its chat.
     if a.ticket().is_none() {
         let id = a.id.clone();
@@ -615,6 +625,11 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(crate::agent_live::status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id) {
         head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
+    }
+    match s.agents.commits.pushed.get(&a.id) {
+        Some(Ok(what)) => head = head.child(text(format!("Pushed {what}")).font(k.ty.small).color(crate::view::green(k)).key("pushed")),
+        Some(Err(e)) => head = head.child(text(format!("Push failed: {e}")).font(k.ty.small).color(red(k)).wrap().key("push-failed")),
+        None => {}
     }
     // Its first prompt didn't go: shown here, since a standalone session has no detail card.
     if !a.sent

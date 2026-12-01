@@ -131,6 +131,37 @@ pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&s
     Ok(sha)
 }
 
+/// Pushes the branch HEAD is on: to its upstream when it has one, else to `origin` (or the only
+/// remote) with the upstream set. Never asks for a password or a host key: a push that would is
+/// an error, not a hang. Returns what was pushed ("ENROLY-1 to origin").
+pub fn push(dir: &Path) -> Result<String, String> {
+    let Some(branch) = branch(dir)? else { return Err("HEAD is detached: commit on a branch to push.".into()) };
+    let quiet: Vec<(&str, std::ffi::OsString)> = {
+        let mut env = vec![("GIT_TERMINAL_PROMPT", "0".into())];
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".into()));
+        }
+        env
+    };
+    let env: Vec<(&str, &std::ffi::OsStr)> = quiet.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+    let upstream = run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], &[], None).ok().map(|u| u.trim().to_owned());
+    if let Some(up) = upstream.filter(|u| !u.is_empty()) {
+        run(dir, &["push", "--porcelain"], &env, None)?;
+        let remote = up.split_once('/').map_or(up.as_str(), |(r, _)| r).to_owned();
+        return Ok(format!("{branch} to {remote}"));
+    }
+    let remotes = run(dir, &["remote"], &[], None)?;
+    let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let remote = match remotes.as_slice() {
+        [] => return Err("This repository has no remote to push to.".into()),
+        list if list.contains(&"origin") => "origin",
+        [only] => only,
+        _ => return Err(format!("{branch} has no upstream, and there's no origin among {}.", remotes.join(", "))),
+    };
+    run(dir, &["push", "--porcelain", "-u", remote, &branch], &env, None)?;
+    Ok(format!("{branch} to {remote}"))
+}
+
 /// Takes `files` back out of the index after a commit that didn't happen.
 fn unstage(dir: &Path, files: &[String]) {
     let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
@@ -362,6 +393,26 @@ pub(crate) mod tests {
         commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("ENROLY-1"), None).unwrap();
         assert_eq!(branch(&r.0), Ok(Some("ENROLY-1".into())));
         assert_eq!(r.git(&["log", "-1", "--format=%s", "ENROLY-1"]).trim(), "Change a");
+    }
+
+    #[test]
+    fn push_sets_the_upstream_then_follows_it() {
+        let r = Repo::new("push");
+        let remote = std::env::temp_dir().join(format!("junction-git-push-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&remote);
+        run(&r.0, &["init", "-q", "--bare", remote.to_str().unwrap()], &[], None).unwrap();
+        assert!(push(&r.0).unwrap_err().contains("no remote"));
+        r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        assert_eq!(push(&r.0), Ok("main to origin".into()), "the first push sets the upstream");
+        r.write("a.txt", "pushed\n");
+        commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap();
+        assert_eq!(push(&r.0), Ok("main to origin".into()));
+        let head = r.git(&["rev-parse", "HEAD"]);
+        let remote_head = run(&remote, &["rev-parse", "main"], &[], None).unwrap();
+        assert_eq!(head, remote_head, "the remote has the commit");
+        r.git(&["switch", "-q", "--detach"]);
+        assert!(push(&r.0).unwrap_err().contains("detached"));
+        let _ = std::fs::remove_dir_all(&remote);
     }
 
     #[test]

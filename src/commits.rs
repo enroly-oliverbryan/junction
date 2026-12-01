@@ -33,6 +33,9 @@ pub struct Commits {
     pub form: Option<CommitForm>,
     /// The last commit made here, per session: its short hash and subject.
     pub last: HashMap<String, (String, String)>,
+    /// Sessions whose folder is being pushed, and each one's last push: what went, or why not.
+    pub pushing: HashSet<String>,
+    pub pushed: HashMap<String, Result<String, String>>,
 }
 
 pub struct CommitForm {
@@ -56,6 +59,8 @@ pub enum GitJob {
     Diff { id: i64, dir: String, files: Vec<String>, editor: Option<String> },
     /// `expect`: the fingerprint the user was shown as unchanged, which the diff must still have.
     Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String>, expect: Option<String> },
+    /// Pushes the branch the session's folder is on.
+    Push { session: String, dir: String },
 }
 
 #[derive(Debug)]
@@ -64,6 +69,7 @@ pub enum GitDone {
     Branch { id: i64, result: Result<Option<String>, String> },
     Diff { id: i64, result: Result<(), String> },
     Committed { id: i64, result: Result<String, String> },
+    Pushed { session: String, result: Result<String, String> },
 }
 
 /// Does a job. Blocking: the worker runs it on its own thread.
@@ -77,6 +83,7 @@ pub fn run(job: GitJob) -> GitDone {
             });
             GitDone::Diff { id, result }
         }
+        GitJob::Push { session, dir } => GitDone::Pushed { session, result: git::push(Path::new(&dir)) },
         GitJob::Commit { id, dir, files, message, branch, expect } => {
             GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref(), expect.as_deref()) }
         }
@@ -120,6 +127,17 @@ impl State {
         if !items.is_empty() {
             self.send(Command::Git(GitJob::Check(items)));
         }
+    }
+
+    /// Push in the chat's header: the session's branch to its remote, on the worker.
+    pub fn push_session(&mut self, session: &str) {
+        let Some(dir) = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.clone()) else { return };
+        let c = &mut self.agents.commits;
+        if !c.pushing.insert(session.to_owned()) {
+            return;
+        }
+        c.pushed.remove(session);
+        self.send(Command::Git(GitJob::Push { session: session.to_owned(), dir }));
     }
 
     pub fn open_diff(&mut self, id: i64) {
@@ -214,6 +232,10 @@ impl State {
                 if let Err(e) = result {
                     commits.errors.insert(id, e);
                 }
+            }
+            GitDone::Pushed { session, result } => {
+                commits.pushing.remove(&session);
+                commits.pushed.insert(session, result);
             }
             GitDone::Committed { id, result } => match result {
                 Ok(sha) => {
@@ -439,6 +461,22 @@ mod tests {
             created_at: 1,
             state: CommitState::Pending,
         }
+    }
+
+    #[test]
+    fn push_shows_while_it_goes_then_what_went() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let id = s.agents.live.chat.clone().unwrap();
+        s.push_session(&id);
+        assert!(s.agents.commits.pushing.contains(&id));
+        s.got_git(GitDone::Pushed { session: id.clone(), result: Err("rejected".into()) });
+        assert!(!s.agents.commits.pushing.contains(&id));
+        assert_eq!(s.agents.commits.pushed.get(&id), Some(&Err("rejected".into())));
+        s.push_session(&id);
+        assert_eq!(s.agents.commits.pushed.get(&id), None, "a new push clears the last result");
+        s.got_git(GitDone::Pushed { session: id.clone(), result: Ok("ENROLY-1 to origin".into()) });
+        assert_eq!(s.agents.commits.pushed.get(&id), Some(&Ok("ENROLY-1 to origin".into())));
     }
 
     #[test]
