@@ -8,18 +8,23 @@
 //! status and pending requests are read again over HTTP, since requests asked while the stream
 //! was down never arrive as events, and an interrupted run drops its requests without one.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
-use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult};
+use opencode_kit::client_mcp::{ClientMcp, McpCall};
 use opencode_kit::wire_error::WireError;
-use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
-use serde_json::{Value, json};
+use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_messages, parse_session};
+use serde_json::Value;
 
-use super::commit_tool;
+mod live;
+mod mcp;
+mod suggest;
+
+pub use live::Live;
+use mcp::close_later;
+
 use super::opencode::{connect, endpoint};
 use crate::model::{CommitSuggestion, SessionState};
 
@@ -119,21 +124,6 @@ enum Msg {
     Stop,
 }
 
-/// What `/session/{id}/generate` is asked after a run, as T3 Code asks Codex's `thread/sample`
-/// (`CODEX_PROMPT_SUGGESTION_PROMPT`). Models asked to "reply with nothing" often say so in
-/// words instead, so this one asks for `NONE`, which `suggestion` drops.
-const SUGGESTION_PROMPT: &str = "Predict the next message the user will send in this conversation. Reply with only that message, written as the user would type it, in under 20 words. Do not use tools. If there is no clear next step, reply with exactly NONE.";
-
-/// A generated suggestion as the composer offers it: its first line, without wrapping quotes;
-/// none for `NONE` or nothing.
-fn suggestion(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let quotes = [('"', '"'), ('\'', '\''), ('`', '`'), ('\u{201c}', '\u{201d}')];
-    let line = quotes.iter().find_map(|(open, close)| line.strip_prefix(*open)?.strip_suffix(*close)).unwrap_or(line).trim();
-    let bare: String = line.chars().filter(|c| c.is_alphanumeric()).collect();
-    (!line.is_empty() && !bare.eq_ignore_ascii_case("none")).then(|| line.to_owned())
-}
-
 /// A tracked write from the UI (`Write::Tracked`): Rewind's and Fork's.
 pub struct Tracked(pub Write);
 
@@ -177,186 +167,6 @@ pub fn spawn(emit: impl Fn(LiveEvent) + Send + 'static) -> Handle {
         crate::log::error(format_args!("opencode live thread: {e}"));
     }
     Handle { tx }
-}
-
-/// The family bookkeeping and status rules, without any IO.
-#[derive(Default)]
-pub struct Live {
-    roots: Vec<String>,
-    /// Every known family member (roots included) to its root.
-    root_of: HashMap<String, String>,
-    running: HashSet<String>,
-    pending: Vec<Pending>,
-    info: HashMap<String, SessionInfo>,
-}
-
-impl Live {
-    pub fn watch(&mut self, roots: Vec<String>) {
-        self.root_of.retain(|_, r| roots.contains(r));
-        for r in &roots {
-            self.root_of.insert(r.clone(), r.clone());
-        }
-        self.running.retain(|s| self.root_of.contains_key(s));
-        let known = &self.root_of;
-        self.pending.retain(|p| known.contains_key(p.session()));
-        self.info.retain(|id, _| roots.contains(id));
-        self.roots = roots;
-    }
-
-    fn root(&self, session: &str) -> Option<&str> {
-        self.root_of.get(session).map(String::as_str)
-    }
-
-    /// Applies one stream event. Returns whether anything changed, and the root to read again
-    /// when a run ended (its outcome, and requests the run dropped).
-    pub fn apply(&mut self, ty: &str, d: &Value) -> (bool, Option<String>) {
-        let sid = d["sessionID"].as_str().unwrap_or("");
-        match ty {
-            "session.created" => {
-                let parent = d["parentID"].as_str().or(d["info"]["parentID"].as_str()).unwrap_or("");
-                let child = if sid.is_empty() { d["info"]["id"].as_str().unwrap_or("") } else { sid };
-                match self.root(parent).map(str::to_owned) {
-                    Some(root) if !child.is_empty() => {
-                        self.root_of.insert(child.to_owned(), root);
-                        (false, None)
-                    }
-                    _ => (false, None),
-                }
-            }
-            "session.execution.started" if self.root(sid).is_some() => (self.running.insert(sid.to_owned()), None),
-            // A run interrupted by the server shutting down resumes later: still running.
-            "session.execution.interrupted" if d["reason"].as_str() == Some("shutdown") => (false, None),
-            "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => match self.root(sid).map(str::to_owned) {
-                Some(root) => {
-                    self.running.remove(sid);
-                    if sid == root {
-                        let outcome = ty.trim_start_matches("session.execution.");
-                        let info = self.info.entry(root.clone()).or_default();
-                        info.outcome = Some(outcome.to_owned());
-                    }
-                    (true, Some(root))
-                }
-                None => (false, None),
-            },
-            "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" if self.roots.iter().any(|r| r == sid) => {
-                let revert = opencode_feature_history::rewind::reported(ty, d).flatten();
-                let info = self.info.entry(sid.to_owned()).or_default();
-                let changed = info.revert != revert;
-                info.revert = revert;
-                (changed, None)
-            }
-            "permission.asked" => self.add_pending(parse_permission(d)),
-            "form.created" => self.add_pending(parse_form(d)),
-            "permission.replied" => self.remove_pending(d["requestID"].as_str().unwrap_or("")),
-            "form.replied" | "form.cancelled" => self.remove_pending(d["id"].as_str().unwrap_or("")),
-            _ => (false, None),
-        }
-    }
-
-    /// For an event a notification may be posted for: the session it's about, its watched root,
-    /// and whether a subagent of the root is still running. Run endings count for roots only;
-    /// requests for anyone in a watched family.
-    pub fn notice(&self, ty: &str, d: &Value) -> Option<(String, String, bool)> {
-        let form = if d["form"].is_object() { &d["form"] } else { d };
-        let sid = match ty {
-            "session.execution.succeeded" | "session.execution.failed" => d["sessionID"].as_str()?,
-            "permission.asked" | "form.created" => form["sessionID"].as_str().or(d["sessionID"].as_str())?,
-            _ => return None,
-        };
-        let root = self.root(sid)?;
-        if ty.starts_with("session.") && sid != root {
-            return None;
-        }
-        let running_child = self.running.iter().any(|s| s != root && self.root(s) == Some(root));
-        Some((sid.to_owned(), root.to_owned(), running_child))
-    }
-
-    fn add_pending(&mut self, p: Option<Pending>) -> (bool, Option<String>) {
-        match p {
-            Some(p) if self.root(p.session()).is_some() && !self.pending.iter().any(|x| x.id() == p.id()) => {
-                self.pending.push(p);
-                (true, None)
-            }
-            _ => (false, None),
-        }
-    }
-
-    fn remove_pending(&mut self, id: &str) -> (bool, Option<String>) {
-        let before = self.pending.len();
-        self.pending.retain(|p| p.id() != id);
-        (self.pending.len() != before, None)
-    }
-
-    /// What a read of one root found: its info, subagents and the family's requests (per
-    /// session; a session whose read failed keeps what it had). `complete`: every read worked,
-    /// so a family member's request from a session not read is gone too.
-    pub fn refreshed(&mut self, root: &str, info: Option<SessionInfo>, children: Vec<String>, pending: Vec<(String, Vec<Pending>)>, complete: bool) {
-        if !self.roots.iter().any(|r| r == root) {
-            return;
-        }
-        if let Some(info) = info {
-            self.info.insert(root.to_owned(), info);
-        }
-        for c in children {
-            self.root_of.insert(c, root.to_owned());
-        }
-        if complete {
-            let (root_of, read) = (&self.root_of, &pending);
-            self.pending.retain(|p| root_of.get(p.session()).is_none_or(|r| r != root) || read.iter().any(|(s, _)| s == p.session()));
-        }
-        for (session, list) in pending {
-            self.pending.retain(|p| p.session() != session);
-            self.pending.extend(list);
-        }
-    }
-
-    /// The running sessions as `/api/session/active` lists them.
-    pub fn set_running(&mut self, active: Vec<String>) {
-        self.running = active.into_iter().filter(|s| self.root_of.contains_key(s)).collect();
-    }
-
-    fn family(&self, root: &str) -> Vec<&str> {
-        self.root_of.iter().filter(|(_, r)| *r == root).map(|(s, _)| s.as_str()).collect()
-    }
-
-    pub fn state(&self, root: &str) -> SessionState {
-        let family = self.family(root);
-        let waiting = |permission: bool| self.pending.iter().any(|p| family.contains(&p.session()) && matches!(p, Pending::Permission { .. }) == permission);
-        if waiting(true) {
-            return SessionState::WaitingApproval;
-        }
-        if waiting(false) {
-            return SessionState::WaitingInput;
-        }
-        if family.iter().any(|s| self.running.contains(*s)) {
-            return SessionState::Running;
-        }
-        let Some(info) = self.info.get(root) else { return SessionState::Idle };
-        match info.outcome.as_deref() {
-            Some("failed") if info.unread() => SessionState::Failed,
-            Some("succeeded") if info.unread() => SessionState::Finished,
-            _ => SessionState::Idle,
-        }
-    }
-
-    pub fn snapshot(&self) -> Vec<LiveSession> {
-        self.roots
-            .iter()
-            .map(|root| {
-                let family = self.family(root);
-                let info = self.info.get(root);
-                LiveSession {
-                    id: root.clone(),
-                    state: self.state(root),
-                    pending: self.pending.iter().filter(|p| family.contains(&p.session())).cloned().collect(),
-                    model: info.filter(|i| !i.model.id.is_empty()).map(|i| format!("{}/{}", i.model.provider, i.model.id)),
-                    updated: info.map(|i| i.updated).unwrap_or(0),
-                    idle: info.and_then(|i| i.idle),
-                    revert: info.and_then(|i| i.revert.clone()),
-                }
-            })
-            .collect()
-    }
 }
 
 /// The live thread's state: the connection, the stream, `Live` and the focused transcript.
@@ -498,48 +308,6 @@ impl Runner {
         close_later(self.mcp.drain().map(|(_, c)| c).collect());
     }
 
-    /// Serves the `junction` MCP on each folder wanted, and stops serving the rest.
-    fn serve_folders(&mut self) {
-        let gone: Vec<String> = self.mcp.keys().filter(|d| !self.folders.contains(d)).cloned().collect();
-        close_later(gone.iter().filter_map(|d| self.mcp.remove(d)).collect());
-        let Some(server) = self.server.clone() else { return };
-        for dir in &self.folders {
-            if !self.mcp.contains_key(dir) {
-                let opts = ClientMcpOptions::new(commit_tool::MCP_NAME, dir.clone(), commit_tool::tools()).with_instructions(commit_tool::INSTRUCTIONS);
-                // Calls go through `calls`, whose thread blocks on them: nothing to wake.
-                let conn = server.connect_client_mcp_with(opts, self.calls.clone(), Arc::new(|| {}));
-                self.mcp.insert(dir.clone(), conn);
-            }
-        }
-    }
-
-    /// A `junction` MCP call: `suggest_commit` from a watched family (a subagent's counts as its
-    /// root's). Checked against git on its own thread and answered there.
-    fn call(&mut self, call: McpCall) {
-        if call.name != commit_tool::TOOL {
-            let name = call.name.clone();
-            return call.respond(McpResult::error(format!("Unknown tool: {name}")));
-        }
-        let sid = call.session_id.clone().unwrap_or_default();
-        let known = self.live.root(&sid).map(str::to_owned);
-        let (server, roots, tx) = (self.server.clone(), self.live.roots.clone(), self.stream_tx.clone());
-        let spawned = std::thread::Builder::new().name("junction-suggest-commit".into()).spawn(move || {
-            // A subagent can call before its `session.created` arrives: walk up its parents.
-            let root = known.or_else(|| server.and_then(|s| root_by_parents(&s, &sid, &roots)));
-            let Some(root) = root else { return call.respond(McpResult::error(commit_tool::NOT_JUNCTION)) };
-            match commit_tool::suggest(&call.directory, &root, &call.arguments, chrono::Utc::now().timestamp()) {
-                Ok(c) => {
-                    call.respond(McpResult::text(commit_tool::reply(&c)));
-                    let _ = tx.send(Msg::Commit(c));
-                }
-                Err(e) => call.respond(McpResult::error(e)),
-            }
-        });
-        if let Err(e) = spawned {
-            crate::log::error(format_args!("suggest_commit thread: {e}"));
-        }
-    }
-
     fn incoming(&mut self, m: Incoming) {
         match m {
             Incoming::Opened | Incoming::Reconnected => {
@@ -617,37 +385,6 @@ impl Runner {
                 opencode_kit::model::set_user_files(&item.id, item.files);
             }
             self.echo(&focus, &item.id, &item.text);
-        }
-    }
-
-    /// Asks for the next prompt of a run that just finished: OpenCode has no suggestion of its own,
-    /// so it generates one from the session's context (`/session/{id}/generate`, which leaves the
-    /// history alone; its tokens count toward the session), as T3 Code samples Codex's thread. Not
-    /// after a failed run or one waiting on the user, and once per run.
-    fn suggest_next(&mut self, root: &str) {
-        let Some(server) = self.server.clone().filter(|_| self.suggest) else { return };
-        if !matches!(self.live.state(root), SessionState::Idle | SessionState::Finished) {
-            return;
-        }
-        let Some(info) = self.live.info.get(root) else { return };
-        let Some(idle) = info.idle.filter(|_| info.outcome.as_deref() == Some("succeeded")) else { return };
-        if self.suggested.insert(root.to_owned(), idle) == Some(idle) {
-            return;
-        }
-        let (tx, session) = (self.stream_tx.clone(), root.to_owned());
-        let spawned = std::thread::Builder::new().name("junction-opencode-suggest".into()).spawn(move || {
-            let r = server.write("POST", &format!("/api/session/{session}/generate"), Some(json!({ "prompt": SUGGESTION_PROMPT })));
-            match r {
-                Ok(v) => {
-                    if let Some(text) = suggestion(v.get("data").unwrap_or(&v)["text"].as_str().unwrap_or("")) {
-                        let _ = tx.send(Msg::Suggested { session, idle, text });
-                    }
-                }
-                Err(e) => crate::log::error(format_args!("suggesting {session}'s next prompt: {e}")),
-            }
-        });
-        if let Err(e) = spawned {
-            crate::log::error(format_args!("suggestion thread: {e}"));
         }
     }
 
@@ -882,30 +619,15 @@ impl Runner {
     }
 }
 
-/// The watched root `session` descends from, read up its parents (at most 8).
-fn root_by_parents(server: &Server, session: &str, roots: &[String]) -> Option<String> {
-    let mut cur = session.to_owned();
-    for _ in 0..8 {
-        if roots.contains(&cur) {
-            return Some(cur);
-        }
-        let v = server.get_timeout(&format!("/api/session/{cur}"), Duration::from_secs(2)).ok()?;
-        cur = v.get("data").unwrap_or(&v)["parentID"].as_str().filter(|p| !p.is_empty())?.to_owned();
-    }
-    None
-}
-
-/// Closes MCP connections on a thread of their own: a close joins the connection's thread.
-fn close_later(conns: Vec<ClientMcp>) {
-    if !conns.is_empty() {
-        let _ = std::thread::Builder::new().name("junction-opencode-mcp-close".into()).spawn(move || drop(conns));
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::HashSet;
+
+    use opencode_kit::model::parse_permission;
     use serde_json::json;
+
+    use super::suggest::suggestion;
+    use super::*;
 
     fn live() -> Live {
         let mut l = Live::default();
