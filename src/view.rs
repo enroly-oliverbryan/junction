@@ -24,6 +24,13 @@ static OPEN_EXTERNAL: Icon = Icon {
     body: r#"<path d="M9 3.5H12.5V7M12.5 3.5L7.5 8.5M11 9.5V12.5H3.5V5H6.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+/// Two chain links: copies a link.
+static LINK: Icon = Icon {
+    name: "junction-link",
+    view: 16.0,
+    body: r#"<path d="M6.8 9.2L9.2 6.8M7.4 4.6L8.4 3.6C9.5 2.5 11.3 2.5 12.4 3.6C13.5 4.7 13.5 6.5 12.4 7.6L11.4 8.6M4.6 7.4L3.6 8.4C2.5 9.5 2.5 11.3 3.6 12.4C4.7 13.5 6.5 13.5 7.6 12.4L8.6 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// Two sliders: Settings.
 static SETTINGS: Icon = Icon {
     name: "junction-settings",
@@ -914,13 +921,16 @@ fn env_badge(env: String, k: &Kit) -> El {
 }
 
 /// "Feature env" with a button per env that opens its admin site.
-fn feature_env_links(envs: &[String], k: &Kit) -> Option<El> {
+fn feature_env_links(s: &State, envs: &[String], k: &Kit) -> Option<El> {
     if envs.is_empty() {
         return None;
     }
     let mut buttons = row().w_full().flex_wrap().gap(6.0);
     for env in envs {
-        buttons = buttons.child(open_button(&format!("Open {env}"), &feature_env_url(env), &format!("open-env-{env}"), k));
+        let url = feature_env_url(env);
+        let open = open_button(&format!("Open {env}"), &url, &format!("open-env-{env}"), k);
+        let copy = copy_button(s, &format!("copy-env-{env}"), &format!("Copy {env}'s admin URL"), url, k);
+        buttons = buttons.child(row().center_y().gap(2.0).child(open).child(copy));
     }
     let label = if envs.len() == 1 { "Feature env" } else { "Feature envs" };
     Some(col().gap(6.0).child(text(label).font(k.ty.small).color(k.c.text_faint)).child(buttons))
@@ -1019,6 +1029,26 @@ fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
     button(label).on_press_tx(opens(url.to_owned())).build(k).key(key.to_string())
 }
 
+/// An icon button that copies `text`, keyed `key`: a check for a moment once it's copied.
+fn copy_button(s: &State, key: &str, label: &str, text: String, k: &Kit) -> El {
+    let copied = s.copied.as_ref().is_some_and(|(c, _)| c == key);
+    let key_ = key.to_owned();
+    IconButton::new(if copied { &glyphs::CHECK } else { &LINK })
+        .variant(IconButtonVariant::GhostMuted)
+        .label(label.to_owned())
+        .help(if copied { "Copied" } else { "Copy link" })
+        .on_press_tx(move |_: &mut State, tx| {
+            let key = key_.clone();
+            tx.copy_then(text.clone(), move |s: &mut State, res, _| {
+                if res.is_ok() {
+                    s.copied = Some((key.clone(), std::time::Instant::now()));
+                }
+            });
+        })
+        .build(k)
+        .key(key.to_owned())
+}
+
 /// A press handler that opens `url` in the browser.
 pub(crate) fn opens(url: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
     move |_: &mut State, tx: &mut rune::Tx| {
@@ -1048,7 +1078,7 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     }
     pane = pane.child(actions);
     let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
-    if let Some(envs) = feature_env_links(&feature_envs(prs.iter().copied()), k) {
+    if let Some(envs) = feature_env_links(s, &feature_envs(prs.iter().copied()), k) {
         pane = pane.child(envs);
     }
     if let Some(agents) = crate::agent::sessions(s, &t.key, k) {

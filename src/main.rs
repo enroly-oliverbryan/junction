@@ -53,6 +53,8 @@ pub struct State {
     /// A ticket key or a pull request id.
     pub selected: Option<String>,
     pub inspector: PaneState,
+    /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
+    pub copied: Option<(String, std::time::Instant)>,
     /// The list layout's folded sections. Release starts folded: it's what's already done.
     pub folded: Vec<model::Column>,
     pub jira: SourceStatus,
@@ -244,6 +246,8 @@ impl State {
 
 /// Where "Show others' tickets" was kept before it joined `Settings`.
 const SHOW_OTHERS: &str = "show_others";
+/// How long a copy button shows its check.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Junction's items in the app menu. `login` rebuilds the menu when its check changes.
 pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
@@ -282,6 +286,7 @@ fn init() -> State {
         tickets: Vec::new(),
         prs: Vec::new(),
         selected: None,
+        copied: None,
         inspector: PaneState::new(340.0).range(280.0, 520.0).collapsed(),
         folded: vec![model::Column::Release],
         jira: SourceStatus::default(),
@@ -370,9 +375,19 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     s.save_pane_widths();
     s.save_theme_if_rested(tx);
+    let mut copied_changed = false;
+    if let Some((_, at)) = &s.copied {
+        match COPIED_FOR.checked_sub(at.elapsed()) {
+            Some(left) if !left.is_zero() => tx.wake_after(left),
+            _ => {
+                s.copied = None;
+                copied_changed = true;
+            }
+        }
+    }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx);
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed;
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -811,11 +826,9 @@ mod tests {
     #[test]
     fn details_link_to_the_feature_env() {
         // Feature envs are cas-shield's; the fixtures' repo isn't.
-        let rt = runtime(|s| {
-            scene_detail(s);
-            s.prs.iter_mut().for_each(|p| p.repo = model::FEATURE_ENV_REPO.into());
-        });
+        let rt = runtime(scene_detail_env);
         assert!(rt.find("open-env-sam4").is_some(), "LUM-268's PR is on feature/sam4");
+        assert!(rt.find("copy-env-sam4").is_some(), "with a button copying its admin url");
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub const ALL: &[Scene] = &[
     ("board-loading", scene_board_loading),
     ("detail", scene_detail),
     ("detail-list", scene_detail_list),
+    ("detail-env", scene_detail_env),
     ("light", scene_light),
     ("custom", scene_custom),
     ("others", scene_others),
@@ -174,6 +175,13 @@ pub(crate) fn scene_detail(s: &mut State) {
     scene_board(s);
     s.selected = Some("LUM-268".into());
     s.inspector.set_open(true);
+}
+
+/// The detail with its pull request on a feature env: Open and copy the admin link.
+pub(crate) fn scene_detail_env(s: &mut State) {
+    scene_detail(s);
+    // Feature envs are cas-shield's; the fixtures' repo isn't.
+    s.prs.iter_mut().for_each(|p| p.repo = model::FEATURE_ENV_REPO.into());
 }
 
 pub(crate) fn scene_sign_in(s: &mut State) {
