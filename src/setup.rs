@@ -1,11 +1,11 @@
 //! Setup and Settings: one page with a section per integration. It's the whole window on first
 //! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which splits
-//! into tabs: Customisation (the quick note shortcut, the status-to-column map) and Connections
-//! (the integrations).
+//! into tabs: Customisation (theme, chat, notifications, the status-to-column map), Connections
+//! (the integrations) and Models.
 
-use rune::{Cx, El, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, ShortcutRecorder, ShortcutRecorderState, Spinner,
+    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner,
     Switch, TextInput, glyphs,
 };
 
@@ -55,7 +55,6 @@ pub struct Form {
     pub sites: Vec<Site>,
     /// None until `gh` answered.
     pub accounts: Option<Result<Vec<Account>, String>>,
-    pub hotkey: ShortcutRecorderState,
     pub tab: SettingsTab,
     /// The theme maker's colours by `Role`: what each picker shows (it keeps the hue through
     /// greys, which a hex code can't), and its hex field.
@@ -83,7 +82,6 @@ impl Form {
             open: None,
             sites: Vec::new(),
             accounts: None,
-            hotkey: ShortcutRecorderState::new(settings.hotkey.parse().ok()),
             tab: SettingsTab::default(),
             theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
@@ -159,9 +157,6 @@ impl State {
         if self.settings == before {
             return;
         }
-        if self.settings.look() != before.look() {
-            self.push_theme_to_note();
-        }
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
         let next = self.settings.clone();
@@ -193,14 +188,6 @@ impl State {
             s.appearance = Appearance::Custom;
             s.theme = Some(theme);
         });
-    }
-
-    /// The quick note panel draws with the main window's theme.
-    pub fn push_theme_to_note(&self) {
-        if let Some(note) = &self.note {
-            let look = self.settings.look();
-            note.update(move |n: &mut crate::quick_note::QuickNote, _| n.look = look);
-        }
     }
 
     /// Takes the project key field's text when it's a valid key.
@@ -287,15 +274,6 @@ impl State {
             Err(e) => self.form.google_error = Some(e.to_string()),
         }
     }
-
-    /// Swaps the global quick note shortcut: registers the new one before releasing the old, so
-    /// a refused chord keeps the old one working.
-    fn change_hotkey(&mut self, next: Option<&Shortcut>, _: &mut Tx) -> Result<(), ShortcutError> {
-        self.register_hotkey(next)?;
-        let value = next.map(|s| s.to_string()).unwrap_or_default();
-        self.update_settings(|s| s.hotkey = value);
-        Ok(())
-    }
 }
 
 /// Why setup can't finish yet, if it can't.
@@ -348,7 +326,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
         SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(notify_section(s, &k)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
+            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(notify_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
         SettingsTab::Models => panel.children(models_sections(s, &k)),
         SettingsTab::Connections => panel
@@ -972,20 +950,6 @@ fn notify_section(s: &State, k: &Kit) -> El {
         );
     }
     sec.child(note("For Junction's OpenCode sessions, while Junction isn't the app in front. A click opens the session's chat; a permission's or question's buttons answer it from the notification.", k))
-}
-
-fn hotkey_section(s: &State, k: &Kit) -> El {
-    let recorder = ShortcutRecorder::new("hotkey", &s.form.hotkey, |s: &mut State| &mut s.form.hotkey)
-        .label("Quick note shortcut")
-        .on_change(|s: &mut State, next, tx| s.change_hotkey(next, tx))
-        .build(k);
-    section("setup-hotkey", "Quick note", None, k).child(
-        Field::new()
-            .label("Shortcut")
-            .control(recorder)
-            .suffix("Works from any app. Click to record a new one, Backspace to clear it.")
-            .build(k),
-    )
 }
 
 /// The statuses to map: every status on the board, plus any with an override.

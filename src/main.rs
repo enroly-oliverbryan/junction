@@ -13,7 +13,6 @@ mod history;
 mod login;
 mod model;
 mod notifications;
-mod quick_note;
 mod settings;
 mod setup;
 mod sources;
@@ -23,11 +22,10 @@ mod theme;
 mod usage;
 mod view;
 
-use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Shortcut, ShortcutError, ShortcutId, Tx, WindowOptions, WindowSpec};
+use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Tx};
 use rune_kit::shell::{self, PaneState};
 
-use crate::model::{CalEvent, Note, PullRequest, Ticket};
-use crate::quick_note::QuickNote;
+use crate::model::{CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
 use crate::setup::Form;
 use crate::sync::{Command, Event, Source};
@@ -56,7 +54,6 @@ pub struct State {
     pub folded: Vec<model::Column>,
     pub jira: SourceStatus,
     pub github: SourceStatus,
-    pub notes: Vec<Note>,
     /// Today's calendar events, by start.
     pub events: Vec<CalEvent>,
     pub calendar: SourceStatus,
@@ -68,18 +65,15 @@ pub struct State {
     pub usage: usage::Usage,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
-    /// Notes on top, today's calendar below.
+    /// Unlinked sessions and today's calendar.
     pub sidebar: PaneState,
     pub settings: Settings,
     /// Settings shows instead of the board (setup always does until `Settings::ready`).
     pub settings_open: bool,
     pub form: Form,
-    /// The quick note panel, which owns the global shortcut, and that shortcut's registration.
-    note: Option<AppHandle<QuickNote>>,
-    hotkey: Option<ShortcutId>,
     /// AppKit restores the window frame from the last run once this is set (`rune_mac`).
     framed: bool,
-    /// The UI's own connection, for notes and settings. None in headless runs and tests.
+    /// The UI's own connection, for settings and what the UI writes itself. None in headless runs and tests.
     db: Option<store::Store>,
     link: Option<sync::Link>,
 }
@@ -105,32 +99,6 @@ impl State {
             }
             None => self.folded.push(col),
         }
-    }
-
-    pub fn add_note(&mut self, text: &str) {
-        let now = chrono::Utc::now().timestamp();
-        let next_id = self.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-        let note = match &self.db {
-            Some(db) => match db.add_note(text, now) {
-                Ok(n) => n,
-                Err(e) => return eprintln!("junction: saving note failed: {e}"),
-            },
-            None => Note { id: next_id, text: text.to_string(), created_at: now, done: false },
-        };
-        self.notes.push(note);
-        self.sidebar.set_open(true);
-    }
-
-    pub fn toggle_note(&mut self, id: i64) {
-        let Some(n) = self.notes.iter_mut().find(|n| n.id == id) else { return };
-        n.done = !n.done;
-        let done = n.done;
-        self.persist(|db| db.set_note_done(id, done, chrono::Utc::now().timestamp()));
-    }
-
-    pub fn delete_note(&mut self, id: i64) {
-        self.notes.retain(|n| n.id != id);
-        self.persist(|db| db.delete_note(id));
     }
 
     /// Writes through the UI's store connection, when there is one.
@@ -182,8 +150,7 @@ impl State {
     }
 
     /// Saves the panes' widths once a drag on an edge (or a double-click resetting one) ends, and
-    /// whether the sidebar is open, however it was shown or hidden (its button, ⌘B, a drag, a
-    /// new note).
+    /// whether the sidebar is open, however it was shown or hidden (its button, ⌘B, a drag).
     fn save_pane_widths(&mut self) {
         if self.sidebar.is_resizing() || self.inspector.is_resizing() {
             return;
@@ -289,35 +256,6 @@ impl State {
 
 const SHOW_OTHERS: &str = "show_others";
 
-impl State {
-    /// Registers the quick note shortcut (None: none), then releases the previous one.
-    pub fn register_hotkey(&mut self, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
-        let Some(note) = self.note.clone() else { return Err(ShortcutError::NotRunning) };
-        let new = next.map(|sc| note.register_shortcut(sc.clone(), |n: &mut QuickNote, tx| quick_note::summon(n, tx))).transpose()?;
-        if let Some(old) = self.hotkey
-            && let Err(e) = note.unregister_shortcut(old)
-        {
-            if let Some(new) = new {
-                let _ = note.unregister_shortcut(new);
-            }
-            return Err(e);
-        }
-        self.hotkey = new;
-        Ok(())
-    }
-
-    /// Hands over the quick note panel and registers the saved shortcut on it.
-    fn attach_note(&mut self, note: AppHandle<QuickNote>) {
-        self.note = Some(note);
-        self.push_theme_to_note();
-        let saved: Option<Shortcut> = self.settings.hotkey.parse().ok();
-        if let Err(e) = self.register_hotkey(saved.as_ref()) {
-            eprintln!("junction: quick note shortcut {}: {e}", self.settings.hotkey);
-            self.form.hotkey.mark_unregistered();
-        }
-    }
-}
-
 /// Junction's items in the app menu. `login` rebuilds the menu when its check changes.
 pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
     let mut items = vec![
@@ -352,8 +290,6 @@ fn init() -> State {
         form: Form::new(&settings),
         settings,
         settings_open: false,
-        note: None,
-        hotkey: None,
         tickets: Vec::new(),
         prs: Vec::new(),
         selected: None,
@@ -362,7 +298,6 @@ fn init() -> State {
         folded: vec![model::Column::Release],
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
-        notes: Vec::new(),
         events: Vec::new(),
         calendar: SourceStatus::default(),
         opencode: None,
@@ -379,7 +314,6 @@ fn init() -> State {
             Ok(db) => {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
-                s.notes = db.notes().unwrap_or_default();
                 s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
                 s.agents.commits.list = db.pending_commits().unwrap_or_default();
                 // Yesterday's cached agenda isn't today's.
@@ -545,7 +479,6 @@ fn scene_board(s: &mut State) {
     s.form = Form::new(&s.settings);
     s.tickets = view::fixtures();
     s.prs = view::pr_fixtures();
-    s.notes = view::note_fixtures();
     agent_fixtures(s);
     s.jira.last_ok = Some(1_795_780_000);
     s.github.last_ok = Some(1_795_780_030);
@@ -1047,8 +980,8 @@ fn main() {
         families: fonts::FAMILIES,
         ..AppSpec::new("Junction", size, init, view::view)
     };
-    // Closing the board hides it and keeps the app (and the note hotkey) running; the Dock icon
-    // brings it back.
+    // Closing the board hides it and keeps the app (its agents' notifications too) running; the
+    // Dock icon brings it back.
     let mut main_app = App::new(main_spec).chrome(chrome).keep_running();
     let main_handle = main_app.handle();
     if live() {
@@ -1063,36 +996,7 @@ fn main() {
         eprintln!("junction: app icon: {e}");
     }
 
-    let note_spec = AppSpec::<QuickNote> {
-        scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Alex about the LUM-248 rollout"))],
-        fonts: fonts::fonts(),
-        families: fonts::FAMILIES,
-        ..AppSpec::new("Quick note", quick_note::SIZE, || QuickNote::new(None, None), quick_note::view)
-    };
-    let note_app = App::new(note_spec).windowless();
-    let me = note_app.handle();
-    let note_handle = me.clone();
-    let main_for_note = main_handle.clone();
-    let note_app = note_app.init(move || QuickNote::new(Some(note_handle.clone()), Some(main_for_note.clone()))).on_focus(|s, focused, tx| {
-        if !focused {
-            s.dismiss(tx)
-        }
-    });
-    // The shortcut is the user's (Settings), registered at runtime so it can change.
-    if live() {
-        main_handle.update(move |s: &mut State, _| s.attach_note(me));
-    }
-    // Non-activating panel: takes keys without pulling Junction in front, so focus goes back to
-    // the app the note was taken over.
-    let note_options = WindowOptions::launcher_panel();
-
-    rune::run_windows(move |_| {
-        let windows: Vec<rune::AnyWindowSpec> = vec![
-            WindowSpec::from_app("main", main_app).into(),
-            WindowSpec::from_app("note", note_app).configured_options(note_options).into(),
-        ];
-        windows
-    });
+    main_app.run();
 }
 
 #[cfg(test)]
@@ -1329,10 +1233,6 @@ mod tests {
         next.settings = s.settings.clone();
         next.restore_pane_widths();
         assert!(!next.sidebar.is_open(), "closed, as it was left");
-
-        next.add_note("Ring Sam");
-        next.save_pane_widths();
-        assert_eq!(next.settings.sidebar_open, Some(true), "a new note opened it, and that's kept too");
     }
 
     #[test]
@@ -1414,31 +1314,6 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.state.show_others);
         assert!(rt.find("LUM-0").is_some());
-    }
-
-    #[test]
-    fn notes_add_toggle_delete_from_the_sidebar() {
-        let mut rt = runtime(scene_board);
-        let before = rt.state.notes.len();
-        rt.update(|s, _| s.add_note("call the bank"));
-        // Let the new row's entrance and the list's shift settle before clicking it.
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
-        let id = rt.state.notes.iter().find(|n| n.text == "call the bank").unwrap().id;
-        assert_eq!(rt.state.notes.len(), before + 1);
-        let tap = |rt: &mut Runtime<State>, key: String| {
-            let (x, y) = rt.find(&key).unwrap_or_else(|| panic!("{key} on screen"));
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            for _ in 0..10 {
-                rt.frame(1.0 / 60.0);
-            }
-        };
-        tap(&mut rt, format!("note-done-{id}"));
-        assert!(rt.state.notes.iter().find(|n| n.id == id).unwrap().done);
-        tap(&mut rt, format!("note-delete-{id}"));
-        assert_eq!(rt.state.notes.len(), before);
     }
 
     #[test]

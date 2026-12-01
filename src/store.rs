@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, Note, PullRequest, Ticket};
+use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -69,12 +69,8 @@ impl Store {
                  data       TEXT NOT NULL,
                  fetched_at INTEGER NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS notes (
-                 id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                 text       TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 done_at    INTEGER
-             );
+             -- Quick notes were removed.
+             DROP TABLE IF EXISTS notes;
              CREATE TABLE IF NOT EXISTS settings (
                  key   TEXT PRIMARY KEY,
                  value TEXT NOT NULL
@@ -186,27 +182,6 @@ impl Store {
              ON CONFLICT(source) DO UPDATE SET last_error = excluded.last_error",
             params![source, error],
         )?;
-        Ok(())
-    }
-
-    pub fn notes(&self) -> rusqlite::Result<Vec<Note>> {
-        let mut stmt = self.conn.prepare("SELECT id, text, created_at, done_at IS NOT NULL FROM notes")?;
-        let rows = stmt.query_map([], |r| Ok(Note { id: r.get(0)?, text: r.get(1)?, created_at: r.get(2)?, done: r.get(3)? }))?;
-        rows.collect()
-    }
-
-    pub fn add_note(&self, text: &str, now: i64) -> rusqlite::Result<Note> {
-        self.conn.execute("INSERT INTO notes (text, created_at) VALUES (?1, ?2)", params![text, now])?;
-        Ok(Note { id: self.conn.last_insert_rowid(), text: text.to_string(), created_at: now, done: false })
-    }
-
-    pub fn set_note_done(&self, id: i64, done: bool, now: i64) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE notes SET done_at = ?2 WHERE id = ?1", params![id, done.then_some(now)])?;
-        Ok(())
-    }
-
-    pub fn delete_note(&self, id: i64) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM notes WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -368,22 +343,6 @@ mod tests {
 
         s.replace_tickets(&[ticket("ENROLY-3", "To Do", "To Do")], 200).unwrap();
         assert_eq!(s.tickets().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn notes_add_done_delete() {
-        let s = Store::in_memory().unwrap();
-        let a = s.add_note("ask Sam about the rollout", 10).unwrap();
-        let b = s.add_note("ping Aidan", 20).unwrap();
-        assert_ne!(a.id, b.id);
-        s.set_note_done(a.id, true, 30).unwrap();
-        let notes = s.notes().unwrap();
-        assert!(notes.iter().find(|n| n.id == a.id).unwrap().done);
-        assert!(!notes.iter().find(|n| n.id == b.id).unwrap().done);
-        s.set_note_done(a.id, false, 40).unwrap();
-        assert!(!s.notes().unwrap().iter().find(|n| n.id == a.id).unwrap().done);
-        s.delete_note(b.id).unwrap();
-        assert_eq!(s.notes().unwrap().len(), 1);
     }
 
     #[test]

@@ -16,15 +16,15 @@ v1 is a **read-only work dashboard**. Acting on items (approving, transitioning,
 
 ## Layout
 
-Status columns organised by state across services, with a sidebar for notes, sessions and today's calendar.
+Status columns organised by state across services, with a sidebar for sessions and today's calendar.
 
 ```
 +-----------+----------+---------+---------+---------+---------+
-| Notes     | [Show others' tickets]        Synced ... [Sync]  |
-|  ...      +----------+---------+---------+---------+---------+
+| Sessions  | [Show others' tickets]        Synced ... [Sync]  |
+|  (no key) +----------+---------+---------+---------+---------+
 |           | Needs me | Todo    | Doing   | Waiting | Release |
-| Sessions  | ENR-30   | ENR-12  | ENR-31  | ENR-22  | ENR-9   |
-|  (no key) | #44 CI ✗ |         | +PR #44 | +PR #40 | +PR #38 |
+|           | ENR-30   | ENR-12  | ENR-31  | ENR-22  | ENR-9   |
+|           | #44 CI ✗ |         | +PR #44 | +PR #40 | +PR #38 |
 |           | agent ?  | ENR-15  | +agent  |  CI ok  | ENR-4   |
 | Today     |          |         |         | flagged | (done)  |
 | next: 12m |          |         |         |         |         |
@@ -78,23 +78,19 @@ All sources also refresh immediately when the Sync button is pressed.
 ## Storage
 
 - **Keychain** (`rune::Credentials::system()`) for secrets: the Google OAuth client and refresh token, the Atlassian OAuth token. Read once per process (debug builds re-sign on every build, so each read can prompt).
-- **SQLite** (local, app support dir) for the cache of fetched items, notes and settings. The UI renders from the cache, so it starts instantly and keeps working offline.
+- **SQLite** (local, app support dir) for the cache of fetched items and settings. The UI renders from the cache, so it starts instantly and keeps working offline.
 
-## Quick notes
+## Quick notes (removed)
 
-- A system-wide hotkey, ⌃N by default (changed in Settings; registered at runtime with `AppHandle::register_shortcut`), opens a small note box near the cursor, like sticky notes. It is kept inside the display the cursor is on.
-- Enter saves and dismisses, Escape cancels.
-- Notes appear in the main window's left sidebar (⇧⌘B toggles it), where they can be marked done or deleted. Open notes first, newest first. The calendar (M4) goes at the bottom of the same sidebar.
-- Closing the main window hides it and keeps the app running so the hotkey still works; the Dock icon brings it back.
-- Notes are stored in SQLite, local only.
+A global hotkey opened a note box at the cursor, and notes were listed in the sidebar. Unused, so removed along with its shortcut setting and `notes` table (dropped on open).
 
 ## Architecture
 
 - One app crate, split into crates only when it helps:
-  - `main.rs` / `view.rs` / `quick_note.rs` - Rune state, views, windows (main, note popup)
+  - `main.rs` / `view.rs` - Rune state, views, the window
   - `sources/*` - one module per integration, each producing normalised items
   - `model` - normalised types, ticket-key linking, column assignment
-  - `store` - SQLite cache, notes, settings
+  - `store` - SQLite cache, settings
   - `sync` - background worker
 - Integrations run off the UI thread and write to the store. The UI reads from state updated from the worker (`poll` / message channel).
 - Column mapping and ticket-key matching live in one place in `model`; the user's settings (project key, status overrides) are passed in.
@@ -116,7 +112,7 @@ All sources also refresh immediately when the Sync button is pressed.
 - PR source, ticket-key linking onto Jira cards, Needs me entries for reviews / failing CI / changes requested.
 
 ### M3 - Quick notes
-- Global hotkey, popup, notes list.
+- Global hotkey, popup, notes list. Later removed (see Quick notes above).
 
 ### M4 - Calendar
 - Google OAuth, today's agenda, next-meeting countdown.
@@ -124,7 +120,7 @@ All sources also refresh immediately when the Sync button is pressed.
 
 ### M5 - Claude / T3 sessions
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
-- Replaced by OpenCode (`OPENCODE.md`), and the T3 integration removed. As built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (between Notes and Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
+- Replaced by OpenCode (`OPENCODE.md`), and the T3 integration removed. As built: T3's state DB polled every 2 s (requeried only when the projection's `last_sequence` moves). A session links to the first ENROLY key in its title, else branch, else first prompt (`/ticket <url>` names it first). Sessions waiting for input/approval, finished-unreviewed or errored move their ticket to Needs me; sessions that need me with no ticket on the board are listed in the sidebar (above Today). Settled threads are ignored. Clicking a session opens its thread in T3 via `t3code://threads/<environment-id>/<thread-id>` (environment id from `~/.t3/userdata/environment-id`).
 
 ### M6 - App bundle
 - Release `.app` built with Rune's `scripts/mac-app`, signed with a stable identity so Keychain "Always Allow" survives rebuilds, launch at login. Details in `todo.md`.
@@ -140,9 +136,9 @@ Make Junction usable by other Enroly engineers. Decisions:
 - **Repo location:** undecided (stay on `hex248` or move to the Enroly org). Out of scope here.
 
 - Built:
-  - `Settings` (`settings.rs`) replaces the hardcoded values: Atlassian site, project key and board type (Scrum adds `sprint in openSprints()`), `gh` account, Calendar and OpenCode on/off, OpenCode checkouts, quick note shortcut, status-to-column overrides on top of `model::DEFAULT_COLUMNS`. Stored as JSON in the `settings` table; the Google client is in the Keychain.
+  - `Settings` (`settings.rs`) replaces the hardcoded values: Atlassian site, project key and board type (Scrum adds `sprint in openSprints()`), `gh` account, Calendar and OpenCode on/off, OpenCode checkouts, status-to-column overrides on top of `model::DEFAULT_COLUMNS`. Stored as JSON in the `settings` table; the Google client is in the Keychain.
   - Setup (`setup.rs`) is the whole window until Jira and GitHub are picked and it's finished once. It suggests the Enroly site and `gh`'s active account, shows `brew install gh` / `gh auth login` when `gh` is missing or logged out, walks through creating a Google Desktop OAuth client, and finds the local OpenCode service from its registration.
-  - Settings (⌘, or the toolbar button) is the same page plus the quick note shortcut (rune-kit `ShortcutRecorder`, re-registered at runtime) and a column picker for every status on the board.
+  - Settings (⌘, or the toolbar button) is the same page plus a column picker for every status on the board.
   - The Flagged field's id is read by name ("Flagged") off one of the project's issues (`view: evidence`), once per site and project.
   - A source that loses auth later keeps showing its error and a reconnect button in place (toolbar for Jira, sidebar for Calendar).
   - `.env` is gone; `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment still override the saved client for development.
@@ -153,7 +149,6 @@ Make Junction usable by other Enroly engineers. Decisions:
 - Alternative layouts (dashboard grid, sidebar + views).
 - Keyboard navigation and a command palette.
 - Dock badge with the Needs me count, native notifications.
-- Promote a note to a Jira ticket or a session prompt.
 - Tickets outside the current sprint.
 
 ## There were once plans for Slack

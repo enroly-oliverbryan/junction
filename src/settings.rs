@@ -50,8 +50,6 @@ pub struct Settings {
     pub notify: opencode_feature_notifications::Kinds,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
-    /// The quick note's global shortcut, in Rune's accelerator syntax.
-    pub hotkey: String,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
     pub columns: BTreeMap<String, Column>,
     /// The board as status columns of cards, or as one list grouped by column.
@@ -139,7 +137,6 @@ impl Default for Settings {
             prompt_suggestions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
-            hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             onboarded: false,
@@ -230,7 +227,7 @@ mod tests {
         assert_eq!(Settings::from_json(&s.to_json()), s);
         let old = Settings::from_json(r#"{"jira_project":"ABC"}"#);
         assert_eq!(old.jira_project, "ABC");
-        assert_eq!(old.hotkey, "ctrl+n");
+        assert!(old.wrap_code, "a missing field takes its default");
         assert_eq!(Settings::from_json("not json"), Settings::default());
     }
 

@@ -189,23 +189,6 @@ pub fn countdown(e: &CalEvent, now: i64) -> String {
     if e.start <= now { format!("now · {} left", fmt(e.end - now)) } else { format!("in {}", fmt(e.start - now)) }
 }
 
-/// A quick note from the global hotkey. Local only.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Note {
-    pub id: i64,
-    pub text: String,
-    /// Unix seconds.
-    pub created_at: i64,
-    pub done: bool,
-}
-
-/// Notes in display order: open ones newest first, then done ones newest first.
-pub fn sorted_notes(notes: &[Note]) -> Vec<&Note> {
-    let mut v: Vec<&Note> = notes.iter().collect();
-    v.sort_by(|a, b| a.done.cmp(&b.done).then(b.created_at.cmp(&a.created_at)).then(b.id.cmp(&a.id)));
-    v
-}
-
 /// A GitHub pull request I authored, reviewed or was asked to review.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PullRequest {
@@ -620,14 +603,6 @@ mod tests {
         assert_eq!(countdown(&e, 10_000 - 3_900), "in 1h 5m");
         assert_eq!(countdown(&e, 10_000 - 30), "in 1m");
         assert_eq!(countdown(&e, 12_400), "now · 20m left");
-    }
-
-    #[test]
-    fn notes_sort_open_first_then_newest() {
-        let n = |id, created_at, done| Note { id, text: String::new(), created_at, done };
-        let notes = [n(1, 10, false), n(2, 30, true), n(3, 20, false), n(4, 40, true)];
-        let ids: Vec<i64> = sorted_notes(&notes).iter().map(|n| n.id).collect();
-        assert_eq!(ids, [3, 1, 4, 2]);
     }
 
     #[test]

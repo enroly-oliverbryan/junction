@@ -1,4 +1,4 @@
-//! Themes: the kit every window builds from. Dark and Light are rune-kit's neutral kits; Custom is
+//! Themes: the kit the window builds from. Dark and Light are rune-kit's neutral kits; Custom is
 //! five colours from the theme maker in Settings: three background shades (window, panel, card),
 //! text and accent. `Kit::from_palette` derives the rest from the panel, text and accent, then
 //! the window and card shades replace the ones it would derive. Focus rings are the accent in

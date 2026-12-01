@@ -1,15 +1,15 @@
-//! The window: a sidebar of notes, a toolbar with Sync, the board (status columns of cards, or one
+//! The window: a sidebar of unlinked sessions and today's calendar, a toolbar with Sync, the board (status columns of cards, or one
 //! list grouped by column), and a detail pane that slides in for the selected ticket.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, Spinner, Switch, glyphs};
 
 use crate::model::{
-    CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
-    feature_env, feature_env_url, feature_envs, is_done, next_event, sorted_notes, unlinked_sessions,
+    CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
+    feature_env, feature_env_url, feature_envs, is_done, next_event, unlinked_sessions,
 };
 use crate::settings::BoardLayout;
 use crate::sources::google;
@@ -235,45 +235,26 @@ fn borderless(k: &Kit) -> Kit {
     shell
 }
 
-/// Notes on top, today's calendar below.
+/// Sessions that need me with no ticket on the board, then today's calendar.
 fn sidebar(s: &State, k: &Kit) -> El {
-    let c = &k.c;
-    let open = s.notes.iter().filter(|n| !n.done).count();
-    let header = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .px(4.0)
-        .child(text("Notes").font(k.ty.ui_medium).color(c.text_base))
-        .child(text(open.to_string()).font(k.ty.small).color(c.text_faint));
-    let mut list = col().key("notes-list").w_full().grow(1.0).shrink().gap(2.0).scroll(ScrollSpec { stick_bottom: false });
-    if s.notes.is_empty() {
-        let msg = match s.settings.hotkey.parse::<rune::Shortcut>() {
-            Ok(sc) => format!("{} to add a note", sc.keycaps().join("")),
-            Err(_) => "No notes".into(),
-        };
-        list = list.child(empty(&msg, k));
+    let all = s.board_sessions();
+    let sessions = unlinked_sessions(&s.tickets, &all);
+    let mut side = col().key("sidebar").w_full().h_full().padding(12.0).gap(12.0);
+    if !sessions.is_empty() {
+        side = side.child(sidebar_sessions(&sessions, k));
     }
-    for n in sorted_notes(&s.notes) {
-        list = list.child(note_row(n, k));
-    }
-    let notes = col().key("notes").w_full().grow(1.0).shrink().min_h(120.0).gap(10.0).child(header).child(list);
-    let mut side = col().key("sidebar").w_full().h_full().padding(12.0).gap(12.0).child(notes).child(sidebar_sessions(s, k));
     if s.settings.calendar {
-        side = side.child(Divider::horizontal().build(k)).child(today(s, k));
+        if !sessions.is_empty() {
+            side = side.child(Divider::horizontal().build(k));
+        }
+        side = side.child(today(s, k));
     }
     side
 }
 
-/// Sessions that need me but have no ticket on the board. Nothing at all when there are none.
-fn sidebar_sessions(s: &State, k: &Kit) -> El {
+fn sidebar_sessions(sessions: &[&Session], k: &Kit) -> El {
     let c = &k.c;
-    let all = s.board_sessions();
-    let sessions = unlinked_sessions(&s.tickets, &all);
-    if sessions.is_empty() {
-        return el().key("sessions");
-    }
-    let section = col().key("sessions").w_full().shrink().gap(8.0).child(Divider::horizontal().build(k)).child(
+    let section = col().key("sessions").w_full().shrink().gap(8.0).child(
         row()
             .w_full()
             .center_y()
@@ -477,38 +458,6 @@ fn clock_of(unix: i64) -> String {
 /// "14:00–14:30".
 fn time_range(e: &CalEvent) -> String {
     format!("{}–{}", clock_of(e.start), clock_of(e.end))
-}
-
-fn note_row(n: &Note, k: &Kit) -> El {
-    let c = &k.c;
-    let id = n.id;
-    let check = Checkbox::new(n.done)
-        .label(if n.done { "Mark not done" } else { "Mark done" })
-        .hide_label()
-        .on_toggle(move |s: &mut State| s.toggle_note(id))
-        .build(k)
-        .key(format!("note-done-{id}"));
-    let mut body = text(n.text.clone()).font(k.ty.ui).color(if n.done { c.text_faint } else { c.text_base }).wrap();
-    if n.done {
-        body = body.strike(0, n.text.len(), None);
-    }
-    let delete = IconButton::new(&glyphs::CLOSE)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Delete note")
-        .on_press(move |s: &mut State| s.delete_note(id))
-        .build(k)
-        .key(format!("note-delete-{id}"));
-    row()
-        .key(format!("note-{id}"))
-        .w_full()
-        .items_start()
-        .gap(8.0)
-        .px(4.0)
-        .py(4.0)
-        .radius(k.radius.sm)
-        .child(el().pt(2.0).child(check))
-        .child(col().grow(1.0).shrink().w(0.0).child(body))
-        .child(delete)
 }
 
 fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
@@ -1144,16 +1093,6 @@ pub fn event_fixtures() -> Vec<CalEvent> {
         declined,
         e("one-to-one", "1:1 with Jordan", at(260), at(290), Some("https://zoom.us/j/123")),
         e("demo", "Sprint demo", at(350), at(410), None),
-    ]
-}
-
-/// Sample notes for headless scenes and tests.
-pub fn note_fixtures() -> Vec<Note> {
-    let n = |id, text: &str, created_at, done| Note { id, text: text.into(), created_at, done };
-    vec![
-        n(1, "Ask Alex about the LUM-248 rollout window", 1_795_770_000, false),
-        n(2, "Check whether the calendar provider timeout is per-venue", 1_795_775_000, false),
-        n(3, "Book 1:1 with Jordan", 1_795_760_000, true),
     ]
 }
 

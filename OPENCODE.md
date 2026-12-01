@@ -1,6 +1,6 @@
 # OpenCode in Junction
 
-Junction already brings Jira tickets, GitHub pull requests, agent sessions, quick notes and Google Calendar into one board. It used to observe T3 Code, reading T3’s SQLite projection and inferring ticket links from session metadata; OpenCode replaced that, and the T3 integration is removed. The goal is to start work from a Jira ticket in Junction, follow the session in the ticket detail, and handle approvals, questions and review without opening another app.
+Junction already brings Jira tickets, GitHub pull requests, agent sessions and Google Calendar into one board. It used to observe T3 Code, reading T3’s SQLite projection and inferring ticket links from session metadata; OpenCode replaced that, and the T3 integration is removed. The goal is to start work from a Jira ticket in Junction, follow the session in the ticket detail, and handle approvals, questions and review without opening another app.
 
 ## How OpenCode Rune connects
 
@@ -47,5 +47,4 @@ The service answers prompts through `session.inbox.*` events, which `Transcript:
 | **Prepare a ticket for implementation**   | Flag unclear acceptance criteria, suggest missing checks and identify likely affected code. Show questions or a proposed plan on the ticket before a larger change.                                                                                                       |
 | **Investigate a failed PR check**         | Bring the failing check into the linked session, summarize the likely cause and propose a patch. Keep pushing changes and posting comments as explicit actions.                                                                                                           |
 | **Review an agent’s changes**             | Summarize the diff against the Jira acceptance criteria, list what was tested and call out gaps. Combine that with Junction’s existing PR review and CI state.                                                                                                            |
-| **Turn quick notes into follow-ups**      | Suggest a Jira ticket for a captured note, draft an update, or offer to send the note to that ticket’s session. Keep notes local until the user chooses to share them.                                                                                                    |
 | **Build a meeting brief or daily digest** | Combine linked ticket progress, stalled sessions and PRs needing review into a short catch-up with links back to the board.                                                                                                                                               |

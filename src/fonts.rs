@@ -1,4 +1,4 @@
-//! The app's faces, for both windows: Inter as a variable font for the UI (from
+//! The app's faces: Inter as a variable font for the UI (from
 //! `rune-theme-opencode`, so the chat's in-between weights draw true) and Commit Mono for code,
 //! as OpenCode Desktop bundles it (`assets/fonts`, SIL OFL: `CommitMono-LICENSE.txt`).
 

@@ -32,8 +32,8 @@ On first launch Junction shows setup:
   --service`, or OpenCode Desktop), so you can start an agent on a ticket and follow it on the board.
   Add the checkouts agents work in under Connections.
 
-Everything can be changed later in Settings (⌘,), which also has the quick note shortcut and
-which column each Jira status goes in.
+Everything can be changed later in Settings (⌘,), which also has the theme and which column each
+Jira status goes in.
 
 Run `scripts/install-app` again after pulling to rebuild; it replaces the installed app and
 relaunches it if it's running. Turn on launch at login from the app menu: Junction > Open at Login.
@@ -51,8 +51,8 @@ The screenshots use made-up data (a "Lumen" bookings product); see [Screenshots]
 
 Your sprint's Jira tickets in five columns. **Needs me** pulls forward anything waiting on you: a
 PR with failing CI or conflicts, a review you were asked for, an agent waiting for input. Each card
-shows its pull requests' CI and approvals and its agent's status. The sidebar has quick notes,
-OpenCode sessions not tied to a ticket, and today's calendar with a Join button for the next
+shows its pull requests' CI and approvals and its agent's status. The sidebar has OpenCode
+sessions not tied to a ticket and today's calendar with a Join button for the next
 meeting.
 
 ![The board](docs/screenshots/board.png)
@@ -102,13 +102,6 @@ resets.
 
 ![Usage limits](docs/screenshots/usage.png)
 
-### Quick note
-
-A global shortcut opens a note field at the cursor, over whatever app you're in. Notes land in the
-sidebar.
-
-![Quick note](docs/screenshots/quick-note.png)
-
 ### Settings and themes
 
 Connections for Jira, GitHub, Google Calendar, OpenCode and usage limits; which models agents can
@@ -148,5 +141,4 @@ cargo build
 for scene in board detail start-agent agent-live agent-question agent-todos agent-commits usage connections light agent-custom; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
-target/debug/junction --window note --scene typed --snap docs/screenshots/quick-note.png
 ```
