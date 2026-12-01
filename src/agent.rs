@@ -420,7 +420,7 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(d) = &s.agents.dialog else { return };
     let close = |s: &mut State| s.agents.dialog = None;
     let (title, about) = match d.ticket_key.as_str() {
-        "" => ("New OpenCode session".to_owned(), "In any checkout, on no ticket. It shows under Sessions on the board.".to_owned()),
+        "" => ("New OpenCode session".to_owned(), "In any checkout, on no ticket. It shows under Sessions, bottom left.".to_owned()),
         key => (format!("Start an agent on {key}"), s.tickets.iter().find(|t| t.key == key).map(|t| t.summary.clone()).unwrap_or_default()),
     };
     let dialog = Dialog::new("start-agent", title).description(about).width(520.0).fit().open(true).on_close(close);

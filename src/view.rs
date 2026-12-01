@@ -262,7 +262,8 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
     let sessions = unlinked_sessions(&s.tickets, all);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
-    let any_sessions = !sessions.is_empty() || !starting.is_empty() || failed.is_some();
+    // With OpenCode on, Sessions always shows: its + starts a standalone session.
+    let any_sessions = s.settings.opencode || !sessions.is_empty() || !starting.is_empty() || failed.is_some();
     if !any_sessions && !s.settings.calendar {
         return None;
     }
@@ -278,7 +279,7 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
         .fill(c.layer_01)
         .border(1.0, c.border_muted);
     if any_sessions {
-        card = card.child(widget_sessions(&sessions, &starting, failed, k));
+        card = card.child(widget_sessions(s, &sessions, &starting, failed, k));
     }
     if s.settings.calendar {
         if any_sessions {
@@ -289,17 +290,31 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
     Some(k.elevate(card, &k.elevation.floating))
 }
 
-fn widget_sessions(sessions: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
+fn widget_sessions(s: &State, sessions: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
     let c = &k.c;
-    let section = col().key("sessions").w_full().shrink().gap(8.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .px(4.0)
-            .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
-            .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint)),
-    );
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .px(4.0)
+        .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
+        .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint))
+        .child(el().grow(1.0));
+    if s.settings.opencode {
+        head = head.child(
+            IconButton::new(&glyphs::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("New session")
+                .help("New session in any checkout (⌘N)")
+                .on_press(|s: &mut State| s.open_new_session())
+                .build(k)
+                .key("new-session"),
+        );
+    }
+    let section = col().key("sessions").w_full().shrink().gap(8.0).child(head);
+    if sessions.is_empty() && starting.is_empty() && failed.is_none() {
+        return section;
+    }
     let mut list = col().w_full().max_h(160.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for label in starting {
         list = list.child(
@@ -652,18 +667,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .key("board-layout");
     let leading =
         row().w(10_000.0).shrink().min_w(0.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
-    let mut trailing = row().center_y().gap(10.0);
-    if s.settings.opencode {
-        trailing = trailing.child(
-            button("New session")
-                .help("A standalone OpenCode session in any checkout")
-                .shortcut("⌘N")
-                .on_press(|s: &mut State| s.open_new_session())
-                .build(k)
-                .key("new-session"),
-        );
-    }
-    trailing = trailing.child(sync);
+    let mut trailing = row().center_y().gap(10.0).child(sync);
     if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
         trailing = trailing.child(usage);
     }
