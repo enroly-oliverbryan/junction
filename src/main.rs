@@ -90,10 +90,6 @@ impl State {
         self.tickets.iter().find(|t| t.key == id)
     }
 
-    pub fn toggle_show_others(&mut self) {
-        self.update_settings(|s| s.show_others = !s.show_others);
-    }
-
     /// Folds or unfolds a section of the list layout.
     pub fn toggle_fold(&mut self, col: model::Column) {
         self.update_settings(|s| match s.folded.iter().position(|c| *c == col) {
@@ -817,7 +813,7 @@ mod tests {
             s.tickets.push(Ticket { key: "LUM-0".into(), mine: false, ..view::fixtures().remove(0) });
         });
         assert!(rt.find("LUM-0").is_none(), "off by default");
-        let (x, y) = rt.find("show-others").expect("toggle in the toolbar");
+        let (x, y) = rt.find("show-others/segment1").expect("the toolbar's All");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);

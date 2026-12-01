@@ -6,7 +6,7 @@
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, SegmentedMetrics, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -658,9 +658,10 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .build(k)
         .key("sync")
         .label("Sync");
-    let others = Switch::new(s.settings.show_others)
-        .label("Show others' tickets")
-        .on_toggle(|s: &mut State| s.toggle_show_others())
+    let others = SegmentedControl::new(&["Just mine", "All"], Some(usize::from(s.settings.show_others)))
+        .label("Whose tickets")
+        .fit()
+        .on_pick(|s: &mut State, i, _| s.update_settings(|st| st.show_others = i == 1))
         .build(k)
         .key("show-others");
     let settings = IconButton::new(&SETTINGS)

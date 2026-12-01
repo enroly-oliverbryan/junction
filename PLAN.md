@@ -20,7 +20,7 @@ Status columns organised by state across services, with a widget floating over t
 
 ```
 +-----------+----------+---------+---------+---------+---------+
-| Sessions  | [Show others' tickets]        Synced ... [Sync]  |
+| Sessions  | [Just mine|All]               Synced ... [Sync]  |
 |  (no key) +----------+---------+---------+---------+---------+
 |           | Needs me | Todo    | Doing   | Waiting | Release |
 |           | ENR-30   | ENR-12  | ENR-31  | ENR-22  | ENR-9   |
@@ -55,7 +55,7 @@ Status columns organised by state across services, with a widget floating over t
 
 - Unlisted statuses fall back to Jira's status category (To Do → Todo, In Progress → Doing, Done → Release). Mapping lives in `src/model.rs`.
 - **Blocked**: Jira tickets with the flag set (`customfield_10026`) get a blocked badge in whichever column they sit in.
-- **Show others' tickets** toggle (top left, off by default, saved in settings): when off, the status columns hold only my tickets; Needs me always shows others' tickets that wait on me. When on, my tickets get a light grey outline.
+- **Just mine / All** toggle (top left, Just mine by default, saved in settings): on Just mine, the status columns hold only my tickets; Needs me always shows others' tickets that wait on me. On All, my tickets get a light grey outline.
 - **Ticket scope**: current sprint only. Tickets assigned to me, plus current-sprint tickets I'm involved in (I authored a linked PR or am a reviewer on one). Tickets outside the current sprint are ignored for now.
 - Merged PRs that aren't released yet show through their ticket in Release.
 - **PR linking** uses the PR title and branch only. Bodies often mention related tickets, which would attach PRs to the wrong card.
