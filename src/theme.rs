@@ -200,8 +200,23 @@ fn neutral(dark: bool) -> Kit {
     k
 }
 
-/// The kit for `look`. A custom theme whose codes don't parse draws as Dark.
+/// The kit for `look`. A custom theme whose codes don't parse draws as Dark. The view asks every
+/// frame and a custom kit takes a palette derivation and colour mixes: the last one is kept.
 pub fn kit(look: &Look) -> Kit {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Look, Kit)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| match last {
+        Some((l, k)) if l == look => k.clone(),
+        _ => {
+            let k = build(look);
+            *last = Some((look.clone(), k.clone()));
+            k
+        }
+    })
+}
+
+fn build(look: &Look) -> Kit {
     match look {
         Look::Dark => neutral(true),
         Look::Light => neutral(false),

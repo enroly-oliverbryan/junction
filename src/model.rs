@@ -1,5 +1,7 @@
 //! Normalised items and column assignment. Column mapping lives here and only here.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A Jira ticket as the dashboard needs it.
@@ -367,39 +369,44 @@ pub fn board<'a>(
     show_others: bool,
     columns: &StatusColumns,
 ) -> Vec<(Column, Vec<Card<'a>>)> {
+    // Each ticket's pull requests and sessions, newest first, looked up by key: the view builds
+    // the board every frame.
     let mut by_recent: Vec<&PullRequest> = prs.iter().collect();
     by_recent.sort_by(|a, b| b.updated.cmp(&a.updated));
+    let mut prs_of: HashMap<&str, Vec<&PullRequest>> = HashMap::new();
+    for pr in by_recent {
+        for key in &pr.ticket_keys {
+            prs_of.entry(key.as_str()).or_default().push(pr);
+        }
+    }
     let mut sessions_recent: Vec<&Session> = sessions.iter().collect();
     sessions_recent.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    let mut sessions_of: HashMap<&str, Vec<&Session>> = HashMap::new();
+    for s in sessions_recent {
+        if let Some(key) = s.ticket_key.as_deref() {
+            sessions_of.entry(key).or_default().push(s);
+        }
+    }
     let card = |t: &'a Ticket| {
-        let prs: Vec<&PullRequest> = by_recent.iter().copied().filter(|pr| pr.ticket_keys.contains(&t.key)).collect();
-        let sessions: Vec<&Session> =
-            sessions_recent.iter().copied().filter(|s| s.ticket_key.as_deref() == Some(t.key.as_str())).collect();
+        let prs = prs_of.get(t.key.as_str()).cloned().unwrap_or_default();
+        let sessions = sessions_of.get(t.key.as_str()).cloned().unwrap_or_default();
         let mut needs: Vec<Need> = prs.iter().flat_map(|pr| needs_me(pr).into_iter().map(move |r| Need::Pr(pr, r))).collect();
         needs.extend(sessions.iter().filter(|s| s.state.needs_me()).map(|s| Need::Session(s)));
         needs.sort_by(|a, b| b.updated().cmp(a.updated()));
         Card { ticket: t, prs, sessions, needs }
     };
 
-    Column::ALL
-        .iter()
-        .map(|&col| {
-            let cards: Vec<Card> = if col == Column::NeedsMe {
-                // Most recent activity on the pull request that needs me first.
-                let mut v: Vec<Card> = tickets.iter().map(card).filter(|c| !c.needs.is_empty()).collect();
-                v.sort_by(|a, b| b.needs[0].updated().cmp(a.needs[0].updated()));
-                v
-            } else {
-                tickets_in(tickets, col, columns)
-                    .into_iter()
-                    .filter(|t| t.mine || show_others)
-                    .map(card)
-                    .filter(|c| c.needs.is_empty())
-                    .collect()
-            };
-            (col, cards)
-        })
-        .collect()
+    // A ticket that needs me goes in Needs me and nowhere else.
+    let (mut needs_me_cards, rest): (Vec<Card>, Vec<Card>) = tickets.iter().map(card).partition(|c| !c.needs.is_empty());
+    // Most recent activity on the pull request that needs me first.
+    needs_me_cards.sort_by(|a, b| b.needs[0].updated().cmp(a.needs[0].updated()));
+    let mut rest: HashMap<&str, Card> = rest.into_iter().map(|c| (c.ticket.key.as_str(), c)).collect();
+    let mut out = vec![(Column::NeedsMe, needs_me_cards)];
+    for &col in &Column::ALL[1..] {
+        let cards = tickets_in(tickets, col, columns).into_iter().filter(|t| t.mine || show_others).filter_map(|t| rest.remove(t.key.as_str())).collect();
+        out.push((col, cards));
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

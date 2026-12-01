@@ -152,7 +152,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     // The widget floats over the board's bottom-left corner; the board scrolls under it.
     let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().child(board);
-    if let Some(w) = widget(s, &k) {
+    if let Some(w) = widget(s, &sessions, &k) {
         area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
     }
     let mut main = row().w_full().h_full().fill(c.bg_base).child(area);
@@ -241,9 +241,8 @@ const WIDGET_WIDTH: f32 = 260.0;
 
 /// The card floating over the board's bottom-left corner: sessions that need me with no ticket
 /// on the board, then today's calendar. None when it would be empty.
-fn widget(s: &State, k: &Kit) -> Option<El> {
-    let all = s.board_sessions();
-    let sessions = unlinked_sessions(&s.tickets, &all);
+fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
+    let sessions = unlinked_sessions(&s.tickets, all);
     if sessions.is_empty() && !s.settings.calendar {
         return None;
     }

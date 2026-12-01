@@ -980,20 +980,14 @@ fn notify_section(s: &State, k: &Kit) -> El {
 
 /// The statuses to map: every status on the board, plus any with an override.
 fn statuses(s: &State) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for t in &s.tickets {
-        let lower = t.status.to_ascii_lowercase();
-        if !out.iter().any(|(l, _)| *l == lower) {
-            out.push((lower, t.status.clone()));
-        }
+        out.entry(t.status.to_ascii_lowercase()).or_insert_with(|| t.status.clone());
     }
     for status in s.settings.columns.keys() {
-        if !out.iter().any(|(l, _)| l == status) {
-            out.push((status.clone(), title_case(status)));
-        }
+        out.entry(status.clone()).or_insert_with(|| title_case(status));
     }
-    out.sort();
-    out
+    out.into_iter().collect()
 }
 
 fn title_case(s: &str) -> String {
