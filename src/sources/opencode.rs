@@ -352,9 +352,15 @@ fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
     (name, worktree)
 }
 
-/// Sends a session's first prompt. Sending it again uses the same message id.
+/// Sends a session's first prompt, with Junction's briefing (`commit_tool::briefed`) the chat
+/// doesn't show. Sending it again uses the same message id.
 pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Result<(), String> {
-    let p = Prompt { id: Some(prompt.message_id.clone()), text: prompt.text.clone(), ..Prompt::default() };
+    let p = Prompt {
+        id: Some(prompt.message_id.clone()),
+        text: super::commit_tool::briefed(&prompt.text),
+        display_text: Some(prompt.text.clone()),
+        ..Prompt::default()
+    };
     server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
 }
 

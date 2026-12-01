@@ -5,7 +5,9 @@
 //! The tool's description is what tells agents about it from the start of every session in the
 //! folder: OpenCode lists it in the system prompt (with code mode on, in `execute`'s catalog, as
 //! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
-//! The MCP's `instructions` say the same, for an OpenCode that passes those on too.
+//! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
+//! lists a namespace's tools without their descriptions, so every session's first prompt also
+//! carries `BRIEFING` (`briefed`), hidden from the chat through the prompt's display text.
 
 use std::path::Path;
 
@@ -26,6 +28,19 @@ The user sees each suggestion in Junction with its diff, can edit the message, a
 pub const INSTRUCTIONS: &str = "You're running in Junction, where the user commits your work themselves: don't run `git commit`. \
 When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work and call this server's `suggest_commit` tool once per group, with a commit message in the repository's style and the group's files (each file in one suggestion only; a renamed file needs both paths). \
 The user reviews each suggestion's diff in Junction, can edit its message, and commits it. The tool returns at once: don't wait for the commit.";
+
+/// Told to every session Junction starts, with its first prompt: with code mode on, the tool's
+/// description isn't in the system prompt until the agent searches for it, so it wouldn't know.
+const BRIEFING: &str = "## Committing in Junction\n\n\
+You're running in Junction, where I commit your work myself: don't run `git commit`. \
+Whenever you finish work that needs committing, without being asked, call the `junction` MCP's `suggest_commit` tool \
+(in code mode: `tools.junction.suggest_commit`) once per group of files by area of work, with a message in the repository's style. \
+Don't write commit messages in the chat instead.";
+
+/// A session's first prompt as the agent gets it: the text, then `BRIEFING`.
+pub fn briefed(text: &str) -> String {
+    format!("{}\n\n{BRIEFING}\n", text.trim_end())
+}
 
 /// Why a session that isn't Junction's can't use the tool.
 pub const NOT_JUNCTION: &str = "Only sessions started from a ticket in Junction can suggest commits. Commit with git as you normally would.";
@@ -97,6 +112,13 @@ mod tests {
         assert!(parse(&json!({"files": ["a"]})).is_err());
         assert!(parse(&json!({"message": "x", "files": "a"})).is_err());
         assert!(parse(&json!({"message": "x", "files": [1]})).is_err());
+    }
+
+    #[test]
+    fn a_first_prompt_is_briefed_on_suggesting_commits() {
+        let p = briefed("Add a copy button\n\n");
+        assert!(p.starts_with("Add a copy button\n\n## Committing in Junction"), "{p}");
+        assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
     }
 
     #[test]

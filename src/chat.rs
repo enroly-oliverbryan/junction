@@ -322,6 +322,8 @@ impl ComposerHost for State {
             opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
         }
         opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
+        // A session started with nothing typed gets Junction's briefing with its first prompt.
+        let first = live.transcript.as_ref().is_some_and(|t| t.session == session && t.messages.is_empty());
         if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
             t.messages.push(Message::User { id: id.clone(), text: text.clone() });
             live.transcript_version += 1;
@@ -339,6 +341,7 @@ impl ComposerHost for State {
         live.composer.focused = focused;
         let body = match &command {
             Some((_, args)) => args.clone(),
+            None if first => crate::sources::commit_tool::briefed(&attach::path_lines(&wire.text, &paths)),
             None => attach::path_lines(&wire.text, &paths),
         };
         let prompt = Prompt {
