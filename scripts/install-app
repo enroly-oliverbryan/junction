@@ -2,31 +2,84 @@
 # Builds a release Junction and installs it as ~/Applications/Junction.app with Rune's
 # scripts/mac-app, which swaps the bundle in place and relaunches a running copy.
 #
+#   scripts/install-app [mac-app args]            build, then install
+#   scripts/install-app --stage DIR               build only: DIR gets the binary, the icon,
+#                                                 Rune's installer and this script
+#   DIR/install-app --staged DIR [mac-app args]   install what --stage left in DIR
+#
+# Junction's own updates (src/update.rs) use the two halves: the build runs while you work, the
+# install when you press Restart. A staged DIR needs nothing from the checkout it was built in.
+#
+# The build is stamped with its revision (JUNCTION_REV, JUNCTION_BRANCH, JUNCTION_DIRTY), which
+# Junction shows and compares with master. Each is read from git unless it's set already.
+#
 # Signs with MAC_APP_SIGN, else the self-signed "Junction Dev" identity in the login keychain,
 # so the signature stays stable across rebuilds and macOS sees each one as the same app.
 # With neither, the bundle is signed ad hoc, which macOS treats as a new app every build.
 # Extra arguments go to mac-app (e.g. --wait-idle 30).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
-# Builds first: it fetches the Rune checkout that holds mac-app.
-cargo build --release
-icon=$(scripts/make-icon)
+stage() {
+  local out
+  mkdir -p "$1"
+  out="$(cd "$1" && pwd)"
+  cd "$(dirname "$self")/.."
+  export JUNCTION_REV="${JUNCTION_REV:-$(git rev-parse HEAD)}"
+  export JUNCTION_BRANCH="${JUNCTION_BRANCH-$(git symbolic-ref -q --short HEAD || true)}"
+  if [[ -z "${JUNCTION_DIRTY:-}" ]]; then
+    JUNCTION_DIRTY=0
+    [[ -n "$(git status --porcelain)" ]] && JUNCTION_DIRTY=1
+    export JUNCTION_DIRTY
+  fi
 
-rev=$(sed -nE 's/^rune = .*rev = "([0-9a-f]{7}).*/\1/p' Cargo.toml)
-rune=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/rune-*/"$rev" 2>/dev/null | head -1)
-if [[ -z "$rune" ]]; then
-  echo "install-app: no Rune checkout for rev $rev under ~/.cargo/git/checkouts" >&2
-  exit 1
-fi
+  # Builds first: it fetches the Rune checkout that holds mac-app.
+  cargo build --release
+  local icon target rev rune
+  icon=$(scripts/make-icon)
+  target="${CARGO_TARGET_DIR:-target}"
 
-# The local self-signed identity, when MAC_APP_SIGN doesn't name another.
-if [[ -z "${MAC_APP_SIGN:-}" ]] && security find-identity -v -p codesigning | grep -q '"Junction Dev"'; then
-  export MAC_APP_SIGN="Junction Dev"
-fi
-if [[ -z "${MAC_APP_SIGN:-}" ]]; then
-  echo "install-app: no signing identity; signing ad hoc (macOS sees every rebuild as a new app)." >&2
-  echo "install-app: run scripts/create-signing-identity once to fix that." >&2
-fi
+  rev=$(sed -nE 's/^rune = .*rev = "([0-9a-f]{7}).*/\1/p' Cargo.toml)
+  rune=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/rune-*/"$rev" 2>/dev/null | head -1)
+  if [[ -z "$rune" ]]; then
+    echo "install-app: no Rune checkout for rev $rev under ~/.cargo/git/checkouts" >&2
+    exit 1
+  fi
 
-"$rune/scripts/mac-app" --name Junction --id dev.junction.app --exe junction --bin target/release/junction --icon "$icon" "$@"
+  cp "$target/release/junction" "$out/junction"
+  cp "$icon" "$out/Junction.icns"
+  cp "$rune/scripts/mac-app" "$rune/scripts/mac_app_install.py" "$rune/scripts/mac_app_bundle.py" "$out/"
+  cp "$self" "$out/install-app"
+  echo "$JUNCTION_REV" > "$out/revision"
+}
+
+install_staged() {
+  local dir=$1
+  shift
+  # The local self-signed identity, when MAC_APP_SIGN doesn't name another.
+  if [[ -z "${MAC_APP_SIGN:-}" ]] && security find-identity -v -p codesigning | grep -q '"Junction Dev"'; then
+    export MAC_APP_SIGN="Junction Dev"
+  fi
+  if [[ -z "${MAC_APP_SIGN:-}" ]]; then
+    echo "install-app: no signing identity; signing ad hoc (macOS sees every rebuild as a new app)." >&2
+    echo "install-app: run scripts/create-signing-identity once to fix that." >&2
+  fi
+  "$dir/mac-app" --name Junction --id dev.junction.app --exe junction --bin "$dir/junction" --icon "$dir/Junction.icns" "$@"
+}
+
+case "${1:-}" in
+  --stage)
+    stage "${2:?install-app: --stage needs a directory}"
+    ;;
+  --staged)
+    dir="${2:?install-app: --staged needs a directory}"
+    shift 2
+    install_staged "$dir" "$@"
+    ;;
+  *)
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    (stage "$tmp")
+    install_staged "$tmp" "$@"
+    ;;
+esac

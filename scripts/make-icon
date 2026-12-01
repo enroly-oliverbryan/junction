@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Builds target/Junction.icns from assets/icon.svg. Called by scripts/install-app.
+# Builds Junction.icns from assets/icon.svg in the target directory (CARGO_TARGET_DIR, else
+# target/) and prints its path. Called by scripts/install-app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-set_dir=target/Junction.iconset
+target="${CARGO_TARGET_DIR:-target}"
+set_dir="$target/Junction.iconset"
 rm -rf "$set_dir" && mkdir -p "$set_dir"
 cargo build --quiet --example render_icon
-render=target/debug/examples/render_icon
+render="$target/debug/examples/render_icon"
 
 for size in 16 32 128 256 512; do
   "$render" assets/icon.svg "$set_dir/icon_${size}x${size}.png" "$size"
   "$render" assets/icon.svg "$set_dir/icon_${size}x${size}@2x.png" "$((size * 2))"
 done
-iconutil -c icns "$set_dir" -o target/Junction.icns
-echo target/Junction.icns
+iconutil -c icns "$set_dir" -o "$target/Junction.icns"
+echo "$target/Junction.icns"
