@@ -420,6 +420,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.send(Command::Sync);
         return true;
     }
+    if ev.is_command('n') && !s.settings_open && s.agents.dialog.is_none() && s.settings.opencode {
+        s.open_new_session();
+        return true;
+    }
     // The board's keys: arrows walk the cards, Escape closes the detail. A text field has
     // taken its own keys before these arrive; a dialog or Settings keeps them.
     let on_board = !s.settings_open && s.agents.dialog.is_none() && ev.mods == rune::Mods::default();

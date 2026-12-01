@@ -736,7 +736,7 @@ async fn calendar_run(client: Option<Calendar>) -> (Option<Calendar>, Outcome<Ve
 /// Creates the session, records it, then sends its first prompt: a failed send leaves a recorded
 /// session to send to again.
 fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest) {
-    let ticket_key = req.ticket.key.clone();
+    let ticket_key = req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default();
     let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.clone(), error });
     let store = match store {
         Ok(s) => s,
@@ -750,6 +750,10 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
         // Unrecorded, it would run where Junction can't find it again.
         created.discard();
         return failed(format!("recording the session: {e}"));
+    }
+    // A standalone session started with nothing typed has no first prompt: it's ready as is.
+    if created.prompt.text.is_empty() {
+        return first_prompt_result(&store, emit, &created.session.id, Ok(()));
     }
     emit_sessions(&store, emit);
     let sent = opencode::send_first(&created.server, &created.session.id, &created.prompt);

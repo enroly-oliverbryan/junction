@@ -123,7 +123,7 @@ fn checkout_names(settings: &Settings) -> Vec<TextEdit> {
 
 impl State {
     /// Adds a picked folder as a checkout, named after it. A folder already there isn't added twice.
-    fn add_checkout(&mut self, path: std::path::PathBuf) {
+    pub(crate) fn add_checkout(&mut self, path: std::path::PathBuf) {
         self.form.checkout_error = None;
         if !path.is_dir() {
             self.form.checkout_error = Some(format!("{} isn't a folder", path.display()));

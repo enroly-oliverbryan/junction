@@ -31,11 +31,13 @@ pub const ALL: &[Scene] = &[
     ("opencode-down", scene_opencode_down),
     ("start-agent", scene_start_agent),
     ("start-agent-models", scene_start_agent_models),
+    ("new-session", scene_new_session),
     ("start-agent-empty", scene_start_agent_empty),
     ("start-agent-existing", scene_start_agent_existing),
     ("agents", scene_agents),
     ("agent-live", scene_agent_live),
     ("agent-chat", scene_agent_chat),
+    ("agent-standalone", scene_agent_standalone),
     ("agent-custom", scene_agent_custom),
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-commits", scene_agent_commits),
@@ -287,6 +289,29 @@ pub(crate) fn scene_start_agent(s: &mut State) {
     if let Some(d) = &mut s.agents.dialog {
         d.notes = rune::TextEdit::new("The bulk-apply menu is built in the tag service; leave the catalog page alone.");
     }
+}
+
+/// New session (⌘N): the dialog with no ticket, a prompt typed.
+pub(crate) fn scene_new_session(s: &mut State) {
+    scene_opencode_detail(s);
+    s.open_new_session();
+    if let Some(d) = &mut s.agents.dialog {
+        d.notes = rune::TextEdit::new("Add a copy-link button beside each feature env's Open button.");
+    }
+}
+
+/// A standalone session's chat open, listed under Sessions on the board.
+pub(crate) fn scene_agent_standalone(s: &mut State) {
+    scene_agent_chat(s);
+    let a = &mut s.agents.sessions[0];
+    a.ticket_key = String::new();
+    a.title = "Add a copy-link button beside each feature env's Open button".into();
+    a.checkout = "junction".into();
+    a.worktree = false;
+    s.selected = None;
+    s.inspector.set_open(false);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
 }
 
 /// The Start agent dialog with its model menu open.

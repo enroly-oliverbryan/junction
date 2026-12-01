@@ -385,7 +385,7 @@ impl State {
                 provider: OPENCODE.into(),
                 project: a.checkout.clone(),
                 state: l.state,
-                ticket_key: Some(a.ticket_key.clone()),
+                ticket_key: a.ticket().map(str::to_owned),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
             });
         }

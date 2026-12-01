@@ -87,6 +87,7 @@ pub const OPENCODE: &str = "OpenCode";
 pub struct AgentSession {
     /// OpenCode's session id (`ses_…`), chosen by Junction before the session was created.
     pub id: String,
+    /// The ticket it works on; empty for a standalone session (`ticket`).
     pub ticket_key: String,
     /// The OpenCode service's host (`/api/info` hostname) it was started on.
     pub service: String,
@@ -102,6 +103,13 @@ pub struct AgentSession {
     pub sent: bool,
     /// Why the first prompt didn't send (it can be sent again).
     pub error: Option<String>,
+}
+
+impl AgentSession {
+    /// The ticket it works on; None for a standalone session.
+    pub fn ticket(&self) -> Option<&str> {
+        Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
+    }
 }
 
 /// A commit an agent in one of Junction's sessions suggested (`commits.rs`).
@@ -148,11 +156,13 @@ impl Need<'_> {
     }
 }
 
-/// Sessions that need me but have no ticket on the board: they show in the sidebar instead.
+/// Sessions with no ticket on the board, for the widget: standalone ones always, others when
+/// they need me.
 pub fn unlinked_sessions<'a>(tickets: &[Ticket], sessions: &'a [Session]) -> Vec<&'a Session> {
     let mut v: Vec<&Session> = sessions
         .iter()
-        .filter(|s| s.state.needs_me())
+        // Standalone sessions always show: the widget is the only place they're found again.
+        .filter(|s| s.ticket_key.is_none() || s.state.needs_me())
         .filter(|s| !s.ticket_key.as_ref().is_some_and(|k| tickets.iter().any(|t| &t.key == k)))
         .collect();
     v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
@@ -779,8 +789,9 @@ mod tests {
         assert_eq!(doing.sessions.len(), 1);
         assert!(doing.needs.is_empty(), "a running session doesn't need me");
         let unlinked: Vec<&str> = unlinked_sessions(&tickets, &sessions).iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(unlinked.len(), 2);
+        assert_eq!(unlinked.len(), 3, "{unlinked:?}");
         assert!(unlinked.contains(&"orphan") && unlinked.contains(&"elsewhere"));
+        assert!(unlinked.contains(&"quiet"), "a standalone session shows even when idle");
     }
 
     #[test]

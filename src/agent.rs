@@ -1,9 +1,12 @@
-//! Starting OpenCode agents from a ticket: the Start agent dialog (checkout, worktree, notes, or
-//! an existing session to connect instead), and the ticket's agent sessions in its detail pane. The sync worker does the work
-//! (`sync::Command::StartAgent`); see `sources::opencode`.
+//! Starting OpenCode agents: on a ticket, or standalone in any checkout (New session, ⌘N: no
+//! ticket, the prompt as typed, its chat opened). The Start agent dialog (checkout, worktree,
+//! notes or the prompt, or an existing session to connect instead), and the ticket's agent
+//! sessions in its detail pane. The sync worker does the work (`sync::Command::StartAgent`); see
+//! `sources::opencode`. A standalone session is recorded with an empty ticket key
+//! (`AgentSession::ticket`), and its starts and errors go under that key too.
 
 use opencode_kit::model::SessionInfo;
-use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, Field, Kit, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
 
 use crate::State;
@@ -21,6 +24,8 @@ pub struct Agents {
     pub sessions: Vec<AgentSession>,
     /// The `seq` of the worker's last applied session list (`Event::AgentSessions`).
     pub sessions_seq: u64,
+    /// A standalone start is under way whose chat opens once it's recorded.
+    pub open_standalone: bool,
     /// Starts in flight: ticket key and what it's starting in ("cas-shield, new worktree").
     pub starting: Vec<(String, String)>,
     /// Ticket key and why its last start failed.
@@ -99,6 +104,28 @@ impl StartDialog {
 }
 
 impl State {
+    /// New session: the dialog with no ticket.
+    pub fn open_new_session(&mut self) {
+        if self.settings.opencode {
+            self.open_start_agent("");
+        }
+    }
+
+    /// Picks a folder for the dialog: a checkout already, it's chosen; else it's added to
+    /// Settings' checkouts first.
+    fn choose_folder(&mut self, path: std::path::PathBuf) {
+        let path_ = path.to_string_lossy().into_owned();
+        if !self.settings.checkouts.iter().any(|c| c.path == path_) {
+            self.add_checkout(path);
+        }
+        if let Some(c) = self.settings.checkouts.iter().find(|c| c.path == path_)
+            && let Some(d) = &mut self.agents.dialog
+        {
+            d.checkout = Some(c.path.clone());
+            d.open_menu = None;
+        }
+    }
+
     pub fn open_start_agent(&mut self, ticket_key: &str) {
         let checkout = self.settings.checkouts.first().map(|c| c.path.clone());
         let worktree = self.settings.agent_worktree;
@@ -208,7 +235,13 @@ impl State {
             return;
         }
         let Some(d) = self.agents.dialog.take() else { return };
-        let Some(ticket) = self.tickets.iter().find(|t| t.key == d.ticket_key).cloned() else { return };
+        let ticket = match d.ticket_key.as_str() {
+            "" => None,
+            key => match self.tickets.iter().find(|t| t.key == key).cloned() {
+                Some(t) => Some(t),
+                None => return,
+            },
+        };
         let Some(checkout) = self.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref()).cloned() else { return };
         // The next start defaults to this one's choices; a cancelled dialog doesn't count.
         let model = d.model.clone();
@@ -219,8 +252,9 @@ impl State {
             }
         });
         let label = if d.worktree { format!("{}, new worktree", checkout.name) } else { checkout.name.clone() };
-        self.agents.start_errors.retain(|(k, _)| *k != ticket.key);
-        self.agents.starting.push((ticket.key.clone(), label));
+        self.agents.start_errors.retain(|(k, _)| *k != d.ticket_key);
+        self.agents.starting.push((d.ticket_key.clone(), label));
+        self.agents.open_standalone |= ticket.is_none();
         let req = StartRequest { ticket, checkout, worktree: d.worktree, instructions: d.notes.text.clone(), model: d.model.clone() };
         self.send(Command::StartAgent(Box::new(req)));
     }
@@ -248,10 +282,15 @@ impl State {
     /// flight.
     pub fn set_agent_sessions(&mut self, sessions: Vec<AgentSession>) {
         let known: Vec<&str> = self.agents.sessions.iter().map(|s| s.id.as_str()).collect();
-        let added: Vec<String> = sessions.iter().filter(|s| !known.contains(&s.id.as_str())).map(|s| s.ticket_key.clone()).collect();
-        for key in added {
+        let added: Vec<(String, String)> = sessions.iter().filter(|s| !known.contains(&s.id.as_str())).map(|s| (s.ticket_key.clone(), s.id.clone())).collect();
+        let mut open = None;
+        for (key, id) in added {
             if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == key) {
                 self.agents.starting.remove(i);
+                // A standalone start's chat opens on it: there's no ticket to find it under.
+                if key.is_empty() && std::mem::take(&mut self.agents.open_standalone) {
+                    open = Some(id);
+                }
             }
         }
         // A disconnected session's chat goes with it.
@@ -262,6 +301,9 @@ impl State {
         }
         self.agents.sessions = sessions;
         self.watch_agents();
+        if let Some(id) = open {
+            self.open_chat(&id);
+        }
     }
 
     /// Forgets a session's link to its ticket. The session stays in OpenCode, with its
@@ -276,6 +318,9 @@ impl State {
     pub fn agent_failed(&mut self, ticket_key: String, error: String) {
         if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == ticket_key) {
             self.agents.starting.remove(i);
+        }
+        if ticket_key.is_empty() {
+            self.agents.open_standalone = false;
         }
         self.agents.start_errors.retain(|(k, _)| *k != ticket_key);
         self.agents.start_errors.push((ticket_key, error));
@@ -337,7 +382,10 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
     let disconnect = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
         .variant(rune_kit::IconButtonVariant::GhostMuted)
         .label("Disconnect session")
-        .help(format!("Disconnect from {}. The session stays in OpenCode.", sess.ticket_key))
+        .help(match sess.ticket() {
+            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
+            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
+        })
         .on_press(move |s: &mut State| s.disconnect_agent(&id))
         .build(k)
         .key(format!("disconnect-{}", sess.id));
@@ -371,8 +419,11 @@ fn folder_name(path: &str) -> String {
 pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(d) = &s.agents.dialog else { return };
     let close = |s: &mut State| s.agents.dialog = None;
-    let summary = s.tickets.iter().find(|t| t.key == d.ticket_key).map(|t| t.summary.clone()).unwrap_or_default();
-    let dialog = Dialog::new("start-agent", format!("Start an agent on {}", d.ticket_key)).description(summary).width(520.0).fit().open(true).on_close(close);
+    let (title, about) = match d.ticket_key.as_str() {
+        "" => ("New OpenCode session".to_owned(), "In any checkout, on no ticket. It shows under Sessions on the board.".to_owned()),
+        key => (format!("Start an agent on {key}"), s.tickets.iter().find(|t| t.key == key).map(|t| t.summary.clone()).unwrap_or_default()),
+    };
+    let dialog = Dialog::new("start-agent", title).description(about).width(520.0).fit().open(true).on_close(close);
     let mut menus = Vec::new();
 
     let mode = SegmentedControl::new(&StartMode::ALL.map(StartMode::label), StartMode::ALL.iter().position(|m| *m == d.mode))
@@ -397,8 +448,12 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
         col()
             .w_full()
             .gap(14.0)
-            .child(text("Agents work in a local checkout. Add the ones you use in Settings, under OpenCode.").font(k.ty.ui).color(k.c.text_muted).wrap())
-            .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), button("Add checkouts").on_press(|s: &mut State| s.checkouts_in_settings()).build(k).key("start-add-checkouts")]))
+            .child(text("Agents work in a local checkout. Choose a folder, or add the ones you use in Settings, under OpenCode.").font(k.ty.ui).color(k.c.text_muted).wrap())
+            .child(actions(vec![
+                button("Cancel").on_press(close).build(k).key("start-cancel"),
+                button("Add checkouts").on_press(|s: &mut State| s.checkouts_in_settings()).build(k).key("start-add-checkouts"),
+                choose_folder_button(k),
+            ]))
     } else {
         let labels: Vec<String> = s.settings.checkouts.iter().map(|c| c.name.clone()).collect();
         let current = s.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref());
@@ -428,9 +483,10 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
             })
             .build(k)
             .key("start-worktree");
+        let standalone = d.ticket_key.is_empty();
         let notes = TextArea::new(&d.notes)
-            .label("Notes for the agent")
-            .placeholder("What you already know, where to start, what to leave alone")
+            .label(if standalone { "First prompt" } else { "Notes for the agent" })
+            .placeholder(if standalone { "What the agent should do" } else { "What you already know, where to start, what to leave alone" })
             .auto_grow(3, 8)
             .width(None)
             .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").notes)
@@ -441,10 +497,15 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
         col()
             .w_full()
             .gap(14.0)
-            .child(Field::new().label("Checkout").control(picker).suffix(path).build(k))
+            .child(Field::new().label("Checkout").control(row().w_full().center_y().gap(8.0).child(el().grow(1.0).shrink().w(0.0).child(picker)).child(choose_folder_button(k))).suffix(path).build(k))
+            .children(s.form.checkout_error.clone().map(|e| text(e).font(k.ty.small).color(red(k)).wrap()))
             .child(model)
             .child(Field::new().label("Worktree").control(worktree).suffix("A fresh worktree of the checkout, so the checkout itself is left as it is.").build(k))
-            .child(Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way.").build(k))
+            .child(if standalone {
+                Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat.").build(k)
+            } else {
+                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way.").build(k)
+            })
             .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
     }
 }
@@ -602,6 +663,22 @@ fn model_field(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
     field.control(picker).suffix(suffix).build(k)
 }
 
+/// "Choose folder…": any folder as the checkout, added to Settings' checkouts if it's new.
+fn choose_folder_button(k: &Kit) -> El {
+    button("Choose folder…")
+        .help("Any folder: it's added to your checkouts")
+        .on_press_tx(|_: &mut State, tx| {
+            let options = rune::FileDialogOptions { title: "Choose a checkout".into(), ..Default::default() };
+            tx.open_folder(options, |s: &mut State, picked, _| match picked {
+                Ok(Some(path)) => s.choose_folder(path),
+                Ok(None) => {}
+                Err(e) => s.form.checkout_error = Some(e.0),
+            });
+        })
+        .build(k)
+        .key("start-choose-folder")
+}
+
 fn actions(buttons: Vec<El>) -> El {
     buttons.into_iter().fold(row().w_full().justify_end().gap(8.0).pt(4.0), |r, b| r.child(b))
 }
@@ -646,6 +723,34 @@ mod tests {
         assert!(s.agents.starting.is_empty());
         s.got_agent_sessions(1, Vec::new());
         assert_eq!(s.agents.sessions.len(), 1, "an older read doesn't undo a newer one");
+    }
+
+    #[test]
+    fn a_standalone_session_starts_on_no_ticket_and_opens_its_chat() {
+        let mut s = state();
+        s.open_new_session();
+        assert_eq!(s.agents.dialog.as_ref().unwrap().ticket_key, "", "no ticket");
+        assert!(s.can_start(s.agents.dialog.as_ref().unwrap()), "a checkout is all it needs");
+        s.start_agent();
+        assert_eq!(s.agents.starting, [(String::new(), "lumen".to_owned())]);
+        assert!(s.agents.open_standalone);
+
+        let standalone = AgentSession { ticket_key: String::new(), ..session("ses_new", true, None) };
+        s.got_agent_sessions(1, vec![standalone]);
+        assert!(s.agents.starting.is_empty());
+        assert_eq!(s.agents.live.chat.as_deref(), Some("ses_new"), "its chat opens: there's no ticket to find it under");
+        assert!(s.agents.live.pane.is_open());
+        assert_eq!(s.agents.sessions[0].ticket(), None);
+    }
+
+    #[test]
+    fn a_failed_standalone_start_doesnt_open_a_later_chat() {
+        let mut s = state();
+        s.open_new_session();
+        s.start_agent();
+        s.agent_failed(String::new(), "offline".into());
+        assert!(!s.agents.open_standalone);
+        assert_eq!(s.agents.start_errors, [(String::new(), "offline".to_owned())]);
     }
 
     #[test]

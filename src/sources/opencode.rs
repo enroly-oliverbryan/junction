@@ -73,11 +73,13 @@ fn status(url: &str, registered: bool, info: Result<probe::ServerInfo, RequestEr
 /// What "Start agent" asks for.
 #[derive(Clone, Debug)]
 pub struct StartRequest {
-    pub ticket: Ticket,
+    /// None: a standalone session, on no ticket.
+    pub ticket: Option<Ticket>,
     pub checkout: Checkout,
     /// Work in a new worktree made from the checkout instead of the checkout itself.
     pub worktree: bool,
-    /// The user's own notes for the agent, possibly empty.
+    /// The user's own notes for the agent, possibly empty. A standalone session's first prompt,
+    /// as typed: empty, the session starts with none.
     pub instructions: String,
     /// None: the service's default.
     pub model: Option<ModelChoice>,
@@ -262,14 +264,17 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         }
         return Err(format!("creating the session: {e}"));
     }
-    let title = format!("{}: {}", req.ticket.key, req.ticket.summary);
+    let title = match &req.ticket {
+        Some(t) => format!("{}: {}", t.key, t.summary),
+        None => standalone_title(&req.instructions, &req.checkout),
+    };
     // The title is for finding it in OpenCode's own lists; a session without one still works.
     if let Err(e) = server.rename_session(&id, &title) {
         crate::log::error(format_args!("naming session {id}: {e}"));
     }
     let session = AgentSession {
         id,
-        ticket_key: req.ticket.key.clone(),
+        ticket_key: req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default(),
         service,
         checkout: req.checkout.name.clone(),
         directory: directory.clone(),
@@ -279,7 +284,11 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         sent: false,
         error: None,
     };
-    let prompt = FirstPrompt { text: ticket_prompt(&req.ticket, &req.checkout, &directory, req.worktree, &req.instructions), message_id: message_id() };
+    let text = match &req.ticket {
+        Some(t) => ticket_prompt(t, &req.checkout, &directory, req.worktree, &req.instructions),
+        None => req.instructions.trim().to_owned(),
+    };
+    let prompt = FirstPrompt { text, message_id: message_id() };
     Ok(Created { server, session, prompt, worktree })
 }
 
@@ -296,6 +305,7 @@ pub fn sessions() -> Result<Vec<SessionInfo>, String> {
 /// What "Connect existing session" asks for.
 #[derive(Clone, Debug)]
 pub struct ConnectRequest {
+    /// Empty: recorded standalone, on no ticket.
     pub ticket_key: String,
     pub session: SessionInfo,
     /// Settings' checkouts, to name the one the session works in.
@@ -308,7 +318,11 @@ pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> 
     let (_, service) = connect()?;
     let s = &req.session;
     let (checkout, worktree) = checkout_of(&s.directory, &req.checkouts);
-    let title = if s.title.trim().is_empty() { format!("{}: session {}", req.ticket_key, s.id) } else { s.title.clone() };
+    let title = match (s.title.trim().is_empty(), req.ticket_key.is_empty()) {
+        (false, _) => s.title.clone(),
+        (true, false) => format!("{}: session {}", req.ticket_key, s.id),
+        (true, true) => format!("Session {}", s.id),
+    };
     Ok(AgentSession {
         id: s.id.clone(),
         ticket_key: req.ticket_key.clone(),
@@ -363,6 +377,19 @@ pub fn delete_session(session: &str) -> Result<(), String> {
     }
 }
 
+/// A standalone session's title: its prompt's first line (cut at `TITLE_CHARS`), else the
+/// checkout's name.
+pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
+    match prompt.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some(line) if line.chars().count() > TITLE_CHARS => format!("{}…", line.chars().take(TITLE_CHARS - 1).collect::<String>().trim_end()),
+        Some(line) => line.to_owned(),
+        None => format!("{} session", checkout.name),
+    }
+}
+
+/// A standalone session's title at most.
+const TITLE_CHARS: usize = 60;
+
 pub fn ticket_prompt(ticket: &Ticket, checkout: &Checkout, directory: &str, worktree: bool, instructions: &str) -> String {
     let location = if worktree {
         format!(
@@ -392,6 +419,17 @@ mod tests {
 
     fn choice(provider: &str, id: &str) -> ModelChoice {
         ModelChoice { provider: provider.into(), id: id.into() }
+    }
+
+    #[test]
+    fn a_standalone_session_is_titled_by_its_prompt() {
+        let junction = Checkout { name: "junction".into(), path: "/w/junction".into() };
+        assert_eq!(standalone_title("\n  Add a copy button to the env row\nthen test it", &junction), "Add a copy button to the env row");
+        assert_eq!(standalone_title("", &junction), "junction session");
+        let long = "x".repeat(80);
+        let title = standalone_title(&long, &junction);
+        assert_eq!(title.chars().count(), TITLE_CHARS);
+        assert!(title.ends_with('…'));
     }
 
     #[test]
@@ -506,7 +544,7 @@ mod tests {
     fn live_create_session() {
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live test".into();
-        let req = StartRequest { ticket, checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None };
+        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None };
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));

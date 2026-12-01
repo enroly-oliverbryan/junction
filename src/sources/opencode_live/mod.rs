@@ -918,7 +918,7 @@ mod tests {
 
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live run".into();
-        let req = StartRequest { ticket, checkout: Checkout::at(repo.to_str().unwrap()), worktree: true, instructions: String::new(), model: Some(model) };
+        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(repo.to_str().unwrap()), worktree: true, instructions: String::new(), model: Some(model) };
         let created = opencode::create(&req, 0).expect("Start agent makes the worktree and session");
         let id = created.session.id.clone();
         let dir = created.session.directory.clone();

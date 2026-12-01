@@ -588,17 +588,42 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut State| s.close_chat())
         .build(k)
         .key("close-chat");
-    let title = a.title.split_once(": ").map(|(_, t)| t).unwrap_or(&a.title).to_owned();
+    // A ticket's session is titled "KEY: summary"; a standalone one goes by its checkout.
+    let (label, title) = match a.ticket() {
+        Some(key) => (key.to_owned(), a.title.split_once(": ").map(|(_, t)| t).unwrap_or(&a.title).to_owned()),
+        None => (a.checkout.clone(), a.title.clone()),
+    };
+    let mut top = row().w_full().center_y().gap(8.0).child(text(format!("{label} · OpenCode")).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
+    // A ticket's session is disconnected from its detail; a standalone one has only its chat.
+    if a.ticket().is_none() {
+        let id = a.id.clone();
+        top = top.child(
+            crate::view::button("Disconnect")
+                .help("Disconnect from Junction. The session stays in OpenCode.")
+                .on_press(move |s: &mut State| s.disconnect_agent(&id))
+                .build(k)
+                .key("disconnect-chat"),
+        );
+    }
     let mut head = col()
         .w_full()
         .gap(6.0)
         .padding(16.0)
         .pb(8.0)
-        .child(row().w_full().center_y().gap(8.0).child(text(format!("{} · OpenCode", a.ticket_key)).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0)).child(close))
+        .child(top.child(close))
         .child(text(title).font(k.ty.body_medium).color(c.text_base).wrap().max_lines(2))
         .child(crate::agent_live::status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id) {
         head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
+    }
+    // Its first prompt didn't go: shown here, since a standalone session has no detail card.
+    if !a.sent
+        && let Some(e) = &a.error
+    {
+        let id = a.id.clone();
+        head = head.child(text(format!("First prompt didn't send: {e}")).font(k.ty.small).color(red(k)).wrap()).child(
+            row().child(crate::view::button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key("chat-resend")),
+        );
     }
     let p = palette(k);
     let Some(id) = live.focused.as_deref() else { return pane.child(head) };
