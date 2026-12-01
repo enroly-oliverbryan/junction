@@ -2,7 +2,8 @@
 //! from the `gh` CLI's keyring (`gh auth token --user ...`), so Junction stores no GitHub secret
 //! itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
@@ -46,24 +47,15 @@ fn searches(today: chrono::NaiveDate) -> [(&'static str, String); 4] {
     ]
 }
 
-/// The `gh` binary: PATH first, then Homebrew's, since a Finder-launched app has a bare PATH.
-fn gh() -> &'static str {
-    for candidate in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"] {
-        if std::path::Path::new(candidate).exists() {
-            return candidate;
-        }
-    }
-    "gh"
-}
-
 /// What setup says when `gh` isn't installed.
 pub const NO_GH: &str = "the GitHub CLI (gh) isn't installed";
 
+/// `gh args`, found on the login shell's PATH, then Homebrew's (a Finder-launched app has a
+/// bare PATH), and run with that shell's environment.
 fn run_gh(args: &[&str]) -> Result<std::process::Output, Error> {
-    std::process::Command::new(gh()).args(args).output().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => NO_GH.into(),
-        _ => e.into(),
-    })
+    let path = super::shell_env::path();
+    let gh = super::shell_env::find_cli("gh", path.as_deref(), &[]).ok_or(NO_GH)?;
+    super::shell_env::command(&gh).args(args).output().map_err(Into::into)
 }
 
 pub fn token(account: &str) -> Result<String, Error> {
@@ -109,11 +101,19 @@ pub struct GitHub {
     account: String,
     /// The Jira project key, to find ticket keys in titles and branches.
     project: String,
+    /// Required approvals by (repo, branch), as read and when: branch rules change rarely, and
+    /// reading them each sync cost a REST call per branch.
+    rules: std::sync::Mutex<HashMap<(String, String), (u32, Instant)>>,
 }
+
+/// How long a branch's rules are read from `GitHub::rules`.
+const RULES_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// Pages of 50 a search reads at most.
+const MAX_PAGES: usize = 5;
 
 impl GitHub {
     pub fn new(account: &str, project: &str) -> Result<GitHub, Error> {
-        Ok(GitHub { http: super::http(), token: token(account)?, account: account.into(), project: project.into() })
+        Ok(GitHub { http: super::http(), token: token(account)?, account: account.into(), project: project.into(), rules: Default::default() })
     }
 
     /// Whether this client was made for these settings.
@@ -149,17 +149,32 @@ impl GitHub {
                 }
             }
         }
-        let mut set = tokio::task::JoinSet::new();
-        for (repo, branch) in wanted {
-            let (http, token) = (self.http.clone(), self.token.clone());
-            set.spawn(async move {
-                let count = branch_required_approvals(&http, &token, &repo, &branch).await.unwrap_or(0);
-                ((repo, branch), count)
-            });
-        }
         let mut rules: BTreeMap<(String, String), u32> = BTreeMap::new();
-        while let Some(Ok((key, count))) = set.join_next().await {
-            rules.insert(key, count);
+        let mut set = tokio::task::JoinSet::new();
+        {
+            let cache = self.rules.lock().unwrap_or_else(|p| p.into_inner());
+            for key in wanted {
+                match cache.get(&key) {
+                    Some((count, at)) if at.elapsed() < RULES_FOR => {
+                        rules.insert(key, *count);
+                    }
+                    _ => {
+                        let (http, token) = (self.http.clone(), self.token.clone());
+                        set.spawn(async move {
+                            let count = branch_required_approvals(&http, &token, &key.0, &key.1).await;
+                            (key, count)
+                        });
+                    }
+                }
+            }
+        }
+        while let Some(joined) = set.join_next().await {
+            let Ok((key, count)) = joined else { continue };
+            // Only what was read is kept: a failed read is tried again next sync.
+            if let Ok(n) = count {
+                self.rules.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), (n, Instant::now()));
+            }
+            rules.insert(key, count.unwrap_or(0));
         }
         for pr in prs.iter_mut().filter(|p| !p.merged) {
             let rule = |branch: &str| rules.get(&(pr.repo.clone(), branch.to_string())).copied().unwrap_or(0);
@@ -168,13 +183,30 @@ impl GitHub {
         }
     }
 
-    /// One search, as `{ "nodes": [...] }`.
+    /// One search, as `{ "nodes": [...] }`: up to `MAX_PAGES` pages of 50.
     async fn search(&self, alias: &'static str, q: &str) -> Result<(&'static str, Value), Error> {
-        let query = format!(
-            "query {{ s: search(query: {}, type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ {FIELDS} {} }} }} }} }}",
-            json!(q),
-            rollup(alias == "mine"),
-        );
+        let mut nodes: Vec<Value> = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let query = format!(
+                "query {{ s: search(query: {}, type: ISSUE, first: 50{}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on PullRequest {{ {FIELDS} {} }} }} }} }}",
+                json!(q),
+                after.as_ref().map(|c| format!(", after: {}", json!(c))).unwrap_or_default(),
+                rollup(alias == "mine"),
+            );
+            let page = self.graphql(alias, &query).await?;
+            nodes.extend(page["nodes"].as_array().into_iter().flatten().cloned());
+            match page["pageInfo"]["endCursor"].as_str() {
+                Some(cursor) if page["pageInfo"]["hasNextPage"] == true => after = Some(cursor.to_owned()),
+                _ => break,
+            }
+        }
+        Ok((alias, json!({ "nodes": nodes })))
+    }
+
+    /// A GraphQL query's `data.s`. Errors beside data (a node GitHub couldn't resolve) are
+    /// logged and the data kept; errors without it fail the search.
+    async fn graphql(&self, alias: &str, query: &str) -> Result<Value, Error> {
         let res = self
             .http
             .post("https://api.github.com/graphql")
@@ -187,12 +219,21 @@ impl GitHub {
         let body = res.text().await?;
         let v: Value = serde_json::from_str(&body).map_err(|_| format!("HTTP {status} ({alias} search)"))?;
         if !status.is_success() {
-            return Err(format!("HTTP {status}: {}", v["message"].as_str().unwrap_or("")).into());
+            let message = v["message"].as_str().unwrap_or("");
+            if status.as_u16() == 403 || status.as_u16() == 429 {
+                return Err(format!("GitHub's rate limit ({status}): {message}").into());
+            }
+            return Err(format!("HTTP {status}: {message}").into());
         }
-        if let Some(errs) = v["errors"].as_array().filter(|e| !e.is_empty()) {
-            return Err(errs[0]["message"].as_str().unwrap_or("query failed").to_string().into());
+        let errors = v["errors"].as_array().filter(|e| !e.is_empty());
+        let first = || errors.and_then(|e| e[0]["message"].as_str()).unwrap_or("query failed").to_string();
+        if v["data"]["s"].is_null() {
+            return Err(first().into());
         }
-        Ok((alias, v["data"]["s"].clone()))
+        if errors.is_some() {
+            crate::log::error(format_args!("GitHub {alias} search, partly: {}", first()));
+        }
+        Ok(v["data"]["s"].clone())
     }
 }
 
@@ -201,7 +242,7 @@ impl GitHub {
 /// can read the repo can read them).
 async fn branch_required_approvals(http: &reqwest::Client, token: &str, repo: &str, branch: &str) -> Result<u32, Error> {
     let res = http
-        .get(format!("https://api.github.com/repos/{repo}/rules/branches/{branch}"))
+        .get(format!("https://api.github.com/repos/{repo}/rules/branches/{}", path_encode(branch)))
         .bearer_auth(token)
         .header("user-agent", "junction")
         .header("accept", "application/vnd.github+json")
@@ -211,6 +252,17 @@ async fn branch_required_approvals(http: &reqwest::Client, token: &str, repo: &s
         return Err(format!("HTTP {}", res.status()).into());
     }
     Ok(required_from_rules(&res.json().await?))
+}
+
+/// A branch name for a URL path: `/` stays (GitHub reads the rest of the path as the branch),
+/// anything else outside the unreserved set is percent-encoded.
+fn path_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub fn required_from_rules(rules: &Value) -> u32 {
@@ -375,6 +427,13 @@ mod tests {
                 {"status": "COMPLETED", "conclusion": "NEUTRAL", "app": {"slug": "coderabbitai"}, "checkRuns": {"totalCount": 1}, "workflowRun": null}
             ]}}}]}
         })
+    }
+
+    #[test]
+    fn branch_names_are_encoded_for_the_path() {
+        assert_eq!(path_encode("feature/ENROLY-1_x.y"), "feature/ENROLY-1_x.y");
+        assert_eq!(path_encode("a#b?c d%"), "a%23b%3Fc%20d%25");
+        assert_eq!(path_encode("é"), "%C3%A9");
     }
 
     #[test]

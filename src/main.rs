@@ -105,7 +105,7 @@ impl State {
         if let Some(db) = &self.db
             && let Err(e) = f(db)
         {
-            eprintln!("junction: saving failed: {e}");
+            crate::log::error(format_args!("saving failed: {e}"));
         }
     }
 
@@ -310,9 +310,9 @@ fn init() -> State {
                     let (loaded, dropped) = Settings::parse(&json);
                     if !dropped.is_empty() {
                         // The next save writes defaults over these: keep what was stored.
-                        eprintln!("junction: settings fields didn't read, using defaults: {}", dropped.join(", "));
+                        crate::log::error(format_args!("settings fields didn't read, using defaults: {}", dropped.join(", ")));
                         if let Err(e) = db.set_setting(settings::BACKUP_KEY, &json) {
-                            eprintln!("junction: backing up settings: {e}");
+                            crate::log::error(format_args!("backing up settings: {e}"));
                         }
                     }
                     s.settings = loaded;
@@ -1005,7 +1005,7 @@ fn main() {
     if !login::bundled()
         && let Err(e) = rune::set_app_icon(include_bytes!("../assets/icon.svg"))
     {
-        eprintln!("junction: app icon: {e}");
+        crate::log::error(format_args!("app icon: {e}"));
     }
 
     main_app.run();

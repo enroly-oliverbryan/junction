@@ -142,7 +142,7 @@ mod keychain {
         let bytes = found.secret().to_vec();
         write_item(service, found.account(), &bytes)?;
         if let Err(e) = old.delete(service) {
-            eprintln!("junction: removing the old Keychain item {service}: {e}");
+            crate::log::error(format_args!("removing the old Keychain item {service}: {e}"));
         }
         Ok(Some(bytes))
     }
@@ -155,7 +155,10 @@ mod keychain {
 }
 
 pub fn open_browser(url: &str) -> Result<(), Error> {
-    std::process::Command::new("open").arg(url).status()?;
+    let status = std::process::Command::new("/usr/bin/open").arg(url).status()?;
+    if !status.success() {
+        return Err(format!("couldn't open the browser ({status})").into());
+    }
     Ok(())
 }
 

@@ -51,10 +51,31 @@ impl Store {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Store> {
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA busy_timeout = 2000;
-             CREATE TABLE IF NOT EXISTS tickets (
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 2000;")?;
+        let mut store = Store { conn };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Brings the schema up to `MIGRATIONS.len()`, recorded in `PRAGMA user_version`: each step
+    /// runs once, in a transaction with the version bump. A database from a newer Junction is
+    /// left alone.
+    fn migrate(&mut self) -> rusqlite::Result<()> {
+        let version: usize = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(step)?;
+            tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+}
+
+/// The schema's steps, oldest first. Never edit or reorder one that shipped: add a step. The
+/// first is the schema from before versioning, so it's written to apply over it too.
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS tickets (
                  key        TEXT PRIMARY KEY,
                  data       TEXT NOT NULL,
                  fetched_at INTEGER NOT NULL
@@ -109,10 +130,9 @@ impl Store {
                  state       TEXT NOT NULL DEFAULT 'pending',
                  sha         TEXT
              );",
-        )?;
-        Ok(Store { conn })
-    }
+];
 
+impl Store {
     pub fn tickets(&self) -> rusqlite::Result<Vec<Ticket>> {
         let mut stmt = self.conn.prepare("SELECT data FROM tickets ORDER BY key")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -409,6 +429,25 @@ mod tests {
         s.settle_commit(b, &CommitState::Committed("1a2b3c4".into())).unwrap();
         s.settle_commit(d, &CommitState::Dismissed).unwrap();
         assert_eq!(s.pending_commits().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [c.id]);
+    }
+
+    #[test]
+    fn migrations_run_once_and_record_the_version() {
+        let mut s = Store::in_memory().unwrap();
+        let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0)).unwrap();
+        assert_eq!(version(&s), MIGRATIONS.len());
+        s.set_setting("kept", "yes").unwrap();
+        s.migrate().unwrap();
+        assert_eq!(s.setting("kept").unwrap().as_deref(), Some("yes"), "nothing ran again");
+    }
+
+    #[test]
+    fn a_database_from_before_versioning_migrates() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute("INSERT INTO settings (key, value) VALUES ('kept', 'yes')", []).unwrap();
+        let s = Store::init(conn).unwrap();
+        assert_eq!(s.setting("kept").unwrap().as_deref(), Some("yes"));
     }
 
     #[test]

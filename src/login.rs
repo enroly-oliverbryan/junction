@@ -17,10 +17,10 @@ pub fn menu_item(handle: AppHandle<State>) -> MenuItem<State> {
     let h = handle.clone();
     MenuItem::with_action("Open at Login", move |_: &mut State, _| {
         if let Err(e) = set_enabled(!enabled()) {
-            eprintln!("junction: open at login: {e}");
+            crate::log::error(format_args!("open at login: {e}"));
         }
         if let Err(e) = h.set_menu(crate::menu(h.clone())) {
-            eprintln!("junction: menu: {e:?}");
+            crate::log::error(format_args!("menu: {e:?}"));
         }
     })
     .id("open-at-login")

@@ -64,7 +64,7 @@ pub fn open(t: &Target, editor: Option<&str>) {
     let editor = editor.map(str::to_owned);
     let _ = std::thread::Builder::new().name("junction-open-editor".into()).spawn(move || {
         if let Err(e) = open_now(&t, editor.as_deref()) {
-            eprintln!("junction: opening {}: {e}", t.path.display());
+            crate::log::error(format_args!("opening {}: {e}", t.path.display()));
         }
     });
 }

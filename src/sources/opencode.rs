@@ -200,6 +200,26 @@ pub struct Created {
     pub server: Server,
     pub session: AgentSession,
     pub prompt: FirstPrompt,
+    /// The worktree made for it, as (project id, directory): removed if the start goes no further.
+    pub worktree: Option<(String, String)>,
+}
+
+impl Created {
+    /// Undoes the start: the session goes, and the worktree made for it.
+    pub fn discard(&self) {
+        if let Err(e) = self.server.delete_session(&self.session.id) {
+            crate::log::error(format_args!("removing unrecorded session {}: {e}", self.session.id));
+        }
+        if let Some((project, dir)) = &self.worktree {
+            remove_worktree(&self.server, project, dir);
+        }
+    }
+}
+
+fn remove_worktree(server: &Server, project: &str, dir: &str) {
+    if let Err(e) = server.remove_worktree(project, dir) {
+        crate::log::error(format_args!("removing the worktree {dir}: {e}"));
+    }
 }
 
 /// The service as a client, and its host (the session's service identity).
@@ -221,19 +241,27 @@ pub(crate) fn connect() -> Result<(Server, String), String> {
 /// worktree waits for the project's setup script, up to ten minutes.
 pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
     let (server, service) = connect()?;
-    let directory = if req.worktree {
+    let worktree = if req.worktree {
         let location = server.resolve_location(&req.checkout.path).map_err(|e| format!("opening {}: {e}", req.checkout.path))?;
-        server.create_worktree(&location.project_id, &location.directory, None).map_err(|e| format!("making a worktree: {e}"))?
+        let dir = server.create_worktree(&location.project_id, &location.directory, None).map_err(|e| format!("making a worktree: {e}"))?;
+        Some((location.project_id, dir))
     } else {
-        req.checkout.path.clone()
+        None
     };
+    let directory = worktree.as_ref().map_or_else(|| req.checkout.path.clone(), |(_, dir)| dir.clone());
     let id = session_id();
     let model = req.model.as_ref().map(|m| ModelRef { id: m.id.clone(), provider: m.provider.clone(), variant: String::new() });
-    server.create_session_as(&id, &directory, None, model.as_ref()).map_err(|e| format!("creating the session: {e}"))?;
+    if let Err(e) = server.create_session_as(&id, &directory, None, model.as_ref()) {
+        // A worktree no session works in would be left behind.
+        if let Some((project, dir)) = &worktree {
+            remove_worktree(&server, project, dir);
+        }
+        return Err(format!("creating the session: {e}"));
+    }
     let title = format!("{}: {}", req.ticket.key, req.ticket.summary);
     // The title is for finding it in OpenCode's own lists; a session without one still works.
     if let Err(e) = server.rename_session(&id, &title) {
-        eprintln!("junction: naming session {id}: {e}");
+        crate::log::error(format_args!("naming session {id}: {e}"));
     }
     let session = AgentSession {
         id,
@@ -248,7 +276,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         error: None,
     };
     let prompt = FirstPrompt { text: ticket_prompt(&req.ticket, &req.checkout, &directory, req.worktree, &req.instructions), message_id: message_id() };
-    Ok(Created { server, session, prompt })
+    Ok(Created { server, session, prompt, worktree })
 }
 
 /// The service's sessions someone could connect to a ticket: top-level and not archived, most
@@ -257,7 +285,7 @@ pub fn sessions() -> Result<Vec<SessionInfo>, String> {
     let (server, _) = connect()?;
     let v = server.get("/api/session?limit=200&order=desc").map_err(|e| format!("listing sessions: {e}"))?;
     let mut list: Vec<SessionInfo> = parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && s.archived.is_none()).collect();
-    list.sort_by(|a, b| b.updated.cmp(&a.updated));
+    list.sort_by_key(|s| std::cmp::Reverse(s.updated));
     Ok(list)
 }
 

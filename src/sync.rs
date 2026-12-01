@@ -741,9 +741,7 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
     };
     if let Err(e) = store.add_agent_session(&created.session, &created.prompt) {
         // Unrecorded, it would run where Junction can't find it again.
-        if let Err(del) = created.server.delete_session(&created.session.id) {
-            eprintln!("junction: removing unrecorded session {}: {del}", created.session.id);
-        }
+        created.discard();
         return failed(format!("recording the session: {e}"));
     }
     emit_sessions(&store, emit);
@@ -754,10 +752,10 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
 fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
     let store = match store {
         Ok(s) => s,
-        Err(e) => return eprintln!("junction: resending to {session}: {e}"),
+        Err(e) => return crate::log::error(format_args!("resending to {session}: {e}")),
     };
     if let Err(e) = store.clear_first_prompt_error(session) {
-        eprintln!("junction: store write failed: {e}");
+        crate::log::error(format_args!("store write failed: {e}"));
     }
     let sent = match store.first_prompt(session) {
         Ok(Some(prompt)) => opencode::resend_first(session, &prompt),
@@ -784,7 +782,7 @@ fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session:
 fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent: Result<(), String>) {
     let error = sent.err();
     if let Err(e) = store.first_prompt_result(session, error.as_deref(), chrono::Utc::now().timestamp()) {
-        eprintln!("junction: store write failed: {e}");
+        crate::log::error(format_args!("store write failed: {e}"));
     }
     emit_sessions(store, emit);
 }
@@ -836,7 +834,7 @@ fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {
             *seq += 1;
             emit(Event::AgentSessions { seq: *seq, sessions });
         }
-        Err(e) => eprintln!("junction: reading agent sessions: {e}"),
+        Err(e) => crate::log::error(format_args!("reading agent sessions: {e}")),
     }
 }
 

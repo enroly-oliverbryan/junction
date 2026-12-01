@@ -315,6 +315,14 @@ fn spend_percent(rl: &Value) -> Option<f64> {
         .or_else(|| extra["utilization"].as_f64().filter(|u| *u >= 0.0).map(|u| u.clamp(0.0, 100.0)))
 }
 
+/// A JSON-RPC response's result, or its error. `"error": null` beside a result is no error.
+fn rpc_result(r: &Value) -> Result<Value, String> {
+    match r.get("error").filter(|e| !e.is_null()) {
+        Some(e) => Err(format!("Codex could not read usage (JSON-RPC {}): {}", e["code"], e["message"].as_str().unwrap_or(""))),
+        None => Ok(r["result"].clone()),
+    }
+}
+
 /// Codex's app server, initialised as T3 initialises it (`buildCodexInitializeParams`).
 fn codex(cli: &Path, now: i64) -> Result<Limits, String> {
     let mut cmd = shell_env::command(cli);
@@ -323,10 +331,7 @@ fn codex(cli: &Path, now: i64) -> Result<Limits, String> {
     let call = |p: &mut Lines, id: u64, method: &str, params: Value| -> Result<Value, String> {
         p.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         let r = p.until(|v| v["id"] == id)?;
-        match r.get("error") {
-            Some(e) => Err(format!("Codex could not read usage (JSON-RPC {}): {}", e["code"], e["message"].as_str().unwrap_or(""))),
-            None => Ok(r["result"].clone()),
-        }
+        rpc_result(&r)
     };
     let version = env!("CARGO_PKG_VERSION");
     let init = json!({"clientInfo": {"name": "junction", "title": "Junction", "version": version}, "capabilities": {"experimentalApi": true}});
@@ -406,6 +411,14 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_796_050_000_000;
+
+    #[test]
+    fn a_null_error_beside_a_result_is_no_error() {
+        assert_eq!(rpc_result(&json!({"id": 1, "result": {"ok": true}, "error": null})), Ok(json!({"ok": true})));
+        assert_eq!(rpc_result(&json!({"id": 1, "result": 2})), Ok(json!(2)));
+        let e = rpc_result(&json!({"id": 1, "error": {"code": -32600, "message": "nope"}})).unwrap_err();
+        assert!(e.contains("-32600") && e.contains("nope"), "{e}");
+    }
 
     #[test]
     fn claudes_answer_gives_its_session_weekly_and_a_models_weekly_window() {

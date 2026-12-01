@@ -34,6 +34,8 @@ const RETRY_EVERY: Duration = Duration::from_secs(5);
 const REDISCOVER_AFTER: u32 = 3;
 /// Messages read into a transcript: the newest ones.
 const TRANSCRIPT_PAGE: usize = 80;
+/// Levels of subagents under a root a read goes down.
+const FAMILY_DEPTH: usize = 4;
 
 /// One watched session as the UI shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,7 +174,7 @@ pub fn spawn(emit: impl Fn(LiveEvent) + Send + 'static) -> Handle {
     let stream_tx = tx.clone();
     let spawned = std::thread::Builder::new().name("junction-opencode-live".into()).spawn(move || Runner::new(stream_tx, Box::new(emit)).run(rx));
     if let Err(e) = spawned {
-        eprintln!("junction: opencode live thread: {e}");
+        crate::log::error(format_args!("opencode live thread: {e}"));
     }
     Handle { tx }
 }
@@ -286,8 +288,9 @@ impl Live {
     }
 
     /// What a read of one root found: its info, subagents and the family's requests (per
-    /// session; a session whose read failed keeps what it had).
-    pub fn refreshed(&mut self, root: &str, info: Option<SessionInfo>, children: Vec<String>, pending: Vec<(String, Vec<Pending>)>) {
+    /// session; a session whose read failed keeps what it had). `complete`: every read worked,
+    /// so a family member's request from a session not read is gone too.
+    pub fn refreshed(&mut self, root: &str, info: Option<SessionInfo>, children: Vec<String>, pending: Vec<(String, Vec<Pending>)>, complete: bool) {
         if !self.roots.iter().any(|r| r == root) {
             return;
         }
@@ -296,6 +299,10 @@ impl Live {
         }
         for c in children {
             self.root_of.insert(c, root.to_owned());
+        }
+        if complete {
+            let (root_of, read) = (&self.root_of, &pending);
+            self.pending.retain(|p| root_of.get(p.session()).is_none_or(|r| r != root) || read.iter().any(|(s, _)| s == p.session()));
         }
         for (session, list) in pending {
             self.pending.retain(|p| p.session() != session);
@@ -529,7 +536,7 @@ impl Runner {
             }
         });
         if let Err(e) = spawned {
-            eprintln!("junction: suggest_commit thread: {e}");
+            crate::log::error(format_args!("suggest_commit thread: {e}"));
         }
     }
 
@@ -636,11 +643,11 @@ impl Runner {
                         let _ = tx.send(Msg::Suggested { session, idle, text });
                     }
                 }
-                Err(e) => eprintln!("junction: suggesting {session}'s next prompt: {e}"),
+                Err(e) => crate::log::error(format_args!("suggesting {session}'s next prompt: {e}")),
             }
         });
         if let Err(e) = spawned {
-            eprintln!("junction: suggestion thread: {e}");
+            crate::log::error(format_args!("suggestion thread: {e}"));
         }
     }
 
@@ -655,26 +662,48 @@ impl Runner {
                 let map = v.get("data").unwrap_or(&v);
                 self.live.set_running(map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect());
             }
-            Err(e) => eprintln!("junction: opencode active sessions: {e}"),
+            Err(e) => crate::log::error(format_args!("opencode active sessions: {e}")),
         }
         self.dirty = true;
         self.read_transcript();
     }
 
-    /// One root: its info, subagents and the family's pending requests.
+    /// One root: its info, its subagents and theirs (down `FAMILY_DEPTH` levels), and the
+    /// family's pending requests. A request from a subagent's subagent answered while the stream
+    /// was down goes too.
     fn refresh(&mut self, root: &str) {
         let Some(server) = &self.server else { return };
         let info = server.get(&format!("/api/session/{root}")).ok().map(|v| parse_session(v.get("data").unwrap_or(&v)));
-        let children: Vec<String> = server.children(root).map(|c| c.into_iter().map(|s| s.id).collect()).unwrap_or_default();
+        let mut family: Vec<String> = Vec::new();
+        let mut level = vec![root.to_owned()];
+        // Every level read: a session of the family that wasn't found is gone.
+        let mut complete = true;
+        for _ in 0..FAMILY_DEPTH {
+            let mut next = Vec::new();
+            for parent in &level {
+                match server.children(parent) {
+                    Ok(c) => next.extend(c.into_iter().map(|s| s.id).filter(|id| *id != root && !family.contains(id))),
+                    Err(_) => complete = false,
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            family.extend(next.iter().cloned());
+            level = next;
+        }
         let mut pending = Vec::new();
-        for session in std::iter::once(root.to_owned()).chain(children.iter().cloned()) {
+        for session in std::iter::once(root.to_owned()).chain(family.iter().cloned()) {
             // Either read failing keeps what the session had: never prune on an error.
-            if let (Ok(mut permissions), Ok(forms)) = (server.pending_permissions(&session), server.pending_forms(&session)) {
-                permissions.extend(forms);
-                pending.push((session, permissions));
+            match (server.pending_permissions(&session), server.pending_forms(&session)) {
+                (Ok(mut permissions), Ok(forms)) => {
+                    permissions.extend(forms);
+                    pending.push((session, permissions));
+                }
+                _ => complete = false,
             }
         }
-        self.live.refreshed(root, info, children, pending);
+        self.live.refreshed(root, info, family, pending, complete);
         self.dirty = true;
     }
 
@@ -909,11 +938,11 @@ mod tests {
         let (changed, ended) = l.apply("session.execution.succeeded", &json!({"sessionID": "ses_root"}));
         assert!(changed);
         assert_eq!(ended.as_deref(), Some("ses_root"), "reads the root again");
-        l.refreshed("ses_root", Some(info("succeeded", 10, None)), vec![], vec![]);
+        l.refreshed("ses_root", Some(info("succeeded", 10, None)), vec![], vec![], false);
         assert_eq!(l.state("ses_root"), SessionState::Finished);
-        l.refreshed("ses_root", Some(info("succeeded", 10, Some(10))), vec![], vec![]);
+        l.refreshed("ses_root", Some(info("succeeded", 10, Some(10))), vec![], vec![], false);
         assert_eq!(l.state("ses_root"), SessionState::Idle);
-        l.refreshed("ses_root", Some(info("failed", 20, Some(10))), vec![], vec![]);
+        l.refreshed("ses_root", Some(info("failed", 20, Some(10))), vec![], vec![], false);
         assert_eq!(l.state("ses_root"), SessionState::Failed);
     }
 
@@ -957,13 +986,25 @@ mod tests {
         let mut l = live();
         l.apply("permission.asked", &json!({"id": "per_old", "sessionID": "ses_root", "action": "edit"}));
         let fresh = parse_permission(&json!({"id": "per_new", "sessionID": "ses_root", "action": "bash"})).unwrap();
-        l.refreshed("ses_root", None, vec!["ses_child".into()], vec![("ses_root".into(), vec![fresh])]);
+        l.refreshed("ses_root", None, vec!["ses_child".into()], vec![("ses_root".into(), vec![fresh])], false);
         let ids: Vec<String> = l.snapshot()[0].pending.iter().map(|p| p.id().to_owned()).collect();
         assert_eq!(ids, ["per_new"]);
         l.set_running(vec!["ses_child".into(), "ses_unrelated".into()]);
         assert_eq!(l.state("ses_root"), SessionState::WaitingApproval);
-        l.refreshed("ses_root", None, vec![], vec![("ses_root".into(), vec![])]);
+        l.refreshed("ses_root", None, vec![], vec![("ses_root".into(), vec![])], false);
         assert_eq!(l.state("ses_root"), SessionState::Running, "its subagent runs");
+    }
+
+    #[test]
+    fn a_complete_read_drops_a_gone_subagents_requests() {
+        let mut l = live();
+        l.refreshed("ses_root", None, vec!["ses_child".into(), "ses_grandchild".into()], vec![], false);
+        l.apply("permission.asked", &json!({"id": "per_deep", "sessionID": "ses_grandchild", "action": "bash"}));
+        assert_eq!(l.state("ses_root"), SessionState::WaitingApproval);
+        l.refreshed("ses_root", None, vec![], vec![("ses_root".into(), vec![])], false);
+        assert_eq!(l.state("ses_root"), SessionState::WaitingApproval, "an incomplete read keeps it");
+        l.refreshed("ses_root", None, vec!["ses_child".into(), "ses_grandchild".into()], vec![("ses_root".into(), vec![]), ("ses_child".into(), vec![]), ("ses_grandchild".into(), vec![])], true);
+        assert_eq!(l.state("ses_root"), SessionState::Idle, "answered while the stream was down");
     }
 
     /// Watches and focuses a fresh, unprompted session in this repository (no agent runs), then

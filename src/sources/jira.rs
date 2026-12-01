@@ -25,6 +25,10 @@ const SCOPES: &[&str] =
     &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface"];
 /// The custom field Jira's "Flag" action sets. Its id differs per site, so it's found by name.
 const FLAGGED_NAME: &str = "Flagged";
+/// Ticket keys from pull requests the board's JQL names at most (`key in (...)`).
+const MAX_INVOLVED: usize = 100;
+/// Tickets the board reads at most.
+const MAX_TICKETS: usize = 1000;
 /// How long one MCP tool call gets.
 const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -36,11 +40,14 @@ pub fn jql(project: &str, sprints: bool, involved: &[String]) -> String {
     let who = if involved.is_empty() {
         "assignee = currentUser()".to_string()
     } else {
-        format!("(assignee = currentUser() OR key in ({}))", involved.iter().take(100).cloned().collect::<Vec<_>>().join(", "))
+        if involved.len() > MAX_INVOLVED {
+            crate::log::error(format_args!("{} tickets named by pull requests; the board asks Jira for the first {MAX_INVOLVED}", involved.len()));
+        }
+        format!("(assignee = currentUser() OR key in ({}))", involved.iter().take(MAX_INVOLVED).cloned().collect::<Vec<_>>().join(", "))
     };
     let sprint = if sprints { " AND sprint in openSprints()" } else { "" };
     format!(
-        "project = {project}{sprint} AND {who} \
+        "project = \"{project}\"{sprint} AND {who} \
          AND (statusCategory != Done OR statusCategoryChangedDate >= startOfDay()) ORDER BY updated DESC"
     )
 }
@@ -96,7 +103,8 @@ fn store_err(e: impl std::fmt::Display) -> AuthError {
 impl CredentialStore for KeychainStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         let bytes = oauth::read_secret(KEYCHAIN_SERVICE).map_err(store_err)?;
-        Ok(bytes.and_then(|b| serde_json::from_slice(&b).ok()))
+        // Unreadable credentials say so: read as none, they'd look like a sign-out.
+        bytes.map(|b| serde_json::from_slice(&b).map_err(|e| store_err(format!("the stored Jira sign-in doesn't read ({e}): sign in again")))).transpose()
     }
 
     async fn save(&self, creds: StoredCredentials) -> Result<(), AuthError> {
@@ -197,8 +205,12 @@ impl Jira {
             let (tickets, next) = parse_search(&page, &site.url, &self.me)?;
             out.extend(tickets);
             match next {
-                Some(t) if out.len() < 1000 => page_token = Some(t),
-                _ => return Ok(out),
+                Some(t) if out.len() < MAX_TICKETS => page_token = Some(t),
+                Some(_) => {
+                    crate::log::error(format_args!("the board's Jira search has more than {MAX_TICKETS} tickets; showing the first {MAX_TICKETS}"));
+                    return Ok(out);
+                }
+                None => return Ok(out),
             }
         }
     }
@@ -216,7 +228,7 @@ impl Jira {
         let page = call(
             &self.mcp,
             "searchJiraIssuesUsingJql",
-            json!({ "cloudId": site.cloud_id, "jql": format!("project = {project} ORDER BY updated DESC"), "maxResults": 1, "view": "evidence" }),
+            json!({ "cloudId": site.cloud_id, "jql": format!("project = \"{project}\" ORDER BY updated DESC"), "maxResults": 1, "view": "evidence" }),
         )
         .await?;
         let id = flagged_id(&page);
@@ -343,9 +355,9 @@ mod tests {
 
     #[test]
     fn jql_follows_project_and_board_type() {
-        assert!(jql("ENROLY", true, &[]).starts_with("project = ENROLY AND sprint in openSprints() AND"));
+        assert!(jql("ENROLY", true, &[]).starts_with("project = \"ENROLY\" AND sprint in openSprints() AND"));
         let kanban = jql("ABC", false, &[]);
-        assert!(kanban.starts_with("project = ABC AND assignee"));
+        assert!(kanban.starts_with("project = \"ABC\" AND assignee"));
         assert!(!kanban.contains("sprint"));
     }
 

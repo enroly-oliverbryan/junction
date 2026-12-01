@@ -121,7 +121,7 @@ impl Calendar {
         let code = oauth::query_param(&callback, "code").ok_or("sign-in returned no code")?;
 
         let http = super::http();
-        let res: Value = http
+        let res = http
             .post(TOKEN_URL)
             .form(&[
                 ("client_id", client.id.as_str()),
@@ -132,9 +132,8 @@ impl Calendar {
                 ("redirect_uri", redirect.as_str()),
             ])
             .send()
-            .await?
-            .json()
             .await?;
+        let res = token_response(res).await?;
         let refresh_token = res["refresh_token"].as_str().ok_or_else(|| token_error(&res))?.to_string();
         oauth::write_secret(KEYCHAIN_SERVICE, "oauth", serde_json::json!({ "refresh_token": refresh_token }).to_string().as_bytes())?;
         let access = access_from(&res);
@@ -148,7 +147,7 @@ impl Calendar {
         {
             return Ok(token.clone());
         }
-        let res: Value = self
+        let res = self
             .http
             .post(TOKEN_URL)
             .form(&[
@@ -158,9 +157,8 @@ impl Calendar {
                 ("grant_type", "refresh_token"),
             ])
             .send()
-            .await?
-            .json()
             .await?;
+        let res = token_response(res).await?;
         self.access = access_from(&res);
         self.access.as_ref().map(|(t, _)| t.clone()).ok_or_else(|| token_error(&res))
     }
@@ -169,28 +167,45 @@ impl Calendar {
     pub async fn today(&mut self) -> Result<Vec<CalEvent>, Error> {
         let token = self.access_token().await?;
         let (start, end) = local_day(Local::now().date_naive());
-        let res = self
-            .http
-            .get("https://www.googleapis.com/calendar/v3/calendars/primary/events")
-            .bearer_auth(token)
-            .query(&[
+        let mut events = Vec::new();
+        let mut page: Option<String> = None;
+        // A day rarely needs a second page of 100; five is plenty.
+        for _ in 0..5 {
+            let mut query = vec![
                 ("timeMin", start.to_rfc3339()),
                 ("timeMax", end.to_rfc3339()),
                 ("singleEvents", "true".into()),
                 ("orderBy", "startTime".into()),
                 ("maxResults", "100".into()),
-            ])
-            .send()
-            .await?;
-        let status = res.status();
-        let v: Value = res.json().await?;
-        if !status.is_success() {
-            // A revoked grant shows up here as 401; the next sync refreshes the access token.
-            self.access = None;
-            return Err(format!("HTTP {status}: {}", v["error"]["message"].as_str().unwrap_or("")).into());
+            ];
+            if let Some(p) = page.take() {
+                query.push(("pageToken", p));
+            }
+            let res = self.http.get("https://www.googleapis.com/calendar/v3/calendars/primary/events").bearer_auth(&token).query(&query).send().await?;
+            let status = res.status();
+            let body = res.text().await?;
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            if !status.is_success() {
+                // A revoked grant shows up here as 401; the next sync refreshes the access token.
+                self.access = None;
+                return Err(format!("HTTP {status}: {}", v["error"]["message"].as_str().unwrap_or("")).into());
+            }
+            events.extend(parse_events(&v));
+            match v["nextPageToken"].as_str() {
+                Some(t) => page = Some(t.to_owned()),
+                None => break,
+            }
         }
-        Ok(parse_events(&v))
+        Ok(events)
     }
+}
+
+/// A token endpoint's answer as JSON. Google answers errors as JSON too (`token_error` reads
+/// them); anything else (a proxy's HTML page) says its status instead of a parse error.
+async fn token_response(res: reqwest::Response) -> Result<Value, Error> {
+    let status = res.status();
+    let body = res.text().await?;
+    serde_json::from_str(&body).map_err(|_| format!("Google's token endpoint answered HTTP {status} without JSON").into())
 }
 
 fn access_from(res: &Value) -> Option<(String, i64)> {

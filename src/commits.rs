@@ -103,7 +103,7 @@ impl State {
         if let Some(db) = &self.db {
             match db.add_commit(&c) {
                 Ok(id) => c.id = id,
-                Err(e) => eprintln!("junction: saving a commit suggestion: {e}"),
+                Err(e) => crate::log::error(format_args!("saving a commit suggestion: {e}")),
             }
         }
         // Unrecorded, it takes a negative id the database's never reaches.

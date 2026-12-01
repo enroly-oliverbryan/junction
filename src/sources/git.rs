@@ -136,7 +136,7 @@ fn unstage(dir: &Path, files: &[String]) {
     let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
     let args: &[&str] = if born { &["reset", "-q", "--"] } else { &["rm", "-q", "-r", "--cached", "--ignore-unmatch", "--"] };
     if let Err(e) = run(dir, &with(args, files), &[], None) {
-        eprintln!("junction: unstaging after a failed commit: {e}");
+        crate::log::error(format_args!("unstaging after a failed commit: {e}"));
     }
 }
 
@@ -148,9 +148,21 @@ pub fn write_diff(dir: &Path, files: &[String], name: &str) -> Result<PathBuf, S
     }
     let out = std::env::temp_dir().join("junction-diffs");
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    remove_old_diffs(&out);
     let path = out.join(format!("{name}.diff"));
     std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// Diffs written over a day ago: an editor has long read them.
+fn remove_old_diffs(dir: &Path) {
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+        if old && entry.path().extension().is_some_and(|e| e == "diff") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn with<'a>(args: &[&'a str], files: &'a [String]) -> Vec<&'a str> {

@@ -7,7 +7,7 @@
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::opencode::{Status, check};
@@ -23,7 +23,6 @@ pub fn log_path() -> PathBuf {
 
 /// Starts the service and waits until it answers. Blocking (seconds): run it off the UI thread.
 pub fn start() -> Result<Status, String> {
-    let env = shell_env::login_env().cloned();
     let installs = [".opencode/bin/opencode", ".bun/bin/opencode", ".local/bin/opencode"];
     let cli = shell_env::find_cli("opencode", shell_env::path().as_deref(), &installs).ok_or("the opencode CLI isn't installed (looked on PATH and in ~/.opencode/bin)")?;
     let log = log_path();
@@ -31,14 +30,10 @@ pub fn start() -> Result<Status, String> {
         let _ = std::fs::create_dir_all(dir);
     }
     let stderr = std::fs::File::create(&log).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
-    let mut cmd = Command::new(&cli);
-    cmd.args(["serve", "--service"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr).current_dir(home());
-    if let Some(mut env) = env {
-        // Junction's own say over where OpenCode keeps its state wins: `check` finds the
-        // registration under Junction's `XDG_STATE_HOME`, so the service must write it there.
-        env.extend(std::env::vars().filter(|(k, _)| k.starts_with("XDG_") || k.starts_with("OPENCODE_")));
-        cmd.env_clear().envs(env);
-    }
+    // The login shell's environment, with Junction's own `XDG_*` and `OPENCODE_*` on top: `check`
+    // finds the registration under Junction's `XDG_STATE_HOME`, so the service must write it there.
+    let mut cmd = shell_env::command(&cli);
+    cmd.args(["serve", "--service"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
     // Its own process group: Junction quitting (or a signal to it) doesn't take the service down.
     let mut child = cmd.process_group(0).spawn().map_err(|e| format!("running {}: {e}", cli.display()))?;
     let deadline = Instant::now() + START_TIMEOUT;
@@ -55,6 +50,8 @@ pub fn start() -> Result<Status, String> {
             return Err(if why.is_empty() { format!("it exited ({exit})") } else { format!("it exited ({exit}): {why}") });
         }
         if Instant::now() >= deadline {
+            // A half-started service would hold its port against the next try.
+            let _ = child.kill();
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
@@ -98,7 +95,7 @@ mod tests {
         println!("{status:?} after {:?}", started.elapsed());
         let svc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(std::path::Path::new(&state).join("opencode/service.json")).unwrap()).unwrap();
         let pid = svc["pid"].as_i64().unwrap();
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
         assert!(matches!(status, Ok(Status::Connected { .. })), "{status:?}");
         let log = std::fs::read_to_string(log_path()).unwrap_or_default();
         println!("log: {} lines", log.lines().count());

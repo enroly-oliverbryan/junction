@@ -29,9 +29,12 @@ pub fn login_env() -> Option<&'static HashMap<String, String>> {
     .as_ref()
 }
 
+/// Printed before `env -0`, so what a profile prints to stdout first is told apart.
+const MARKER: &str = "__JUNCTION_ENV__";
+
 fn shell_env(shell: &str, mode: &str) -> Option<HashMap<String, String>> {
     let mut child = Command::new(shell)
-        .args([mode, "-c", "env -0"])
+        .args([mode, "-c", &format!("printf '\\0{MARKER}\\0'; env -0")])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -47,16 +50,23 @@ fn shell_env(shell: &str, mode: &str) -> Option<HashMap<String, String>> {
         let _ = tx.send(buf);
     });
     let Ok(buf) = rx.recv_timeout(SHELL_TIMEOUT) else {
+        // The whole group (it's the shell's own): something the profile started may hold the
+        // pipe open after the shell goes.
+        let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).status();
         let _ = child.kill();
         let _ = child.wait();
         return None;
     };
     let ok = child.wait().is_ok_and(|s| s.success());
-    let env: HashMap<String, String> = String::from_utf8_lossy(&buf)
-        .split('\0')
-        .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
-        .collect();
+    let env = parse_env(&String::from_utf8_lossy(&buf));
     (ok && env.contains_key("PATH")).then_some(env)
+}
+
+/// `env -0`'s output after the marker (anything a profile printed before it is dropped).
+fn parse_env(out: &str) -> HashMap<String, String> {
+    let marker = format!("\0{MARKER}\0");
+    let env = out.split_once(&marker).map_or(out, |(_, env)| env);
+    env.split('\0').filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned()))).collect()
 }
 
 /// The login shell's PATH, else Junction's own.
@@ -73,12 +83,14 @@ pub fn find_cli(name: &str, path: Option<&str>, installs: &[&str]) -> Option<Pat
     on_path.chain(installs).chain(system).find(|p| p.is_file())
 }
 
-/// `cli` run from home with the login shell's environment (when it answered).
+/// `cli` run from home with the login shell's environment (when it answered), and Junction's own
+/// `XDG_*` and `OPENCODE_*` on top: where OpenCode keeps its state is Junction's to say, so the
+/// CLIs it runs find the same service it does.
 pub fn command(cli: &Path) -> Command {
     let mut cmd = Command::new(cli);
     cmd.current_dir(home());
     if let Some(env) = login_env() {
-        cmd.env_clear().envs(env);
+        cmd.env_clear().envs(env).envs(std::env::vars().filter(|(k, _)| k.starts_with("XDG_") || k.starts_with("OPENCODE_")));
     }
     cmd
 }
@@ -95,6 +107,15 @@ mod tests {
         let found = find_cli("opencode", Some(&format!("/nowhere:{}", dir.display())), &[]);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, Some(dir.join("opencode")));
+    }
+
+    #[test]
+    fn what_a_profile_prints_first_is_dropped() {
+        let out = format!("Welcome!\nlast login\0{MARKER}\0PATH=/bin\0HOME=/Users/sam\0");
+        let env = parse_env(&out);
+        assert_eq!(env.get("PATH").map(String::as_str), Some("/bin"));
+        assert_eq!(env.len(), 2);
+        assert_eq!(parse_env("PATH=/bin\0").get("PATH").map(String::as_str), Some("/bin"), "no marker: all of it");
     }
 
     /// Reads this Mac's login shell: `cargo test login_shell -- --ignored --nocapture`.
