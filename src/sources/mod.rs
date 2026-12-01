@@ -12,3 +12,24 @@ pub mod opencode_live;
 pub mod opencode_service;
 pub mod shell_env;
 pub mod usage;
+
+use std::time::Duration;
+
+/// How long a connection to a source gets to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one request to GitHub or Google gets, start to finish.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a streamed response (Atlassian's MCP) may go quiet.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The HTTP client for one-shot requests: no request outlives `REQUEST_TIMEOUT`, so a stalled
+/// one can't hold up a sync.
+pub fn http() -> reqwest::Client {
+    reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).timeout(REQUEST_TIMEOUT).build().unwrap_or_default()
+}
+
+/// The HTTP client for a streamed session (MCP over streamable HTTP): no total deadline, which
+/// would cut a long-lived stream, but a quiet one times out.
+pub fn http_streaming() -> reqwest::Client {
+    reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).read_timeout(READ_TIMEOUT).build().unwrap_or_default()
+}

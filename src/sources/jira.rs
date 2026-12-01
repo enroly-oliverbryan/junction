@@ -25,6 +25,8 @@ const SCOPES: &[&str] =
     &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface"];
 /// The custom field Jira's "Flag" action sets. Its id differs per site, so it's found by name.
 const FLAGGED_NAME: &str = "Flagged";
+/// How long one MCP tool call gets.
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What the board shows: tickets in the project (its open sprints, for a Scrum board) assigned to
 /// me, or named by a pull request I'm involved in, that aren't done (or went done today). Keys
@@ -147,7 +149,7 @@ pub struct Jira {
 
 impl Jira {
     pub async fn connect(session: AuthorizationManager) -> Result<Jira, Error> {
-        let client = AuthClient::new(reqwest::Client::default(), session);
+        let client = AuthClient::new(super::http_streaming(), session);
         let transport =
             StreamableHttpClientTransport::with_client(client, StreamableHttpClientTransportConfig::with_uri(MCP_URL));
         let mcp = ().serve(transport).await?;
@@ -231,12 +233,16 @@ pub fn flagged_id(page: &Value) -> Option<String> {
 /// Calls a tool and parses its first text block as JSON.
 async fn call(mcp: &RunningService<RoleClient, ()>, name: &'static str, args: Value) -> Result<Value, Error> {
     let params = CallToolRequestParams::new(name).with_arguments(args.as_object().cloned().unwrap_or_default());
-    let res = mcp.call_tool(params).await?;
-    let text = res.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
+    let res = tokio::time::timeout(CALL_TIMEOUT, mcp.call_tool(params))
+        .await
+        .map_err(|_| format!("{name} didn't answer within {}s", CALL_TIMEOUT.as_secs()))??;
+    let text = res.content.iter().find_map(|c| c.as_text()).map(|t| t.text.clone());
     if res.is_error == Some(true) {
+        let text = text.unwrap_or_default();
         return Err(format!("{name}: {}", text.chars().take(200).collect::<String>()).into());
     }
-    Ok(serde_json::from_str(&text)?)
+    let text = text.ok_or_else(|| format!("{name} answered with no text"))?;
+    Ok(serde_json::from_str(&text).map_err(|e| format!("{name} answered with unreadable JSON: {e}"))?)
 }
 
 /// One page of `searchJiraIssuesUsingJql` into tickets, plus the next page's token.

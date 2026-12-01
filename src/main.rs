@@ -10,6 +10,7 @@ mod composer;
 mod editor;
 mod fonts;
 mod history;
+mod log;
 mod login;
 mod model;
 mod notifications;

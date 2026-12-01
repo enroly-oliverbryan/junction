@@ -1,6 +1,11 @@
 //! The sync worker: one background thread with its own tokio runtime. It runs the sources on a
 //! schedule or when asked, writes to the store, and reports to the UI through a channel drained
 //! in `poll`.
+//!
+//! The worker's loop never waits on the network: each source's sync (and sign-in, which can wait
+//! minutes on the browser) runs as its own task that hands back its client and outcome
+//! (`Done`), and blocking work goes to the blocking pool or a thread. So a slow Jira fetch
+//! doesn't hold up GitHub, a chat send or a Settings change.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -35,7 +40,7 @@ pub enum Command {
     /// Run the browser sign-in for a source (Jira or Calendar).
     SignIn(Source),
     /// The settings changed: refetch whatever they affect.
-    Settings(Settings),
+    Settings(Box<Settings>),
     /// List the accounts `gh` is logged in to (answered with `Event::GhAccounts`).
     GhAccounts,
     /// Probe the OpenCode service now (answered with `Event::OpenCode`).
@@ -140,22 +145,33 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
     std::thread::Builder::new()
         .name("junction-sync".into())
         .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+            // Two workers: a source's task that blocks briefly (a Keychain read in rmcp's
+            // credential store) doesn't hold up the others.
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("junction-sync-rt")
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
             let involved = involved_keys(&store.prs().unwrap_or_default());
+            let (done_tx, done_rx) = unbounded_channel();
             let worker = Worker {
                 store,
-                out: ev_tx,
-                wake,
+                emit: Emit { out: ev_tx, wake },
                 settings,
-                jira: None,
-                github: None,
-                calendar: None,
+                done: done_tx,
+                jira: Slot::default(),
+                github: Slot::default(),
+                calendar: Slot::default(),
+                probe: Slot::default(),
+                jira_sign_in: false,
+                jira_signing_in: false,
                 involved,
                 live: None,
                 service_starting: Arc::new(AtomicBool::new(false)),
                 service_tried: None,
             };
-            rt.block_on(worker.run(cmd_rx));
+            rt.block_on(worker.run(cmd_rx, done_rx));
         })
         .expect("spawn sync thread");
     Link { commands: cmd_tx, events: ev_rx }
@@ -170,14 +186,93 @@ fn involved_keys(prs: &[PullRequest]) -> Vec<String> {
     keys
 }
 
-struct Worker {
-    store: Store,
+/// Sends events to the UI and wakes it. Cheap to clone into tasks and threads.
+#[derive(Clone)]
+struct Emit {
     out: mpsc::Sender<Event>,
     wake: rune::Waker,
+}
+
+impl Emit {
+    fn send(&self, e: Event) {
+        let _ = self.out.send(e);
+        (self.wake)();
+    }
+}
+
+/// One source's client and its sync task. The task takes the client and gives it back with its
+/// outcome (`Done`), so the worker never waits on the network: while it runs, a tick or a Sync
+/// press for that source only asks for another run after it (`again`).
+struct Slot<C> {
+    /// The client between runs; None while a run has it, or before the first connect.
+    client: Option<C>,
+    busy: bool,
+    again: bool,
+    /// Goes up when the settings the source reads change: a run started before is stale.
+    generation: u64,
+}
+
+impl<C> Default for Slot<C> {
+    fn default() -> Self {
+        Slot { client: None, busy: false, again: false, generation: 0 }
+    }
+}
+
+impl<C> Slot<C> {
+    /// Takes the client for a run, or asks for one after the current run.
+    fn start(&mut self) -> Option<(Option<C>, u64)> {
+        if self.busy {
+            self.again = true;
+            return None;
+        }
+        self.busy = true;
+        Some((self.client.take(), self.generation))
+    }
+
+    /// A run finished: its client comes back. Whether its outcome still holds, and whether to
+    /// run again.
+    fn finish(&mut self, client: Option<C>, generation: u64) -> (bool, bool) {
+        self.busy = false;
+        self.client = client;
+        let current = generation == self.generation;
+        (current, std::mem::take(&mut self.again) || !current)
+    }
+}
+
+/// How a source's run ended.
+enum Outcome<T> {
+    Fetched(T),
+    Failed(String),
+    /// No stored session.
+    NeedsSignIn,
+    /// A sign-in that didn't work: report it and ask again.
+    SignInFailed(String),
+    /// Connected, with nothing to fetch yet.
+    Idle,
+}
+
+/// A source task's result, for the worker to apply.
+enum Done {
+    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>> },
+    Jira { client: Option<Jira>, generation: u64, outcome: Outcome<Vec<Ticket>> },
+    Calendar { client: Option<Calendar>, generation: u64, outcome: Outcome<Vec<CalEvent>> },
+    /// What the OpenCode probe found, and whether to start the service if it's down.
+    Probe { status: opencode::Status, start: bool },
+}
+
+struct Worker {
+    store: Store,
+    emit: Emit,
     settings: Settings,
-    jira: Option<Jira>,
-    github: Option<GitHub>,
-    calendar: Option<Calendar>,
+    done: UnboundedSender<Done>,
+    jira: Slot<Jira>,
+    github: Slot<GitHub>,
+    calendar: Slot<Calendar>,
+    probe: Slot<()>,
+    /// A Jira sign-in was asked for while a Jira run was under way: it's the next run.
+    jira_sign_in: bool,
+    /// The Jira run under way is a sign-in (another press doesn't queue a second).
+    jira_signing_in: bool,
     involved: Vec<String>,
     /// The OpenCode live thread, while OpenCode is on and the UI asked for it.
     live: Option<opencode_live::Handle>,
@@ -188,60 +283,70 @@ struct Worker {
 
 impl Worker {
     fn send(&self, e: Event) {
-        let _ = self.out.send(e);
-        (self.wake)();
+        self.emit.send(e);
     }
 
-    async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
+    async fn run(mut self, mut commands: UnboundedReceiver<Command>, mut done: UnboundedReceiver<Done>) {
         let mut jira_tick = tokio::time::interval(JIRA_EVERY);
         let mut github_tick = tokio::time::interval(GITHUB_EVERY);
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
-        opencode_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut usage_tick = tokio::time::interval(USAGE_EVERY);
-        usage_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // GitHub first: its pull requests decide which tickets Jira fetches.
-        self.sync_github().await;
+        for t in [&mut jira_tick, &mut github_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick] {
+            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        }
+        // GitHub first: its pull requests decide which tickets Jira fetches. Jira's first run
+        // waits for GitHub's (`Done::GitHub` starts it).
+        self.sync_github();
         github_tick.reset();
+        jira_tick.reset();
+        let mut jira_waits_for_github = true;
         loop {
             tokio::select! {
-                _ = github_tick.tick() => self.sync_github().await,
-                _ = jira_tick.tick() => self.sync_jira().await,
-                _ = calendar_tick.tick() => self.sync_calendar().await,
+                Some(d) = done.recv() => {
+                    let github = matches!(d, Done::GitHub { .. });
+                    self.finished(d);
+                    if github && std::mem::take(&mut jira_waits_for_github) {
+                        self.sync_jira();
+                    }
+                }
+                _ = github_tick.tick() => self.sync_github(),
+                _ = jira_tick.tick() => self.sync_jira(),
+                _ = calendar_tick.tick() => self.sync_calendar(),
                 _ = opencode_tick.tick() => {
                     if self.settings.opencode {
-                        self.check_opencode().await;
+                        self.check_opencode(self.settings.opencode_start);
                     }
                 }
                 _ = usage_tick.tick() => self.read_usage(self.settings.usage.clone()),
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
-                        self.sync_github().await;
-                        self.sync_jira().await;
-                        self.sync_calendar().await;
+                        self.sync_github();
+                        self.sync_jira();
+                        self.sync_calendar();
                         github_tick.reset();
                         jira_tick.reset();
                         calendar_tick.reset();
                     }
                     Some(Command::SignIn(Source::Calendar)) => {
-                        self.sign_in_calendar().await;
+                        self.sign_in_calendar();
                         calendar_tick.reset();
                     }
                     Some(Command::SignIn(_)) => {
-                        self.sign_in().await;
+                        self.sign_in_jira();
                         jira_tick.reset();
                     }
                     Some(Command::GhAccounts) => {
-                        let accounts = github::accounts().map_err(|e| e.to_string());
-                        self.send(Event::GhAccounts(accounts));
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::GhAccounts(github::accounts().map_err(|e| e.to_string()))));
                     }
                     Some(Command::CheckOpenCode) => {
-                        self.check_opencode().await;
+                        self.check_opencode(self.settings.opencode_start);
                         opencode_tick.reset();
                     }
                     Some(Command::StartOpenCode) => {
                         self.service_tried = None;
-                        self.start_opencode_if_down(true).await;
+                        self.check_opencode(true);
                         opencode_tick.reset();
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
@@ -251,30 +356,24 @@ impl Worker {
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
-                        let (out, wake) = (self.out.clone(), self.wake.clone());
-                        let spawned = std::thread::Builder::new().name("junction-git".into()).spawn(move || {
-                            let _ = out.send(Event::Git(crate::commits::run(job)));
-                            wake();
-                        });
-                        if let Err(e) = spawned {
-                            eprintln!("junction: git thread: {e}");
-                        }
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::Git(crate::commits::run(job))));
                     }
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::DetectEditors) => {
-                        let found = tokio::task::spawn_blocking(crate::editor::installed).await.unwrap_or_default();
-                        self.send(Event::Editors(found));
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::Editors(crate::editor::installed())));
                     }
                     Some(Command::ListModels) => {
-                        let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
-                        self.send(Event::Models(models));
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::Models(opencode::models())));
                     }
                     Some(Command::ListSessions) => {
-                        let list = tokio::task::spawn_blocking(opencode::sessions).await.unwrap_or_else(|e| Err(format!("listing sessions: {e}")));
-                        self.send(Event::ServiceSessions(list));
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::ServiceSessions(opencode::sessions())));
                     }
                     Some(Command::Settings(next)) => {
-                        let prev = std::mem::replace(&mut self.settings, next);
+                        let prev = std::mem::replace(&mut self.settings, *next);
                         let s = &self.settings;
                         let github_changed = prev.github_account != s.github_account || prev.jira_project != s.jira_project;
                         let jira_changed = github_changed
@@ -287,19 +386,21 @@ impl Worker {
                             self.read_usage(usage_on);
                         }
                         if github_changed {
-                            self.sync_github().await;
+                            self.github.generation += 1;
+                            self.sync_github();
                             github_tick.reset();
                         }
                         if jira_changed {
-                            self.sync_jira().await;
+                            self.jira.generation += 1;
+                            self.sync_jira();
                             jira_tick.reset();
                         }
                         if calendar_on {
-                            self.sync_calendar().await;
+                            self.sync_calendar();
                             calendar_tick.reset();
                         }
                         if opencode_on {
-                            self.check_opencode().await;
+                            self.check_opencode(self.settings.opencode_start);
                             opencode_tick.reset();
                         }
                         if prev.prompt_suggestions != self.settings.prompt_suggestions
@@ -317,49 +418,173 @@ impl Worker {
         }
     }
 
-    /// Reads each provider's plan limits on its own thread (a CLI each, about a second).
-    fn read_usage(&self, providers: Vec<usage::Provider>) {
-        for p in providers {
-            let (out, wake) = (self.out.clone(), self.wake.clone());
-            let spawned = std::thread::Builder::new().name(format!("junction-usage-{}", p.key())).spawn(move || {
-                let _ = out.send(Event::Usage(p, usage::read(p)));
-                wake();
-            });
-            if let Err(e) = spawned {
-                eprintln!("junction: usage thread: {e}");
+    /// Applies a source task's result: the store and the UI hear of it here, and a run asked
+    /// for meanwhile (or made stale by a settings change) starts.
+    fn finished(&mut self, d: Done) {
+        match d {
+            Done::GitHub { client, generation, outcome } => {
+                let (current, again) = self.github.finish(client, generation);
+                if current {
+                    if let Outcome::Fetched(prs) = &outcome {
+                        self.involved = involved_keys(prs);
+                    }
+                    self.apply(Source::GitHub, outcome, |store, prs, at| store.replace_prs(prs, at), |prs, at| Event::Prs { prs, at });
+                }
+                if again {
+                    self.sync_github();
+                }
+            }
+            Done::Jira { client, generation, outcome } => {
+                let (current, again) = self.jira.finish(client, generation);
+                self.jira_signing_in = false;
+                if current {
+                    self.apply(Source::Jira, outcome, |store, t, at| store.replace_tickets(t, at), |tickets, at| Event::Tickets { tickets, at });
+                }
+                if std::mem::take(&mut self.jira_sign_in) {
+                    self.sign_in_jira();
+                } else if again {
+                    self.sync_jira();
+                }
+            }
+            Done::Calendar { client, generation, outcome } => {
+                let (current, again) = self.calendar.finish(client, generation);
+                if current {
+                    self.apply(Source::Calendar, outcome, |store, e, at| store.replace_events(e, at), |events, at| Event::Events { events, at });
+                }
+                if again {
+                    self.sync_calendar();
+                }
+            }
+            Done::Probe { status, start } => {
+                self.probe.finish(None, 0);
+                self.start_opencode_if_down(status, start);
             }
         }
     }
 
-    async fn sync_github(&mut self) {
+    fn apply<T>(
+        &mut self,
+        source: Source,
+        outcome: Outcome<Vec<T>>,
+        write: impl FnOnce(&mut Store, &[T], i64) -> rusqlite::Result<()>,
+        event: impl FnOnce(Vec<T>, i64) -> Event,
+    ) {
+        match outcome {
+            Outcome::Fetched(items) => {
+                let at = chrono::Utc::now().timestamp();
+                if let Err(e) = write(&mut self.store, &items, at) {
+                    crate::log::error(format_args!("store write failed: {e}"));
+                }
+                self.send(event(items, at));
+            }
+            Outcome::Failed(msg) => self.fail(source, msg),
+            Outcome::NeedsSignIn => self.send(Event::NeedsSignIn(source)),
+            Outcome::SignInFailed(msg) => {
+                self.fail(source, msg);
+                self.send(Event::NeedsSignIn(source));
+            }
+            Outcome::Idle => self.send(Event::Idle(source)),
+        }
+    }
+
+    /// Reads each provider's plan limits on its own thread (a CLI each, about a second).
+    fn read_usage(&self, providers: Vec<usage::Provider>) {
+        for p in providers {
+            let emit = self.emit.clone();
+            tokio::task::spawn_blocking(move || emit.send(Event::Usage(p, usage::read(p))));
+        }
+    }
+
+    fn sync_github(&mut self) {
         let Some(account) = self.settings.github_account.clone() else { return };
         let project = self.settings.jira_project.clone();
-        if self.github.as_ref().is_some_and(|g| !g.is_for(&account, &project)) {
-            self.github = None;
+        let Some((client, generation)) = self.github.start() else { return };
+        let (emit, done) = (self.emit.clone(), self.done.clone());
+        tokio::spawn(async move {
+            emit.send(Event::Syncing(Source::GitHub));
+            // A client made for other settings is made again.
+            let client = client.filter(|g| g.is_for(&account, &project));
+            let client = match client {
+                Some(g) => Ok(g),
+                // `gh auth token` runs a process.
+                None => tokio::task::spawn_blocking(move || GitHub::new(&account, &project).map_err(|e| e.to_string()))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("GitHub: {e}"))),
+            };
+            let (client, outcome) = match client {
+                Ok(g) => match g.pull_requests().await {
+                    Ok(prs) => (Some(g), Outcome::Fetched(prs)),
+                    // Fetch a fresh token next time (it may have been rotated by `gh auth refresh`).
+                    Err(e) => (None, Outcome::Failed(e.to_string())),
+                },
+                Err(e) => (None, Outcome::Failed(e)),
+            };
+            let _ = done.send(Done::GitHub { client, generation, outcome });
+        });
+    }
+
+    fn sync_jira(&mut self) {
+        let site = self.settings.jira_site.clone();
+        let (project, sprints, involved) = (self.settings.jira_project.clone(), self.settings.jira_sprints, self.involved.clone());
+        let Some((client, generation)) = self.jira.start() else { return };
+        let (emit, done) = (self.emit.clone(), self.done.clone());
+        tokio::spawn(async move {
+            emit.send(Event::Syncing(Source::Jira));
+            let (client, outcome) = jira_run(&emit, client, None, site, project, sprints, involved).await;
+            let _ = done.send(Done::Jira { client, generation, outcome });
+        });
+    }
+
+    /// The browser sign-in, then a sync. It can wait minutes on the browser: it runs as Jira's
+    /// task, so nothing else waits with it.
+    fn sign_in_jira(&mut self) {
+        if self.jira.busy {
+            self.jira_sign_in |= !self.jira_signing_in;
+            return;
         }
-        self.send(Event::Syncing(Source::GitHub));
-        if self.github.is_none() {
-            match GitHub::new(&account, &project) {
-                Ok(g) => self.github = Some(g),
-                Err(e) => return self.fail(Source::GitHub, e.to_string()),
-            }
+        let site = self.settings.jira_site.clone();
+        let (project, sprints, involved) = (self.settings.jira_project.clone(), self.settings.jira_sprints, self.involved.clone());
+        let Some((client, generation)) = self.jira.start() else { return };
+        self.jira_signing_in = true;
+        let (emit, done) = (self.emit.clone(), self.done.clone());
+        tokio::spawn(async move {
+            emit.send(Event::SigningIn(Source::Jira));
+            let signed_in = jira::sign_in().await.map_err(|e| e.to_string());
+            let (client, outcome) = match signed_in {
+                Ok(session) => jira_run(&emit, client, Some(session), site, project, sprints, involved).await,
+                Err(e) => (client, Outcome::SignInFailed(format!("sign-in: {e}"))),
+            };
+            let _ = done.send(Done::Jira { client, generation, outcome });
+        });
+    }
+
+    fn sync_calendar(&mut self) {
+        if !self.settings.calendar {
+            return;
         }
-        let result = self.github.as_ref().expect("set above").pull_requests().await;
-        match result {
-            Ok(prs) => {
-                let at = chrono::Utc::now().timestamp();
-                if let Err(e) = self.store.replace_prs(&prs, at) {
-                    eprintln!("junction: store write failed: {e}");
-                }
-                self.involved = involved_keys(&prs);
-                self.send(Event::Prs { prs, at });
-            }
-            Err(e) => {
-                // Fetch a fresh token next time (it may have been rotated by `gh auth refresh`).
-                self.github = None;
-                self.fail(Source::GitHub, e.to_string());
-            }
+        let Some((client, generation)) = self.calendar.start() else { return };
+        let (emit, done) = (self.emit.clone(), self.done.clone());
+        tokio::spawn(async move {
+            emit.send(Event::Syncing(Source::Calendar));
+            let (client, outcome) = calendar_run(client).await;
+            let _ = done.send(Done::Calendar { client, generation, outcome });
+        });
+    }
+
+    fn sign_in_calendar(&mut self) {
+        if self.calendar.busy {
+            return;
         }
+        let Some((client, generation)) = self.calendar.start() else { return };
+        let (emit, done) = (self.emit.clone(), self.done.clone());
+        tokio::spawn(async move {
+            emit.send(Event::SigningIn(Source::Calendar));
+            let (client, outcome) = match Calendar::sign_in().await {
+                Ok(c) => calendar_run(Some(c)).await,
+                Err(e) => (client, Outcome::SignInFailed(format!("sign-in: {e}"))),
+            };
+            let _ = done.send(Done::Calendar { client, generation, outcome });
+        });
     }
 
     fn live_command(&mut self, cmd: opencode_live::LiveCommand) {
@@ -368,11 +593,8 @@ impl Worker {
         }
         let suggest = self.settings.prompt_suggestions;
         let live = self.live.get_or_insert_with(|| {
-            let (out, wake) = (self.out.clone(), self.wake.clone());
-            let live = opencode_live::spawn(move |e| {
-                let _ = out.send(Event::Live(e));
-                wake();
-            });
+            let emit = self.emit.clone();
+            let live = opencode_live::spawn(move |e| emit.send(Event::Live(e)));
             live.send(opencode_live::LiveCommand::Suggest(suggest));
             live
         });
@@ -382,167 +604,125 @@ impl Worker {
     /// Runs agent work on its own thread with its own store connection: making a worktree can
     /// take minutes, and the other sources keep syncing meanwhile.
     fn agent_thread(&self, work: impl FnOnce(Result<Store, String>, &dyn Fn(Event)) + Send + 'static) {
-        let (out, wake) = (self.out.clone(), self.wake.clone());
+        let emit = self.emit.clone();
         let store = match self.store.reopen() {
             Some(r) => r.map_err(|e| format!("cache: {e}")),
             None => Err("cache: in memory".into()),
         };
         let spawned = std::thread::Builder::new().name("junction-agent".into()).spawn(move || {
-            let emit = |e: Event| {
-                let _ = out.send(e);
-                wake();
-            };
-            work(store, &emit);
+            work(store, &|e| emit.send(e));
         });
         if let Err(e) = spawned {
-            eprintln!("junction: agent thread: {e}");
+            crate::log::error(format_args!("agent thread: {e}"));
         }
     }
 
-    /// `opencode-kit`'s probe blocks (ureq), so it runs on tokio's blocking pool.
-    async fn check_opencode(&mut self) {
-        let start = self.settings.opencode_start;
-        self.start_opencode_if_down(start).await;
-    }
-
-    /// Probes the service; when it isn't running and `start`, starts it on its own thread (a
-    /// start takes seconds) unless one is under way or the last try was too recent.
-    async fn start_opencode_if_down(&mut self, start: bool) {
-        if self.service_starting.load(Ordering::Relaxed) {
+    /// Probes the service (`opencode-kit`'s probe blocks, so on the blocking pool); `start`:
+    /// start it if it's down.
+    fn check_opencode(&mut self, start: bool) {
+        if self.service_starting.load(Ordering::Relaxed) || self.probe.start().is_none() {
             return;
         }
-        let status = match tokio::task::spawn_blocking(opencode::check).await {
-            Ok(status) => status,
-            Err(e) => return eprintln!("junction: OpenCode probe panicked: {e}"),
-        };
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let status = tokio::task::spawn_blocking(opencode::check).await;
+            let status = status.unwrap_or_else(|e| {
+                let (http, registered) = opencode::endpoint();
+                opencode::Status::NotRunning { url: http.url, registered, reason: format!("the probe failed: {e}") }
+            });
+            let _ = done.send(Done::Probe { status, start });
+        });
+    }
+
+    /// When the service isn't running and `start`, starts it on its own thread (a start takes
+    /// seconds) unless one is under way or the last try was too recent.
+    fn start_opencode_if_down(&mut self, status: opencode::Status, start: bool) {
         let recent = self.service_tried.is_some_and(|at| at.elapsed() < SERVICE_RETRY);
-        if !(start && !recent && matches!(status, opencode::Status::NotRunning { .. })) {
+        if self.service_starting.load(Ordering::Relaxed) || !(start && !recent && matches!(status, opencode::Status::NotRunning { .. })) {
             return self.send(Event::OpenCode(status));
         }
         self.service_tried = Some(std::time::Instant::now());
         self.service_starting.store(true, Ordering::Relaxed);
         self.send(Event::OpenCode(opencode::Status::Starting));
-        let (out, wake, starting) = (self.out.clone(), self.wake.clone(), self.service_starting.clone());
+        let (emit, starting) = (self.emit.clone(), self.service_starting.clone());
         let spawned = std::thread::Builder::new().name("junction-opencode-start".into()).spawn(move || {
             let status = opencode_service::start().unwrap_or_else(|e| {
                 let (http, registered) = opencode::endpoint();
                 opencode::Status::NotRunning { url: http.url, registered, reason: format!("Junction couldn't start it: {e}") }
             });
             starting.store(false, Ordering::Relaxed);
-            let _ = out.send(Event::OpenCode(status));
-            wake();
+            emit.send(Event::OpenCode(status));
         });
         if let Err(e) = spawned {
             self.service_starting.store(false, Ordering::Relaxed);
-            eprintln!("junction: opencode start thread: {e}");
-        }
-    }
-
-    async fn sync_calendar(&mut self) {
-        if !self.settings.calendar {
-            return;
-        }
-        self.send(Event::Syncing(Source::Calendar));
-        if self.calendar.is_none() {
-            match Calendar::stored() {
-                Ok(Some(c)) => self.calendar = Some(c),
-                Ok(None) => return self.send(Event::NeedsSignIn(Source::Calendar)),
-                Err(e) => return self.fail(Source::Calendar, e.to_string()),
-            }
-        }
-        let result = self.calendar.as_mut().expect("set above").today().await;
-        match result {
-            Ok(events) => {
-                let at = chrono::Utc::now().timestamp();
-                if let Err(e) = self.store.replace_events(&events, at) {
-                    eprintln!("junction: store write failed: {e}");
-                }
-                self.send(Event::Events { events, at });
-            }
-            Err(e) => {
-                let msg = e.to_string();
-                self.fail(Source::Calendar, msg.clone());
-                if msg == crate::sources::google::SIGN_IN_EXPIRED {
-                    // The stored grant is dead: offer sign-in instead of failing every sync.
-                    self.calendar = None;
-                    self.send(Event::NeedsSignIn(Source::Calendar));
-                }
-            }
-        }
-    }
-
-    async fn sign_in_calendar(&mut self) {
-        self.send(Event::SigningIn(Source::Calendar));
-        match Calendar::sign_in().await {
-            Ok(c) => {
-                self.calendar = Some(c);
-                self.sync_calendar().await;
-            }
-            Err(e) => {
-                self.fail(Source::Calendar, format!("sign-in: {e}"));
-                self.send(Event::NeedsSignIn(Source::Calendar));
-            }
-        }
-    }
-
-    async fn sign_in(&mut self) {
-        self.send(Event::SigningIn(Source::Jira));
-        match jira::sign_in().await {
-            Ok(session) => match Jira::connect(session).await {
-                Ok(j) => {
-                    self.send(Event::JiraSites(j.sites().to_vec()));
-                    self.jira = Some(j);
-                    self.sync_jira().await;
-                }
-                Err(e) => self.fail(Source::Jira, e.to_string()),
-            },
-            Err(e) => {
-                self.fail(Source::Jira, format!("sign-in: {e}"));
-                self.send(Event::NeedsSignIn(Source::Jira));
-            }
-        }
-    }
-
-    async fn sync_jira(&mut self) {
-        self.send(Event::Syncing(Source::Jira));
-        if self.jira.is_none() {
-            match jira::stored_session().await {
-                Ok(Some(session)) => match Jira::connect(session).await {
-                    Ok(j) => {
-                        self.send(Event::JiraSites(j.sites().to_vec()));
-                        self.jira = Some(j);
-                    }
-                    Err(e) => return self.fail(Source::Jira, e.to_string()),
-                },
-                Ok(None) => return self.send(Event::NeedsSignIn(Source::Jira)),
-                Err(e) => return self.fail(Source::Jira, e.to_string()),
-            }
-        }
-        // Setup hasn't picked a site yet: connecting was enough (it listed the sites).
-        let Some(site_url) = self.settings.jira_site.clone() else {
-            return self.send(Event::Idle(Source::Jira));
-        };
-        let query = jira::Query { site_url: &site_url, project: &self.settings.jira_project, sprints: self.settings.jira_sprints };
-        let result = self.jira.as_mut().expect("connected above").tickets(&query, &self.involved).await;
-        match result {
-            Ok(tickets) => {
-                let at = chrono::Utc::now().timestamp();
-                if let Err(e) = self.store.replace_tickets(&tickets, at) {
-                    eprintln!("junction: store write failed: {e}");
-                }
-                self.send(Event::Tickets { tickets, at });
-            }
-            Err(e) => {
-                // Drop the session so the next sync reconnects (expired session, network change).
-                self.jira = None;
-                self.fail(Source::Jira, e.to_string());
-            }
+            crate::log::error(format_args!("opencode start thread: {e}"));
         }
     }
 
     fn fail(&self, source: Source, msg: String) {
         let _ = self.store.record_error(source.store_key(), &msg);
         self.send(Event::Failed(source, msg));
+    }
+}
+
+/// Jira's run: connects (with `session` from a sign-in, else the stored one) unless `client` is
+/// connected, then fetches the board's tickets. A failed fetch drops the client so the next run
+/// reconnects (expired session, network change).
+async fn jira_run(
+    emit: &Emit,
+    client: Option<Jira>,
+    session: Option<rmcp::transport::AuthorizationManager>,
+    site: Option<String>,
+    project: String,
+    sprints: bool,
+    involved: Vec<String>,
+) -> (Option<Jira>, Outcome<Vec<Ticket>>) {
+    let mut client = match (client, session) {
+        (Some(j), None) => j,
+        (_, session) => {
+            let session = match session {
+                Some(s) => s,
+                None => match jira::stored_session().await {
+                    Ok(Some(s)) => s,
+                    Ok(None) => return (None, Outcome::NeedsSignIn),
+                    Err(e) => return (None, Outcome::Failed(e.to_string())),
+                },
+            };
+            match Jira::connect(session).await {
+                Ok(j) => {
+                    emit.send(Event::JiraSites(j.sites().to_vec()));
+                    j
+                }
+                Err(e) => return (None, Outcome::Failed(e.to_string())),
+            }
+        }
+    };
+    // Setup hasn't picked a site yet: connecting was enough (it listed the sites).
+    let Some(site_url) = site else { return (Some(client), Outcome::Idle) };
+    let query = jira::Query { site_url: &site_url, project: &project, sprints };
+    match client.tickets(&query, &involved).await {
+        Ok(tickets) => (Some(client), Outcome::Fetched(tickets)),
+        Err(e) => (None, Outcome::Failed(e.to_string())),
+    }
+}
+
+/// Calendar's run: the stored session unless `client` is one, then today's events. An expired
+/// grant drops the client and asks for sign-in instead of failing every sync.
+async fn calendar_run(client: Option<Calendar>) -> (Option<Calendar>, Outcome<Vec<CalEvent>>) {
+    let client = match client {
+        Some(c) => Ok(Some(c)),
+        // The Keychain read runs a process.
+        None => tokio::task::spawn_blocking(|| Calendar::stored().map_err(|e| e.to_string())).await.unwrap_or_else(|e| Err(e.to_string())),
+    };
+    let mut client = match client {
+        Ok(Some(c)) => c,
+        Ok(None) => return (None, Outcome::NeedsSignIn),
+        Err(e) => return (None, Outcome::Failed(e)),
+    };
+    match client.today().await {
+        Ok(events) => (Some(client), Outcome::Fetched(events)),
+        Err(e) if e.to_string() == crate::sources::google::SIGN_IN_EXPIRED => (None, Outcome::SignInFailed(e.to_string())),
+        Err(e) => (Some(client), Outcome::Failed(e.to_string())),
     }
 }
 
@@ -664,6 +844,27 @@ fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {
 mod tests {
     use super::*;
     use crate::model::pr;
+
+    #[test]
+    fn a_slot_runs_once_at_a_time_and_queues_one_more() {
+        let mut slot: Slot<&str> = Slot { client: Some("client"), ..Slot::default() };
+        let (client, generation) = slot.start().expect("idle: it runs");
+        assert_eq!(client, Some("client"));
+        assert!(slot.start().is_none(), "busy: asks for another run");
+        assert!(slot.start().is_none());
+        assert_eq!(slot.finish(client, generation), (true, true), "current, and once more");
+        assert_eq!(slot.client, Some("client"), "the client comes back");
+        let (client, generation) = slot.start().unwrap();
+        assert_eq!(slot.finish(client, generation), (true, false));
+    }
+
+    #[test]
+    fn a_run_started_before_a_settings_change_is_stale() {
+        let mut slot: Slot<()> = Slot::default();
+        let (client, generation) = slot.start().unwrap();
+        slot.generation += 1;
+        assert_eq!(slot.finish(client, generation), (false, true), "dropped, and run again");
+    }
 
     #[test]
     fn involved_keys_are_unique_and_sorted() {

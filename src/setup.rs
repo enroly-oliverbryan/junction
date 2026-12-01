@@ -160,7 +160,7 @@ impl State {
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
         let next = self.settings.clone();
-        self.send(Command::Settings(next));
+        self.send(Command::Settings(Box::new(next)));
     }
 
     /// Light, Dark or Custom. The first time Custom is picked, it starts from the colours on

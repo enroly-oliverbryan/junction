@@ -84,7 +84,7 @@ impl Calendar {
         let Some(bytes) = oauth::read_secret(KEYCHAIN_SERVICE)? else { return Ok(None) };
         let v: Value = serde_json::from_slice(&bytes)?;
         let Some(refresh_token) = v["refresh_token"].as_str() else { return Ok(None) };
-        Ok(Some(Calendar { http: reqwest::Client::new(), client, refresh_token: refresh_token.to_string(), access: None }))
+        Ok(Some(Calendar { http: super::http(), client, refresh_token: refresh_token.to_string(), access: None }))
     }
 
     /// Interactive sign-in: opens the browser and waits (up to five minutes) for the redirect.
@@ -120,7 +120,7 @@ impl Calendar {
         }
         let code = oauth::query_param(&callback, "code").ok_or("sign-in returned no code")?;
 
-        let http = reqwest::Client::new();
+        let http = super::http();
         let res: Value = http
             .post(TOKEN_URL)
             .form(&[

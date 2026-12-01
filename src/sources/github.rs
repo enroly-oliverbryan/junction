@@ -113,7 +113,7 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn new(account: &str, project: &str) -> Result<GitHub, Error> {
-        Ok(GitHub { http: reqwest::Client::new(), token: token(account)?, account: account.into(), project: project.into() })
+        Ok(GitHub { http: super::http(), token: token(account)?, account: account.into(), project: project.into() })
     }
 
     /// Whether this client was made for these settings.
