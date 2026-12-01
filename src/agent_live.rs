@@ -475,12 +475,12 @@ mod tests {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
         s.open_chat("ses_2");
-        s.select("ENROLY-6268");
+        s.select("LUM-268");
         assert!(s.agents.live.pane.is_open(), "the same ticket keeps it");
-        s.select("ENROLY-6268");
-        s.select("ENROLY-6268");
+        s.select("LUM-268");
+        s.select("LUM-268");
         assert!(s.agents.live.pane.is_open(), "closing and reopening its detail keeps it");
-        s.select("ENROLY-6890");
+        s.select("LUM-890");
         assert!(!s.agents.live.pane.is_open());
         assert_eq!(s.agents.live.focused, None);
     }
@@ -497,6 +497,6 @@ mod tests {
         let board: Vec<Session> = s.board_sessions().into_iter().filter(|x| x.provider == OPENCODE).collect();
         assert_eq!(board.len(), 1);
         assert_eq!(board[0].state, SessionState::Finished);
-        assert_eq!(board[0].ticket_key.as_deref(), Some("ENROLY-6268"));
+        assert_eq!(board[0].ticket_key.as_deref(), Some("LUM-268"));
     }
 }

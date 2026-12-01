@@ -304,7 +304,7 @@ pub fn needs_me(pr: &PullRequest) -> Vec<Reason> {
 }
 
 /// The repo whose `feature/<name>` branches deploy feature envs.
-const FEATURE_ENV_REPO: &str = "enroly/cas-shield";
+pub(crate) const FEATURE_ENV_REPO: &str = "enroly/cas-shield";
 
 /// The feature env an open pull request's branch deploys to: cas-shield's
 /// `.github/scripts/feature-env-name.js` for `feature/` branches. Merged ones are torn down.

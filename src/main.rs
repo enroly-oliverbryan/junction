@@ -476,8 +476,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Settings that make the board show, for scenes and tests.
 fn ready_settings() -> Settings {
     Settings {
-        jira_site: Some("https://enroly.atlassian.net".into()),
-        github_account: Some("enroly-oliverbryan".into()),
+        jira_site: Some("https://lumen.atlassian.net".into()),
+        jira_project: "LUM".into(),
+        github_account: Some("samrivera".into()),
         calendar: true,
         opencode: true,
         onboarded: true,
@@ -486,15 +487,15 @@ fn ready_settings() -> Settings {
 }
 
 /// OpenCode sessions for the board scenes, with their live state: one waiting on me on
-/// ENROLY-6880, one running on ENROLY-6268, and a finished one and an idle one whose tickets
+/// LUM-880, one running on LUM-268, and a finished one and an idle one whose tickets
 /// aren't on the board.
 fn agent_fixtures(s: &mut State) {
     use model::SessionState::*;
     let fixtures = [
-        ("ses_t1", "ENROLY-6880", "Offer letter preview renders blank for multi-course offers", WaitingInput),
-        ("ses_t2", "ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", Running),
-        ("ses_t3", "ENROLY-6101", "Investigate flaky SITS import test", Finished),
-        ("ses_t4", "ENROLY-6102", "Draft CDK migration notes", Idle),
+        ("ses_t1", "LUM-880", "Invoice preview renders blank for multi-room bookings", WaitingInput),
+        ("ses_t2", "LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", Running),
+        ("ses_t3", "LUM-101", "Investigate flaky calendar import test", Finished),
+        ("ses_t4", "LUM-102", "Draft CDK migration notes", Idle),
     ];
     s.agents.sessions = fixtures
         .iter()
@@ -502,8 +503,8 @@ fn agent_fixtures(s: &mut State) {
             id: id.into(),
             ticket_key: key.into(),
             service: "mac.local".into(),
-            checkout: "cas-shield".into(),
-            directory: "/Users/oliver/work/cas-shield".into(),
+            checkout: "lumen".into(),
+            directory: "/Users/sam/work/lumen".into(),
             worktree: false,
             title: format!("{key}: {title}"),
             created_at: view::FIXTURE_NOW - 3600,
@@ -577,7 +578,7 @@ fn scene_custom(s: &mut State) {
 
 fn scene_detail(s: &mut State) {
     scene_board(s);
-    s.selected = Some("ENROLY-6268".into());
+    s.selected = Some("LUM-268".into());
     s.inspector.set_open(true);
 }
 
@@ -588,13 +589,14 @@ fn scene_sign_in(s: &mut State) {
 
 /// First run, part way: Jira connected, GitHub accounts listed, Calendar on without a client.
 fn scene_setup(s: &mut State) {
-    s.settings.jira_site = Some("https://enroly.atlassian.net".into());
-    s.settings.github_account = Some("enroly-oliverbryan".into());
+    s.settings.jira_site = Some("https://lumen.atlassian.net".into());
+    s.settings.jira_project = "LUM".into();
+    s.settings.github_account = Some("samrivera".into());
     s.settings.calendar = true;
     s.form.sites = view::site_fixtures();
     s.form.accounts = Some(Ok(vec![
-        sources::github::Account { login: "enroly-oliverbryan".into(), active: true },
-        sources::github::Account { login: "hex248".into(), active: false },
+        sources::github::Account { login: "samrivera".into(), active: true },
+        sources::github::Account { login: "sam-personal".into(), active: false },
     ]));
 }
 
@@ -621,7 +623,7 @@ fn scene_settings(s: &mut State) {
     s.settings.columns.insert("code review".into(), model::Column::Doing);
     s.settings_open = true;
     s.form.sites = view::site_fixtures();
-    s.form.accounts = Some(Ok(vec![sources::github::Account { login: "enroly-oliverbryan".into(), active: true }]));
+    s.form.accounts = Some(Ok(vec![sources::github::Account { login: "samrivera".into(), active: true }]));
     s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
     s.form.editors = Some(vec!["vscode", "cursor", "zed"]);
     s.settings.editor = Some("zed".into());
@@ -640,7 +642,7 @@ fn scene_connections(s: &mut State) {
 
 /// Checkouts for scenes.
 fn checkout_fixtures() -> Vec<settings::Checkout> {
-    vec![settings::Checkout::at("/Users/oliver/work/cas-shield"), settings::Checkout { name: "junction".into(), path: "/Users/oliver/work/junction".into() }]
+    vec![settings::Checkout::at("/Users/sam/work/lumen"), settings::Checkout { name: "junction".into(), path: "/Users/sam/work/junction".into() }]
 }
 
 /// Models as the service lists them, for scenes; OpenCode last used GPT-6.2 Sol.
@@ -676,10 +678,10 @@ fn scene_opencode_detail(s: &mut State) {
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
 }
 
-/// The Start agent dialog on ENROLY-6268, notes typed.
+/// The Start agent dialog on LUM-268, notes typed.
 fn scene_start_agent(s: &mut State) {
     scene_opencode_detail(s);
-    s.open_start_agent("ENROLY-6268");
+    s.open_start_agent("LUM-268");
     if let Some(d) = &mut s.agents.dialog {
         d.notes = rune::TextEdit::new("The bulk-apply menu is built in the tag service; leave the catalog page alone.");
     }
@@ -697,26 +699,26 @@ fn scene_start_agent_models(s: &mut State) {
 fn scene_start_agent_empty(s: &mut State) {
     scene_opencode_detail(s);
     s.settings.checkouts.clear();
-    s.open_start_agent("ENROLY-6268");
+    s.open_start_agent("LUM-268");
 }
 
-/// ENROLY-6268's agents: one started in a worktree, one whose first prompt failed, one starting.
+/// LUM-268's agents: one started in a worktree, one whose first prompt failed, one starting.
 fn scene_agents(s: &mut State) {
     scene_opencode_detail(s);
     let session = |id: &str, worktree: bool, sent: bool, error: Option<&str>| model::AgentSession {
         id: id.into(),
-        ticket_key: "ENROLY-6268".into(),
+        ticket_key: "LUM-268".into(),
         service: "mac.local".into(),
-        checkout: "cas-shield".into(),
-        directory: if worktree { "/Users/oliver/.local/share/opencode/worktree/brave-otter".into() } else { "/Users/oliver/work/cas-shield".into() },
+        checkout: "lumen".into(),
+        directory: if worktree { "/Users/sam/.local/share/opencode/worktree/brave-otter".into() } else { "/Users/sam/work/lumen".into() },
         worktree,
-        title: "ENROLY-6268: Tag catalog: hide archived tags from the bulk-apply menu".into(),
+        title: "LUM-268: Tag catalog: hide archived tags from the bulk-apply menu".into(),
         created_at: view::FIXTURE_NOW,
         sent,
         error: error.map(String::from),
     };
     s.agents.sessions = vec![session("ses_2", true, true, None), session("ses_1", false, false, Some("OpenCode isn't answering at http://127.0.0.1:4096"))];
-    s.agents.starting.push(("ENROLY-6268".into(), "junction, new worktree".into()));
+    s.agents.starting.push(("LUM-268".into(), "junction, new worktree".into()));
 }
 
 /// A transcript part way through planning, for scenes.
@@ -735,16 +737,16 @@ fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
     opencode_kit::model::Transcript {
         session: session.into(),
         messages: vec![
-            Message::User { id: "msg_1".into(), text: "Read the Jira ticket ENROLY-6268 and this codebase, and come up with a plan.".into() },
+            Message::User { id: "msg_1".into(), text: "Read the Jira ticket LUM-268 and this codebase, and come up with a plan.".into() },
             reply(
                 "msg_2",
                 vec![
                     Part::Text { text: "I'll start with the ticket, then find where the bulk-apply menu gets its tags.".into() },
-                    tool("t1", "jira_get_issue", ToolStatus::Completed, "ENROLY-6268"),
+                    tool("t1", "jira_get_issue", ToolStatus::Completed, "LUM-268"),
                     tool("t2", "grep", ToolStatus::Completed, "bulkApply|archived"),
                     tool("t3", "read", ToolStatus::Completed, "packages/tags/src/bulk-apply-menu.ts"),
                     Part::Text {
-                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `configuration/lambdas/ts/config/src/routes/helpers/automationReferences.ts`\n- `configuration/lambdas/ts/config/src/routes/get-region-impact/index.ts`\n\nThe query would become:\n\n```ts\nconst tags = await TagService.list({ institutionId, includeArchived: false, orderBy: { field: \"name\", direction: \"asc\" } });\n```".into(),
+                        text: "The menu lists tags from `TagService.list()`, which has no **archived** filter. The catalog page uses the same call, so the filter belongs in the menu's query, not the service.\n\nFiles:\n\n- `packages/tags/src/tag-query.ts`\n- `packages/tags/src/bulk-apply-menu.ts`\n\nThe query would become:\n\n```ts\nconst tags = await TagService.list({ venueId, includeArchived: false, orderBy: { field: \"name\", direction: \"asc\" } });\n```".into(),
                     },
                     tool("t4", "bash", ToolStatus::Running, "Run the tag service tests"),
                 ],
@@ -753,7 +755,7 @@ fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
     }
 }
 
-/// ENROLY-6268's agent waiting on approval to run tests, its transcript in focus; another
+/// LUM-268's agent waiting on approval to run tests, its transcript in focus; another
 /// card's agent asking a question.
 fn scene_agent_live(s: &mut State) {
     scene_agents(s);
@@ -761,7 +763,7 @@ fn scene_agent_live(s: &mut State) {
     s.agents.sessions.retain(|a| a.sent);
     let permission = opencode_kit::model::parse_permission(&serde_json::json!({
         "id": "per_1", "sessionID": "ses_2", "action": "bash",
-        "resources": ["pnpm --filter @enroly/tags test"],
+        "resources": ["pnpm --filter @lumen/tags test"],
         "message": "Run the tag service tests",
     }))
     .expect("permission parses");
@@ -789,7 +791,7 @@ fn scene_agent_chat(s: &mut State) {
     s.agents.live.paths.push(opencode_kit::client::PathAttachment {
         name: "bulk-apply-menu.ts".into(),
         mime: "text/plain".into(),
-        path: "/Users/oliver/work/cas-shield/packages/tags/src/bulk-apply-menu.ts".into(),
+        path: "/Users/sam/work/lumen/packages/tags/src/bulk-apply-menu.ts".into(),
     });
 }
 
@@ -869,7 +871,7 @@ fn scene_agent_todos(s: &mut State) {
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
     let plan = serde_json::json!({"todos": [
-        {"content": "Read ENROLY-6268 and the bulk-apply menu", "status": "completed"},
+        {"content": "Read LUM-268 and the bulk-apply menu", "status": "completed"},
         {"content": "Filter archived tags in the menu's query", "status": "completed"},
         {"content": "Add a test that archived tags stay out of the menu", "status": "in_progress"},
         {"content": "Check the catalog page still lists them", "status": "pending"},
@@ -940,7 +942,7 @@ fn scene_agent_mentions(s: &mut State) {
     s.agents.live.suggestions.clear();
     s.agents.live.menus.mentions.load(&serde_json::json!({
         "agent_list": [{"id": "explore", "description": "Fast codebase search", "mode": "subagent"}, {"id": "general", "description": "Multi-step research and tasks", "mode": "subagent"}],
-        "skills": [{"id": "ticket", "name": "ticket", "description": "Read a Jira ticket and the codebase to make a plan"}, {"id": "migration", "name": "migration", "description": "Write a cas-shield migration script"}],
+        "skills": [{"id": "ticket", "name": "ticket", "description": "Read a Jira ticket and the codebase to make a plan"}, {"id": "release-notes", "name": "release-notes", "description": "Draft release notes from merged pull requests"}],
         "files": ["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-service.ts", "packages/tags/test/bulk-apply-menu.test.ts"],
     }));
     s.agents.live.composer = rune::TextEdit::new("Check @");
@@ -989,7 +991,7 @@ fn scene_agent_question(s: &mut State) {
     s.agents.live.dock.picks.insert("frm_1/where".into(), vec!["menu".into()]);
 }
 
-/// The delete confirmation for ENROLY-6268's worktree session.
+/// The delete confirmation for LUM-268's worktree session.
 fn scene_delete_agent(s: &mut State) {
     scene_agents(s);
     s.agents.confirm_delete = Some("ses_2".into());
@@ -1038,7 +1040,7 @@ fn main() {
     }
 
     let note_spec = AppSpec::<QuickNote> {
-        scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Sam about the ENROLY-6248 rollout"))],
+        scenes: &[("typed", |s| s.field = rune::TextEdit::new("Ask Alex about the LUM-248 rollout"))],
         fonts: fonts::fonts(),
         families: fonts::FAMILIES,
         ..AppSpec::new("Quick note", quick_note::SIZE, || QuickNote::new(None, None), quick_note::view)
@@ -1093,13 +1095,13 @@ mod tests {
     #[test]
     fn clicking_a_card_opens_its_detail() {
         let mut rt = runtime(scene_board);
-        let (x, y) = rt.find("ENROLY-6268").expect("card is on screen");
+        let (x, y) = rt.find("LUM-268").expect("card is on screen");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"));
+        assert_eq!(rt.state.selected.as_deref(), Some("LUM-268"));
         assert!(rt.state.inspector.is_open());
         assert!(rt.find("open-in-jira").is_some());
     }
@@ -1157,7 +1159,7 @@ mod tests {
         assert_eq!(s.agents.sessions.len(), before + 1);
         let fork = s.agents.sessions[0].clone();
         assert_ne!(fork.id, "ses_2");
-        assert_eq!(fork.ticket_key, "ENROLY-6268");
+        assert_eq!(fork.ticket_key, "LUM-268");
         assert!(fork.sent);
         assert_eq!(s.agents.live.chat.as_deref(), Some(fork.id.as_str()), "the chat opens on the fork");
         assert_eq!(s.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
@@ -1240,13 +1242,13 @@ mod tests {
     #[test]
     fn closing_the_detail_deselects_the_card() {
         let mut rt = runtime(scene_board);
-        let (x, y) = rt.find("ENROLY-6268").expect("card is on screen");
+        let (x, y) = rt.find("LUM-268").expect("card is on screen");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        assert!(rt.state.shows_selected("ENROLY-6268"));
+        assert!(rt.state.shows_selected("LUM-268"));
         let (x, y) = rt.find("close-detail").expect("close button is on screen");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -1254,7 +1256,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(!rt.state.inspector.is_open());
-        assert!(!rt.state.shows_selected("ENROLY-6268"));
+        assert!(!rt.state.shows_selected("LUM-268"));
     }
 
     #[test]
@@ -1358,7 +1360,7 @@ mod tests {
     #[test]
     fn a_ticket_in_needs_me_leads_to_its_pr() {
         let mut rt = runtime(scene_board);
-        // ENROLY-6248's PR has failing CI, so the ticket sits in Needs me; its detail lists the PR.
+        // LUM-248's PR has failing CI, so the ticket sits in Needs me; its detail lists the PR.
         let click = |rt: &mut Runtime<State>, key: &str| {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
             rt.pointer_down(x, y);
@@ -1367,27 +1369,27 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         };
-        assert!(rt.find("enroly/cas-shield#8994").is_none(), "no PR cards on the board");
-        click(&mut rt, "ENROLY-6248");
-        assert!(rt.find("detail-pr-enroly/cas-shield#8994").is_some(), "the detail lists the PR");
-        click(&mut rt, "detail-pr-enroly/cas-shield#8994");
-        assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6248"), "opening the PR leaves the ticket selected");
-        assert_eq!(rt.take_url_requests(), ["https://github.com/enroly/cas-shield/pull/8994"]);
+        assert!(rt.find("lumen-labs/lumen#8994").is_none(), "no PR cards on the board");
+        click(&mut rt, "LUM-248");
+        assert!(rt.find("detail-pr-lumen-labs/lumen#8994").is_some(), "the detail lists the PR");
+        click(&mut rt, "detail-pr-lumen-labs/lumen#8994");
+        assert_eq!(rt.state.selected.as_deref(), Some("LUM-248"), "opening the PR leaves the ticket selected");
+        assert_eq!(rt.take_url_requests(), ["https://github.com/lumen-labs/lumen/pull/8994"]);
     }
 
     #[test]
     fn show_others_toggle_reveals_their_tickets() {
         let mut rt = runtime(|s| {
             scene_board(s);
-            s.tickets.push(Ticket { key: "ENROLY-7000".into(), mine: false, ..view::fixtures().remove(0) });
+            s.tickets.push(Ticket { key: "LUM-0".into(), mine: false, ..view::fixtures().remove(0) });
         });
-        assert!(rt.find("ENROLY-7000").is_none(), "off by default");
+        assert!(rt.find("LUM-0").is_none(), "off by default");
         let (x, y) = rt.find("show-others").expect("toggle in the toolbar");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.show_others);
-        assert!(rt.find("ENROLY-7000").is_some());
+        assert!(rt.find("LUM-0").is_some());
     }
 
     #[test]
@@ -1421,19 +1423,23 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        let (x, y) = rt.find("open-pr-enroly/cas-shield#8985").expect("open button on the PR row");
+        let (x, y) = rt.find("open-pr-lumen-labs/lumen#8985").expect("open button on the PR row");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(rt.state.selected.as_deref(), Some("ENROLY-6268"), "opening the PR doesn't also select it");
+        assert_eq!(rt.state.selected.as_deref(), Some("LUM-268"), "opening the PR doesn't also select it");
     }
 
     #[test]
     fn details_link_to_the_feature_env() {
-        let rt = runtime(scene_detail);
-        assert!(rt.find("open-env-oliver4").is_some(), "ENROLY-6268's PR is on feature/oliver4");
+        // Feature envs are cas-shield's; the fixtures' repo isn't.
+        let rt = runtime(|s| {
+            scene_detail(s);
+            s.prs.iter_mut().for_each(|p| p.repo = model::FEATURE_ENV_REPO.into());
+        });
+        assert!(rt.find("open-env-sam4").is_some(), "LUM-268's PR is on feature/sam4");
     }
 
     #[test]
@@ -1449,7 +1455,7 @@ mod tests {
         let mut rt = runtime(|_| {});
         assert!(rt.find("setup").is_some() && rt.find("board").is_none());
         rt.update(|s, _| s.got_sites(view::site_fixtures()));
-        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://enroly.atlassian.net"), "Enroly's site is suggested");
+        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://lumen.atlassian.net"), "the first site is suggested");
         rt.update(|s, _| {
             s.got_accounts(Ok(vec![
                 sources::github::Account { login: "work".into(), active: true },
@@ -1475,8 +1481,8 @@ mod tests {
             s.got_sites(vec![sources::jira::Site { url: "https://other.atlassian.net".into(), name: "other".into(), cloud_id: "x".into() }]);
             s.got_accounts(Ok(vec![sources::github::Account { login: "someone".into(), active: true }]));
         });
-        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://enroly.atlassian.net"));
-        assert_eq!(rt.state.settings.github_account.as_deref(), Some("enroly-oliverbryan"));
+        assert_eq!(rt.state.settings.jira_site.as_deref(), Some("https://lumen.atlassian.net"));
+        assert_eq!(rt.state.settings.github_account.as_deref(), Some("samrivera"));
     }
 
     #[test]
@@ -1512,12 +1518,12 @@ mod tests {
     fn a_column_override_moves_the_card() {
         let mut rt = runtime(scene_board);
         assert!(rt.find("col-doing-list").is_some());
-        // ENROLY-6871 is Awaiting Testing: Waiting by default.
+        // LUM-871 is Awaiting Testing: Waiting by default.
         let in_col = |rt: &Runtime<State>, col: model::Column| {
             model::board(&rt.state.tickets, &rt.state.prs, &rt.state.board_sessions(), false, &rt.state.settings.columns)
                 .into_iter()
                 .find(|(c, _)| *c == col)
-                .is_some_and(|(_, cards)| cards.iter().any(|c| c.ticket.key == "ENROLY-6871"))
+                .is_some_and(|(_, cards)| cards.iter().any(|c| c.ticket.key == "LUM-871"))
         };
         assert!(in_col(&rt, model::Column::Waiting));
         rt.update(|s, _| s.update_settings(|x| { x.columns.insert("awaiting testing".into(), model::Column::Doing); }));

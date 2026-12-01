@@ -464,10 +464,10 @@ mod tests {
     fn session(id: &str, sent: bool, error: Option<&str>) -> AgentSession {
         AgentSession {
             id: id.into(),
-            ticket_key: "ENROLY-6268".into(),
+            ticket_key: "LUM-268".into(),
             service: "mac.local".into(),
-            checkout: "cas-shield".into(),
-            directory: "/w/cas-shield".into(),
+            checkout: "lumen".into(),
+            directory: "/w/lumen".into(),
             worktree: false,
             title: "t".into(),
             created_at: 1,
@@ -479,13 +479,13 @@ mod tests {
     #[test]
     fn starting_shows_until_the_session_is_recorded() {
         let mut s = state();
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         let d = s.agents.dialog.as_ref().unwrap();
-        assert_eq!(d.checkout.as_deref(), Some("/Users/oliver/work/cas-shield"), "the first checkout is picked");
+        assert_eq!(d.checkout.as_deref(), Some("/Users/sam/work/lumen"), "the first checkout is picked");
         assert!(!d.worktree, "off until a start used one");
         s.start_agent();
         assert!(s.agents.dialog.is_none());
-        assert_eq!(s.agents.starting, [("ENROLY-6268".to_owned(), "cas-shield".to_owned())]);
+        assert_eq!(s.agents.starting, [("LUM-268".to_owned(), "lumen".to_owned())]);
 
         s.got_agent_sessions(vec![session("ses_1", false, None)]);
         assert!(s.agents.starting.is_empty());
@@ -494,22 +494,22 @@ mod tests {
     #[test]
     fn the_worktree_choice_carries_to_the_next_start() {
         let mut s = state();
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         s.agents.dialog.as_mut().unwrap().worktree = true;
         s.start_agent();
         assert!(s.settings.agent_worktree);
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert!(s.agents.dialog.as_ref().unwrap().worktree, "on, as last time");
 
         // Turning it off and cancelling leaves the remembered choice alone.
         s.agents.dialog.as_mut().unwrap().worktree = false;
         s.agents.dialog = None;
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert!(s.agents.dialog.as_ref().unwrap().worktree);
 
         s.agents.dialog.as_mut().unwrap().worktree = false;
         s.start_agent();
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert!(!s.agents.dialog.as_ref().unwrap().worktree, "off, as last time");
     }
 
@@ -520,19 +520,19 @@ mod tests {
     #[test]
     fn the_model_starts_as_opencodes_recent_one_then_as_last_started() {
         let mut s = state();
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert_eq!(s.agents.dialog.as_ref().unwrap().model, Some(choice("openai", "gpt-6.2-sol")), "OpenCode's recent model");
         s.agents.dialog.as_mut().unwrap().model = Some(choice("claude-agent", "opus"));
         s.start_agent();
         assert_eq!(s.settings.agent_model, Some(choice("claude-agent", "opus")));
 
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert_eq!(s.agents.dialog.as_ref().unwrap().model, Some(choice("claude-agent", "opus")), "as last time");
 
         // Picking another and cancelling leaves the remembered one alone.
         s.agents.dialog.as_mut().unwrap().model = Some(choice("opencode", "big-pickle"));
         s.agents.dialog = None;
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert_eq!(s.agents.dialog.as_ref().unwrap().model, Some(choice("claude-agent", "opus")));
     }
 
@@ -540,7 +540,7 @@ mod tests {
     fn the_dialog_offers_only_the_models_settings_shows() {
         let mut s = state();
         s.settings.model_visibility.insert("openai/gpt-6.2-sol".into(), false);
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         let offered = s.offered_models().unwrap().unwrap();
         let ids: Vec<&str> = offered.list.iter().map(|m| m.choice.id.as_str()).collect();
         assert_eq!(ids, ["gpt-6.2-astra", "opus", "sonnet", "big-pickle"], "not the hidden one, nor one hidden by default");
@@ -563,7 +563,7 @@ mod tests {
         let mut s = state();
         s.agents.models = None;
         s.settings.agent_model = Some(choice("claude-agent", "sonnet"));
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         assert_eq!(s.agents.dialog.as_ref().unwrap().model, None);
         s.start_agent();
         assert!(s.agents.starting.is_empty(), "no start before the models are listed");
@@ -576,7 +576,7 @@ mod tests {
     fn without_a_model_list_it_starts_on_the_default() {
         let mut s = state();
         s.got_models(Err("offline".into()));
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         s.start_agent();
         assert_eq!(s.agents.starting.len(), 1);
         assert_eq!(s.settings.agent_model, None, "nothing picked, nothing remembered");
@@ -609,12 +609,12 @@ mod tests {
     #[test]
     fn a_failed_start_replaces_the_last_error() {
         let mut s = state();
-        s.agents.starting.push(("ENROLY-6268".into(), "cas-shield".into()));
-        s.agent_start_failed("ENROLY-6268".into(), "offline".into());
-        s.agent_start_failed("ENROLY-6268".into(), "still offline".into());
+        s.agents.starting.push(("LUM-268".into(), "lumen".into()));
+        s.agent_start_failed("LUM-268".into(), "offline".into());
+        s.agent_start_failed("LUM-268".into(), "still offline".into());
         assert!(s.agents.starting.is_empty());
-        assert_eq!(s.agents.start_errors, [("ENROLY-6268".to_owned(), "still offline".to_owned())]);
-        s.open_start_agent("ENROLY-6268");
+        assert_eq!(s.agents.start_errors, [("LUM-268".to_owned(), "still offline".to_owned())]);
+        s.open_start_agent("LUM-268");
         s.start_agent();
         assert!(s.agents.start_errors.is_empty(), "starting again clears it");
     }
@@ -623,7 +623,7 @@ mod tests {
     fn no_checkout_no_start() {
         let mut s = state();
         s.settings.checkouts.clear();
-        s.open_start_agent("ENROLY-6268");
+        s.open_start_agent("LUM-268");
         s.start_agent();
         assert!(s.agents.starting.is_empty());
     }

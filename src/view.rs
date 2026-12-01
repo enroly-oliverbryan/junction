@@ -945,33 +945,33 @@ pub fn fixtures() -> Vec<Ticket> {
         priority: None,
         flagged,
         updated: Some("2026-11-27T11:59:17Z".into()),
-        url: format!("https://enroly.atlassian.net/browse/{key}"),
-        assignee: Some("Oliver Bryan".into()),
+        url: format!("https://lumen.atlassian.net/browse/{key}"),
+        assignee: Some("Sam Rivera".into()),
         mine: true,
         description: None,
     };
-    let mut involved = t("ENROLY-6939", "Bulk tag removal times out for large cohorts", "Awaiting Release", "In Progress", "Bug", false);
-    involved.assignee = Some("Illia Shcherbakov".into());
+    let mut involved = t("LUM-939", "Bulk tag removal times out for large guest lists", "Awaiting Release", "In Progress", "Bug", false);
+    involved.assignee = Some("Priya Shah".into());
     involved.mine = false;
     vec![
-        t("ENROLY-6890", "Add retry to SITS student sync when the gateway times out", "To Do", "To Do", "Story", false),
-        t("ENROLY-6882", "Document the risk region precedence rules", "Awaiting discovery", "To Do", "Task", false),
-        t("ENROLY-6248", "Reduce visa status email cadence from 7 to 4 days", "In Progress", "In Progress", "Story", false),
-        t("ENROLY-6880", "Offer letter preview renders blank for multi-course offers", "In Progress", "In Progress", "Bug", true),
+        t("LUM-890", "Retry the calendar import when the provider times out", "To Do", "To Do", "Story", false),
+        t("LUM-882", "Document the timezone precedence rules", "Awaiting discovery", "To Do", "Task", false),
+        t("LUM-248", "Send booking reminders 24 hours ahead instead of 48", "In Progress", "In Progress", "Story", false),
+        t("LUM-880", "Invoice preview renders blank for multi-room bookings", "In Progress", "In Progress", "Bug", true),
         Ticket {
             description: Some(
-                "### User story\n\nAs a uni admin, I want archived tags kept out of **bulk apply** so I don't tag \
-                 students with retired tags.\n\n### Functional requirements\n\n1. Hide archived tags in the bulk-apply \
-                 menu\n2. Keep them visible in the tag catalog, see [ENROLY-6190](https://enroly.atlassian.net/browse/ENROLY-6190)\n\n\
-                 | Tag | Archived | In menu |\n| --- | --- | --- |\n| `Deferred` | No | Yes |\n| `Old intake` | Yes | No |"
+                "### User story\n\nAs a venue admin, I want archived tags kept out of **bulk apply** so I don't tag \
+                 guests with retired tags.\n\n### Functional requirements\n\n1. Hide archived tags in the bulk-apply \
+                 menu\n2. Keep them visible in the tag catalog, see [LUM-190](https://lumen.atlassian.net/browse/LUM-190)\n\n\
+                 | Tag | Archived | In menu |\n| --- | --- | --- |\n| `VIP` | No | Yes |\n| `Summer 2025` | Yes | No |"
                     .into(),
             ),
-            ..t("ENROLY-6268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false)
+            ..t("LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false)
         },
-        t("ENROLY-6871", "CAS export misses the passport expiry column", "Awaiting Testing", "In Progress", "Bug", false),
-        t("ENROLY-6190", "Interview invitations respect risk-region config", "Awaiting Release", "In Progress", "Story", false),
+        t("LUM-871", "CSV export misses the cancellation date column", "Awaiting Testing", "In Progress", "Bug", false),
+        t("LUM-190", "Confirmation emails respect the venue's locale", "Awaiting Release", "In Progress", "Story", false),
         involved,
-        t("ENROLY-6938", "Fix typo in deposit reminder email", "Released", "Done", "Bug", false),
+        t("LUM-938", "Fix typo in deposit reminder email", "Released", "Done", "Bug", false),
     ]
 }
 
@@ -1000,7 +1000,7 @@ pub fn event_fixtures() -> Vec<CalEvent> {
         e("standup", "Team standup", at(-70), at(-55), Some("https://meet.google.com/abc-defg-hij")),
         e("refinement", "Backlog refinement", at(20), at(80), Some("https://meet.google.com/xyz-abcd-efg")),
         declined,
-        e("one-to-one", "1:1 with Michael", at(260), at(290), Some("https://enroly.zoom.us/j/123")),
+        e("one-to-one", "1:1 with Jordan", at(260), at(290), Some("https://zoom.us/j/123")),
         e("demo", "Sprint demo", at(350), at(410), None),
     ]
 }
@@ -1009,9 +1009,9 @@ pub fn event_fixtures() -> Vec<CalEvent> {
 pub fn note_fixtures() -> Vec<Note> {
     let n = |id, text: &str, created_at, done| Note { id, text: text.into(), created_at, done };
     vec![
-        n(1, "Ask Sam about the ENROLY-6248 rollout window", 1_795_770_000, false),
-        n(2, "Check whether the SITS gateway timeout is per-tenant", 1_795_775_000, false),
-        n(3, "Book 1:1 with Michael", 1_795_760_000, true),
+        n(1, "Ask Alex about the LUM-248 rollout window", 1_795_770_000, false),
+        n(2, "Check whether the calendar provider timeout is per-venue", 1_795_775_000, false),
+        n(3, "Book 1:1 with Jordan", 1_795_760_000, true),
     ]
 }
 
@@ -1022,19 +1022,19 @@ pub fn site_fixtures() -> Vec<crate::sources::jira::Site> {
         name: name.into(),
         cloud_id: name.into(),
     };
-    vec![site("enroly"), site("enroly-sandbox")]
+    vec![site("lumen"), site("lumen-sandbox")]
 }
 
 /// Sample pull requests for headless scenes and tests.
 pub fn pr_fixtures() -> Vec<PullRequest> {
     let p = |number: u64, title: &str, ci: Ci, review: Review| PullRequest {
-        id: format!("enroly/cas-shield#{number}"),
-        repo: "enroly/cas-shield".into(),
+        id: format!("lumen-labs/lumen#{number}"),
+        repo: "lumen-labs/lumen".into(),
         number,
         title: title.into(),
-        url: format!("https://github.com/enroly/cas-shield/pull/{number}"),
-        branch: format!("feature/oliver{}", number % 7),
-        author: "enroly-oliverbryan".into(),
+        url: format!("https://github.com/lumen-labs/lumen/pull/{number}"),
+        branch: format!("feature/sam{}", number % 7),
+        author: "samrivera".into(),
         mine: true,
         draft: false,
         merged: false,
@@ -1049,23 +1049,23 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         conflicts: false,
         coderabbit: Some("SUCCESS".into()),
         review_requested: false,
-        ticket_keys: crate::model::ticket_keys(title, "ENROLY"),
+        ticket_keys: crate::model::ticket_keys(title, "LUM"),
         updated: "2026-11-27T11:30:00Z".into(),
     };
-    let mut failing = p(8994, "ENROLY-6248: send visa reminders every 4 days", Ci::Failing, Review::Required);
+    let mut failing = p(8994, "LUM-248: send booking reminders a day ahead", Ci::Failing, Review::Required);
     failing.conflicts = true;
-    let mut requested = p(9002, "ENROLY-6939: page the bulk tag removal", Ci::Passing, Review::Required);
+    let mut requested = p(9002, "LUM-939: page the bulk tag removal", Ci::Passing, Review::Required);
     requested.mine = false;
     requested.author = "jamie-lee".into();
     requested.review_requested = true;
     requested.approvals = 1;
-    let mut merged = p(8930, "ENROLY-6190: interview invitations read region config", Ci::Passing, Review::Approved);
+    let mut merged = p(8930, "LUM-190: confirmation emails read the venue locale", Ci::Passing, Review::Approved);
     merged.merged = true;
-    let mut draft = p(8999, "Spike: cache region lookups", Ci::Pending, Review::None);
+    let mut draft = p(8999, "Spike: cache venue lookups", Ci::Pending, Review::None);
     draft.draft = true;
     vec![
         failing,
-        p(8985, "ENROLY-6268: hide archived tags in bulk apply", Ci::Passing, Review::Approved),
+        p(8985, "LUM-268: hide archived tags in bulk apply", Ci::Passing, Review::Approved),
         requested,
         merged,
         PullRequest { approvals: 1, ..p(8777, "Run migrations in release phases", Ci::Passing, Review::Required) },

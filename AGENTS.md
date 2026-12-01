@@ -38,6 +38,7 @@ Layout:
 - `assets/icon.svg` - the app icon, the single source. `scripts/make-icon` rasterises it with `examples/render_icon.rs` (resvg) and `iconutil` into `target/Junction.icns`, which `install-app` passes to `mac-app --icon`. Unbundled runs (`cargo run`) set the Dock icon from the SVG at launch with `rune::set_app_icon`
 - `scripts/update-opencode-rune` - moves Junction to opencode-rune's latest `dev` (or a given commit) and the Rune it builds against: every opencode-rune and Rune pin in `Cargo.toml`, Rune's `[patch.crates-io]` list at that rev, the short revs these docs quote, `Cargo.lock`, and the rune CLI at the new Rune rev (installed whenever it's at another); then `rune check`, `cargo test` and the chat scenes rendered to `target/opencode-rune-update/`. `--dry-run` says what would change
 - `scripts/create-signing-identity` - makes the self-signed "Junction Dev" code-signing identity in the login keychain, once per Mac (asks for the password to trust it)
+- `docs/screenshots/` - the README's screenshots, rendered from the headless scenes (the README's Screenshots section has the command). Scene fixtures are a made-up "Lumen" product (`LUM-` keys, `lumen-labs/lumen`, Sam Rivera), not Enroly data, so screenshots can be shared; keep new fixtures that way
 - `examples/spike_jira.rs` - M0 spike: Atlassian MCP OAuth + Jira. Spike-only crates are dev-dependencies
 - `todo.md` - known gaps and next steps
 

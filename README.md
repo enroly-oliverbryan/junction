@@ -9,6 +9,85 @@ Desktop app that brings together:
 
 See [`PLAN.md`](PLAN.md) and [`AGENTS.md`](AGENTS.md).
 
+## Features
+
+The screenshots use made-up data (a "Lumen" bookings product); see [Screenshots](#screenshots).
+
+### The board
+
+Your sprint's Jira tickets in five columns. **Needs me** pulls forward anything waiting on you: a
+PR with failing CI or conflicts, a review you were asked for, an agent waiting for input. Each card
+shows its pull requests' CI and approvals and its agent's status. The sidebar has quick notes,
+OpenCode sessions not tied to a ticket, and today's calendar with a Join button for the next
+meeting.
+
+![The board](docs/screenshots/board.png)
+
+### Ticket detail
+
+Select a card for its status, assignee, pull requests and description, with Open in Jira and
+Start agent.
+
+![A ticket's detail](docs/screenshots/detail.png)
+
+### Start an agent on a ticket
+
+Pick a checkout, a model and optionally a fresh worktree, add notes, and Junction starts an
+OpenCode session that reads the ticket and the codebase and comes up with a plan.
+
+![The Start agent dialog](docs/screenshots/start-agent.png)
+
+### Chat with the agent
+
+The agent's chat opens beside the board: its transcript, tool calls and code, with permission
+requests answered in place.
+
+![An agent asking permission to run tests](docs/screenshots/agent-live.png)
+
+Questions with options, too:
+
+![An agent asking a question](docs/screenshots/agent-question.png)
+
+The agent's plan shows as a pill over the composer, its full list a click away. The chat also has
+Find (⌘F), rewind and fork from any prompt, `@` mentions for files, skills and subagents, `/`
+commands, and a suggested next prompt when a run finishes.
+
+![The agent's plan](docs/screenshots/agent-todos.png)
+
+### Commit suggestions
+
+Agents suggest commits instead of making them. Each one lands in a tray over the composer with
+Open diff and Commit, and is marked when its files changed since it was suggested.
+
+![Suggested commits](docs/screenshots/agent-commits.png)
+
+### Usage limits
+
+A toolbar gauge for Claude Code's and Codex's plan limits: what's left in each window and when it
+resets.
+
+![Usage limits](docs/screenshots/usage.png)
+
+### Quick note
+
+A global shortcut opens a note field at the cursor, over whatever app you're in. Notes land in the
+sidebar.
+
+![Quick note](docs/screenshots/quick-note.png)
+
+### Settings and themes
+
+Connections for Jira, GitHub, Google Calendar, OpenCode and usage limits; which models agents can
+use; which column each Jira status goes in.
+
+![Settings › Connections](docs/screenshots/connections.png)
+
+Light, Dark, or a custom theme from five colours. The chat follows it.
+
+![Light theme](docs/screenshots/light.png)
+
+![A custom theme](docs/screenshots/agent-custom.png)
+
 ## Install
 
 Junction builds from source on your Mac and installs as `~/Applications/Junction.app`.
@@ -58,4 +137,16 @@ in setup.
 rune check
 cargo test
 cargo run -- --snap target/out.png
+```
+
+## Screenshots
+
+The screenshots in `docs/screenshots` are Junction's headless scenes, rendered from fixture data:
+
+```sh
+cargo build
+for scene in board detail start-agent agent-live agent-question agent-todos agent-commits usage connections light agent-custom; do
+  target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
+done
+target/debug/junction --window note --scene typed --snap docs/screenshots/quick-note.png
 ```

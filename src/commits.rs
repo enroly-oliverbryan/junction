@@ -441,7 +441,7 @@ mod tests {
 
         s.open_commit(ids[1]);
         let f = s.agents.commits.form.as_ref().unwrap();
-        assert_eq!(f.new_branch.text, "ENROLY-6268", "a detached HEAD's branch defaults to the ticket");
+        assert_eq!(f.new_branch.text, "LUM-268", "a detached HEAD's branch defaults to the ticket");
         assert_eq!(s.commit_blocked(f), Some("Reading the branch"));
         s.got_git(GitDone::Branch { id: ids[1], result: Ok(None) });
         s.agents.commits.form.as_mut().unwrap().new_branch = TextEdit::new(" ");
