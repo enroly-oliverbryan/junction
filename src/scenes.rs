@@ -148,7 +148,7 @@ pub(crate) fn scene_calendar_sign_in(s: &mut State) {
 
 pub(crate) fn scene_others(s: &mut State) {
     scene_board(s);
-    s.show_others = true;
+    s.settings.show_others = true;
 }
 
 /// The detail scene in the Light theme.

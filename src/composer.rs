@@ -59,11 +59,7 @@ impl State {
         if self.agents.live.menus.server.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let server = Server::anonymous(&http.url);
-        let server = match http.password.as_deref() {
-            Some(p) => server.with_password(p),
-            None => server,
-        };
+        let server = crate::sources::opencode::server(&http);
         self.agents.live.menus.server = Some((key, server));
     }
 
@@ -340,11 +336,7 @@ mod tests {
         s.agents.sessions = vec![session];
         s.agents.live.focused = Some("ses_menus".into());
         let (http, _) = crate::sources::opencode::endpoint();
-        let server = Server::anonymous(&http.url);
-        let server = match http.password.as_deref() {
-            Some(p) => server.with_password(p),
-            None => server,
-        };
+        let server = crate::sources::opencode::server(&http);
         s.agents.live.menus.server = Some((String::new(), server));
         // A runtime, so frames carry the clock the searches debounce on, as the app's do.
         fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {

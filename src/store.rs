@@ -217,6 +217,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn delete_setting(&self, key: &str) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     /// Every agent session, newest first.
     pub fn agent_sessions(&self) -> rusqlite::Result<Vec<AgentSession>> {
         let mut stmt = self.conn.prepare(

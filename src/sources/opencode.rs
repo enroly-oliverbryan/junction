@@ -229,12 +229,16 @@ pub(crate) fn connect() -> Result<(Server, String), String> {
         RequestError::Status(401) => "OpenCode refused the password in its registration".to_owned(),
         _ => format!("OpenCode isn't answering at {}", http.url),
     })?;
+    Ok((server(&http), info.hostname.unwrap_or_else(|| "local".into())))
+}
+
+/// A client for the service at `http`, with its password when it has one.
+pub fn server(http: &HttpBase) -> Server {
     let server = Server::anonymous(&http.url);
-    let server = match http.password.as_deref() {
+    match http.password.as_deref() {
         Some(p) => server.with_password(p),
         None => server,
-    };
-    Ok((server, info.hostname.unwrap_or_else(|| "local".into())))
+    }
 }
 
 /// Makes the worktree (when asked) and the session, titled after the ticket. Blocking; a

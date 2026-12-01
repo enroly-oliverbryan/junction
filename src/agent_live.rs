@@ -133,6 +133,11 @@ impl Default for AgentLive {
 }
 
 impl AgentLive {
+    /// The transcript the live thread keeps, when it's `session`'s.
+    pub fn transcript_of(&self, session: &str) -> Option<&Transcript> {
+        self.transcript.as_ref().filter(|t| t.session == session)
+    }
+
     pub fn get(&self, id: &str) -> Option<&LiveSession> {
         self.sessions.iter().find(|s| s.id == id)
     }

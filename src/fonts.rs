@@ -34,3 +34,17 @@ pub fn fonts() -> &'static [&'static [u8]] {
 pub fn declare_weights() {
     rune::text::set_face_weights(FACE_WEIGHTS);
 }
+
+#[cfg(test)]
+mod tests {
+    /// `fonts` takes the theme's first font as Inter: if the theme reorders its fonts, this says
+    /// so instead of the UI quietly drawing in another face.
+    #[test]
+    fn the_themes_first_font_is_inter() {
+        assert_eq!(rune_theme_opencode::FAMILIES.0, super::FAMILIES.0);
+        let first = rune_theme_opencode::FONTS[0];
+        let utf16: Vec<u8> = "Inter".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        // The name table holds the family in UTF-16.
+        assert!(first.windows(utf16.len()).any(|w| w == utf16.as_slice()), "the theme's first font isn't Inter");
+    }
+}

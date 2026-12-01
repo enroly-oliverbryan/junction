@@ -56,6 +56,8 @@ pub struct Settings {
     pub columns: BTreeMap<String, Column>,
     /// The board as status columns of cards, or as one list grouped by column.
     pub board: BoardLayout,
+    /// Show tickets assigned to other people (ones my pull requests name) in the status columns.
+    pub show_others: bool,
     /// Setup was finished once. Until then (or while Jira or GitHub isn't picked) the app shows
     /// setup instead of the board.
     pub onboarded: bool,
@@ -140,6 +142,7 @@ impl Default for Settings {
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
+            show_others: false,
             onboarded: false,
             zoom: 1.0,
             agenda_open: false,

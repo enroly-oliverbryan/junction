@@ -358,6 +358,29 @@ pub struct Card<'a> {
     pub needs: Vec<Need<'a>>,
 }
 
+impl<'a> Card<'a> {
+    /// The pull requests as a card or row lists them: ones that need me first (so they're never
+    /// behind "+N more"), then newest.
+    pub fn prs_shown(&self) -> Vec<&'a PullRequest> {
+        let mut prs = self.prs.clone();
+        prs.sort_by_key(|pr| !self.needs.iter().any(|n| matches!(n, Need::Pr(p, _) if p.id == pr.id)));
+        prs
+    }
+
+    /// Active sessions: ones that need me first, then running. Idle ones only show in the detail.
+    pub fn sessions_shown(&self) -> Vec<&'a Session> {
+        let mut sessions: Vec<&Session> = self.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
+        sessions.sort_by_key(|s| !s.state.needs_me());
+        sessions
+    }
+
+    /// "In Progress", or "In Progress · Priya Shah" on someone else's ticket.
+    pub fn about(&self) -> String {
+        let t = self.ticket;
+        if t.mine { t.status.clone() } else { format!("{} · {}", t.status, t.assignee.as_deref().unwrap_or("Unassigned")) }
+    }
+}
+
 /// Every column's cards, in display order. A ticket with a pull request that needs me moves to
 /// Needs me and goes back to its status column once nothing does. Other people's tickets show in
 /// the status columns only with `show_others`; in Needs me they always show, since something on

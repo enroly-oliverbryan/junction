@@ -463,6 +463,11 @@ fn left(e: El) -> El {
     row().child(e)
 }
 
+/// A spinner beside what's under way.
+fn busy(msg: &str, k: &Kit) -> El {
+    row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note(msg, k))
+}
+
 pub(crate) fn note(msg: impl Into<String>, k: &Kit) -> El {
     text(msg.into()).font(k.ty.caption()).color(k.c.text_muted).wrap()
 }
@@ -500,14 +505,14 @@ fn jira_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     if s.form.sites.is_empty() {
         if st.signing_in {
-            return sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Finish signing in to Atlassian in your browser", k)));
+            return sec.child(busy("Finish signing in to Atlassian in your browser", k));
         }
         if st.needs_sign_in || st.error.is_some() {
             return sec.child(note("Sign in with your Atlassian account. Junction reads Jira through Atlassian's MCP server and keeps the sign-in in your Keychain.", k)).child(left(
                 button("Connect Jira").on_press(|s: &mut State| s.send(Command::SignIn(Source::Jira))).build(k).key("jira-sign-in")),
             );
         }
-        return sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Connecting to Jira", k)));
+        return sec.child(busy("Connecting to Jira", k));
     }
 
     // Site: a menu when the account reads more than one.
@@ -567,7 +572,7 @@ fn github_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut sec = section("setup-github", "GitHub", state, k);
     let retry = || left(button("Check again").on_press(|s: &mut State| s.send(Command::GhAccounts)).build(k).key("gh-retry"));
     match &s.form.accounts {
-        None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Asking the GitHub CLI for its accounts", k))),
+        None => sec.child(busy("Asking the GitHub CLI for its accounts", k)),
         Some(Err(e)) if e == github::NO_GH => sec
             .child(note("Junction reads pull requests with the GitHub CLI's sign-in. Install it, log in, then check again:", k))
             .child(command("brew install gh", k))
@@ -749,8 +754,8 @@ fn opencode_section(s: &State, k: &Kit) -> El {
         )
     };
     sec = match &s.opencode {
-        None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Looking for the OpenCode service", k))),
-        Some(Status::Starting) => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Starting OpenCode's service (opencode serve --service)", k))),
+        None => sec.child(busy("Looking for the OpenCode service", k)),
+        Some(Status::Starting) => sec.child(busy("Starting OpenCode's service (opencode serve --service)", k)),
         Some(Status::Connected { version, url }) => sec.child(note(format!("OpenCode {version} at {url}"), k)),
         Some(Status::Unauthorized { url }) => {
             sec = sec.child(error(format!("The service at {url} refused the password in its registration."), k));
@@ -876,7 +881,7 @@ fn models_sections(s: &State, k: &Kit) -> Vec<El> {
     let intro = section("setup-models", "Models", None, k).child(note(ABOUT, k));
     let models = match (&s.settings.opencode, &s.agents.models) {
         (false, _) => return vec![intro.child(note("Turn on OpenCode in Connections to choose its models.", k))],
-        (true, None) => return vec![intro.child(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note("Listing OpenCode's models", k)))],
+        (true, None) => return vec![intro.child(busy("Listing OpenCode's models", k))],
         (true, Some(Err(e))) => return vec![intro.child(note(format!("Couldn't list OpenCode's models: {e}"), k))],
         (true, Some(Ok(m))) => &m.list,
     };
@@ -1057,10 +1062,11 @@ fn toggle(s: &mut State, key: &str) {
 /// First-run setup's Finish button, with why it can't finish yet.
 fn footer(s: &State, k: &Kit) -> El {
     let mut r = row().w_full().center_y().justify_end().gap(12.0);
-    if let Some(why) = setup_blocker(s) {
+    let blocker = setup_blocker(s);
+    if let Some(why) = blocker {
         r = r.child(note(why, k));
     }
-    r.child(button("Finish setup").disabled(setup_blocker(s).is_some()).on_press(|s: &mut State| s.finish_setup()).build(k).key("finish-setup"))
+    r.child(button("Finish setup").disabled(blocker.is_some()).on_press(|s: &mut State| s.finish_setup()).build(k).key("finish-setup"))
 }
 
 #[cfg(test)]

@@ -128,7 +128,7 @@ impl TimelineHost for State {
         self.agents.live.focused.as_deref()
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+        self.agents.live.transcript_of(session)
     }
     fn session_directory(&self, session: &str) -> Option<&str> {
         self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.as_str())

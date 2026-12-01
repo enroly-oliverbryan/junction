@@ -16,7 +16,7 @@ impl TodosHost for State {
         self.agent_running(id)
     }
     fn transcript(&self, id: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == id)
+        self.agents.live.transcript_of(id)
     }
     fn transcript_version(&self, _id: &str) -> u64 {
         self.agents.live.transcript_version
@@ -96,7 +96,7 @@ impl FindHost for State {
         &mut self.agents.live.find
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+        self.agents.live.transcript_of(session)
     }
     fn transcript_version(&self, _session: &str) -> u64 {
         self.agents.live.transcript_version

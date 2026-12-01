@@ -133,7 +133,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let c = &k.c;
 
     let sessions = s.board_sessions();
-    let columns = board(&s.tickets, &s.prs, &sessions, s.show_others, &s.settings.columns);
+    let columns = board(&s.tickets, &s.prs, &sessions, s.settings.show_others, &s.settings.columns);
     let board = match s.settings.board {
         BoardLayout::Columns => columns
             .into_iter()
@@ -437,14 +437,8 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
         .child(text(time_range(e)).font(k.ty.small).color(c.text_faint));
     if let Some(url) = &e.join_url {
-        let url = url.clone();
         card = card.child(
-            button("Join")
-                .on_press_tx(move |_: &mut State, tx| {
-                    let _ = tx.open_url(&url);
-                })
-                .build(k)
-                .key("join-meeting"),
+            open_button("Join", url, "join-meeting", k),
         );
     }
     card
@@ -472,9 +466,7 @@ fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
         .fill(if on_now { c.layer_02 } else { Color::TRANSPARENT })
         .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber(k) } else { c.text_muted }).w(38.0))
         .child(col().grow(1.0).shrink().w(0.0).child(title))
-        .on_press_tx(move |_: &mut State, tx| {
-            let _ = tx.open_url(&url);
-        });
+        .on_press_tx(opens(url));
     let row_ = k.interactive(row_);
     if past { row_.opacity(0.45) } else { row_ }
 }
@@ -489,7 +481,7 @@ impl State {
     /// layout), or one list in order with folded sections left out (list layout).
     pub(crate) fn walk_order(&self) -> Vec<Vec<String>> {
         let sessions = self.board_sessions();
-        let columns = board(&self.tickets, &self.prs, &sessions, self.show_others, &self.settings.columns);
+        let columns = board(&self.tickets, &self.prs, &sessions, self.settings.show_others, &self.settings.columns);
         let keys = |cards: &[Card]| cards.iter().map(|c| c.ticket.key.clone()).collect::<Vec<_>>();
         match self.settings.board {
             BoardLayout::Columns => columns.iter().map(|(_, cards)| keys(cards)).filter(|k| !k.is_empty()).collect(),
@@ -593,7 +585,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .build(k)
         .key("sync")
         .label("Sync");
-    let others = Switch::new(s.show_others)
+    let others = Switch::new(s.settings.show_others)
         .label("Show others' tickets")
         .on_toggle(|s: &mut State| s.toggle_show_others())
         .build(k)
@@ -640,7 +632,7 @@ fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
     }
     for card in cards {
         let selected = s.shows_selected(&card.ticket.key);
-        list = list.child(ticket_card(card, selected, s.show_others, k));
+        list = list.child(ticket_card(card, selected, s.settings.show_others, k));
     }
     col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().gap(10.0).child(header).child(list)
 }
@@ -706,24 +698,22 @@ fn list_section(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
         if i > 0 {
             list = list.child(Divider::horizontal().build(k));
         }
-        list = list.child(ticket_row(card, s.shows_selected(&card.ticket.key), s.show_others, k));
+        list = list.child(ticket_row(card, s.shows_selected(&card.ticket.key), s.settings.show_others, k));
     }
     section.child(list)
 }
 
 /// Width of the issue type and key at the start of each list row, so summaries line up.
 const ROW_KEY_W: f32 = 112.0;
+/// Pull requests on a list row before "+N more".
+const ROW_PRS: usize = 2;
 
 /// A ticket in the list layout: type and key, then the summary over a line of what needs me,
 /// status, pull requests and active sessions.
 fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
-    let mut key = row().w(ROW_KEY_W).center_y().gap(6.0);
-    if let Some(ty) = &t.issue_type {
-        key = key.child(type_icon(ty, 14.0));
-    }
-    let key = key.child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted).truncate().shrink().min_w(0.0));
+    let key = type_and_key(t, k).w(ROW_KEY_W);
 
     let mut head = row()
         .w_full()
@@ -741,25 +731,17 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     if let Some(why) = needs_summary(card) {
         meta = meta.child(text(why).font(k.ty.small_medium).color(red(k)).truncate().shrink().min_w(0.0));
     }
-    let mut about = vec![t.status.as_str()];
-    if !t.mine {
-        about.push(t.assignee.as_deref().unwrap_or("Unassigned"));
-    }
-    meta = meta.child(text(about.join(" · ")).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
-    // As on the cards: pull requests that need me first, active sessions that need me first.
-    let mut prs = card.prs.clone();
-    prs.sort_by_key(|pr| !card.needs.iter().any(|n| matches!(n, Need::Pr(p, _) if p.id == pr.id)));
+    meta = meta.child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    let prs = card.prs_shown();
     for pr in prs.iter().take(ROW_PRS) {
         meta = meta.child(
             row().center_y().gap(6.0).child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(c.text_muted)).child(pr_state(pr, k)),
         );
     }
-    let mut sessions: Vec<&Session> = card.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
-    sessions.sort_by_key(|s| !s.state.needs_me());
+    let sessions = card.sessions_shown();
     if let Some(sess) = sessions.first() {
         meta = meta.child(
             row()
-                
                 .center_y()
                 .gap(6.0)
                 .child(state_dot(sess.state, k))
@@ -795,15 +777,21 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     if is_done(t) { body.opacity(0.5) } else { body }
 }
 
-/// Pull requests on a list row before "+N more".
-const ROW_PRS: usize = 2;
-
-/// The clickable shell every card shares.
 /// The outline that marks my tickets while other people's are shown.
 fn mine_outline(k: &Kit) -> Color {
     tone(k, [0.78, 0.0, 0.0], [0.45, 0.0, 0.0])
 }
 
+/// The issue type's icon and the key, at the start of a card or a list row.
+fn type_and_key(t: &Ticket, k: &Kit) -> El {
+    let mut key = row().center_y().gap(6.0);
+    if let Some(ty) = &t.issue_type {
+        key = key.child(type_icon(ty, 14.0));
+    }
+    key.child(text(t.key.clone()).font(k.ty.small_medium).color(k.c.text_muted).truncate().shrink().min_w(0.0))
+}
+
+/// The clickable shell every card shares.
 fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k: &Kit) -> El {
     let c = &k.c;
     let id_ = id.to_string();
@@ -827,12 +815,7 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
 fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
-    let mut key = row().center_y().gap(6.0);
-    if let Some(ty) = &t.issue_type {
-        key = key.child(type_icon(ty, 14.0));
-    }
-    let key = key.child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted));
-    let mut top = row().w_full().center_y().justify_between().gap(6.0).child(key);
+    let mut top = row().w_full().center_y().justify_between().gap(6.0).child(type_and_key(t, k));
     let envs = feature_envs(card.prs.iter().copied());
     if t.flagged || !envs.is_empty() {
         let mut badges = row().center_y().gap(4.0);
@@ -844,10 +827,6 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         }
         top = top.child(badges);
     }
-    let mut meta = vec![t.status.as_str()];
-    if !t.mine {
-        meta.push(t.assignee.as_deref().unwrap_or("Unassigned"));
-    }
     let outline = (show_others && t.mine).then(|| mine_outline(k));
     let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
     if let Some(why) = needs_summary(card) {
@@ -855,10 +834,8 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     }
     body = body
         .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(3))
-        .child(text(meta.join(" · ")).font(k.ty.small).color(c.text_faint).truncate());
-    // Pull requests that need me first, so they're never behind "+N more".
-    let mut prs = card.prs.clone();
-    prs.sort_by_key(|pr| !card.needs.iter().any(|n| matches!(n, Need::Pr(p, _) if p.id == pr.id)));
+        .child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate());
+    let prs = card.prs_shown();
     if !prs.is_empty() {
         let mut list = col().w_full().gap(4.0).pt(2.0);
         for pr in prs.iter().take(CARD_PRS) {
@@ -869,9 +846,7 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         }
         body = body.child(Divider::horizontal().build(k)).child(list);
     }
-    // Active sessions: ones that need me first, then running. Idle ones only show in the detail.
-    let mut sessions: Vec<&Session> = card.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
-    sessions.sort_by_key(|s| !s.state.needs_me());
+    let sessions = card.sessions_shown();
     if !sessions.is_empty() {
         let mut list = col().w_full().gap(4.0).pt(2.0);
         for sess in sessions.iter().take(CARD_SESSIONS) {
@@ -1032,13 +1007,14 @@ fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
 }
 
 fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
-    let url = url.to_string();
-    button(label)
-        .on_press_tx(move |_: &mut State, tx| {
-            let _ = tx.open_url(&url);
-        })
-        .build(k)
-        .key(key.to_string())
+    button(label).on_press_tx(opens(url.to_owned())).build(k).key(key.to_string())
+}
+
+/// A press handler that opens `url` in the browser.
+pub(crate) fn opens(url: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
+    move |_: &mut State, tx: &mut rune::Tx| {
+        let _ = tx.open_url(&url);
+    }
 }
 
 fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
@@ -1113,9 +1089,7 @@ fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
             .border(1.0, c.border_muted)
             .child(info)
             .child(icon(&OPEN_EXTERNAL, 14.0).color(c.text_faint).a11y_hidden())
-            .on_press_tx(move |_: &mut State, tx| {
-                let _ = tx.open_url(&url);
-            });
+            .on_press_tx(opens(url));
         list = list.child(k.interactive(row_));
     }
     list

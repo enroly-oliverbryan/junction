@@ -253,7 +253,7 @@ impl RewindHost for State {
         self.agents.live.transcript_version += 1;
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+        self.agents.live.transcript_of(session)
     }
     fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript> {
         self.agents.live.transcript_version += 1;
@@ -342,7 +342,7 @@ impl ForkHost for State {
         self.watch_agents();
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+        self.agents.live.transcript_of(session)
     }
     /// The live thread reads the fork's transcript once the chat shows it.
     fn insert_transcript(&mut self, _session: String, _transcript: Transcript) {}
@@ -385,7 +385,7 @@ impl MessageNavHost for State {
         self.agents.live.focused.as_deref() == Some(session)
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
-        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+        self.agents.live.transcript_of(session)
     }
     fn timeline_rows(&self, session: &str) -> Option<Rc<Projection>> {
         MessageNavHost::transcript(self, session).map(|t| session_view::timeline::rows(self, t))

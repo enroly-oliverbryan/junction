@@ -53,8 +53,6 @@ pub struct State {
     /// A ticket key or a pull request id.
     pub selected: Option<String>,
     pub inspector: PaneState,
-    /// Show tickets assigned to other people (ones my pull requests name) in the status columns.
-    pub show_others: bool,
     /// The list layout's folded sections. Release starts folded: it's what's already done.
     pub folded: Vec<model::Column>,
     pub jira: SourceStatus,
@@ -89,9 +87,7 @@ impl State {
     }
 
     pub fn toggle_show_others(&mut self) {
-        self.show_others = !self.show_others;
-        let value = if self.show_others { "true" } else { "false" };
-        self.persist(|db| db.set_setting(SHOW_OTHERS, value));
+        self.update_settings(|s| s.show_others = !s.show_others);
     }
 
     /// Folds or unfolds a section of the list layout.
@@ -240,6 +236,7 @@ impl State {
     }
 }
 
+/// Where "Show others' tickets" was kept before it joined `Settings`.
 const SHOW_OTHERS: &str = "show_others";
 
 /// Junction's items in the app menu. `login` rebuilds the menu when its check changes.
@@ -280,7 +277,6 @@ fn init() -> State {
         prs: Vec::new(),
         selected: None,
         inspector: PaneState::new(340.0).range(280.0, 520.0).collapsed(),
-        show_others: false,
         folded: vec![model::Column::Release],
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
@@ -309,7 +305,6 @@ fn init() -> State {
                     .into_iter()
                     .filter(|e| chrono::DateTime::from_timestamp(e.end, 0).is_some_and(|t| t.with_timezone(&chrono::Local).date_naive() >= today))
                     .collect();
-                s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
                 if let Some(json) = db.setting(settings::STORE_KEY).ok().flatten() {
                     let (loaded, dropped) = Settings::parse(&json);
                     if !dropped.is_empty() {
@@ -320,6 +315,14 @@ fn init() -> State {
                         }
                     }
                     s.settings = loaded;
+                }
+                // "Show others' tickets" used to be its own row: it moves into the settings once.
+                if let Some(old) = db.setting(SHOW_OTHERS).ok().flatten() {
+                    s.settings.show_others = old == "true";
+                    let json = s.settings.to_json();
+                    if db.set_setting(settings::STORE_KEY, &json).and_then(|()| db.delete_setting(SHOW_OTHERS)).is_err() {
+                        crate::log::error(format_args!("moving show_others into the settings"));
+                    }
                 }
                 s.form = Form::new(&s.settings);
                 s.restore_pane_widths();
@@ -780,7 +783,7 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.show_others);
+        assert!(rt.state.settings.show_others);
         assert!(rt.find("LUM-0").is_some());
     }
 
