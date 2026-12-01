@@ -38,6 +38,20 @@ static SETTINGS: Icon = Icon {
     body: r#"<path d="M2.5 5H4.2M7.8 5H13.5M2.5 11H8.2M11.8 11H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="6" cy="5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="10" cy="11" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
 };
 
+/// Three side-by-side columns: the board's Columns layout.
+static LAYOUT_COLUMNS: Icon = Icon {
+    name: "junction-layout-columns",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M6.2 3V13M9.8 3V13" stroke="currentColor" stroke-width="1.3" fill="none"/>"#,
+};
+
+/// Stacked rows: the board's List layout.
+static LAYOUT_LIST: Icon = Icon {
+    name: "junction-layout-list",
+    view: 16.0,
+    body: r#"<path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+};
+
 /// Jira's issue type icons: a coloured tile with a white glyph, in Jira's own colours.
 static TYPE_EPIC: Icon = Icon {
     name: "junction-type-epic",
@@ -659,8 +673,14 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
     // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
     // takes its content's width, so the row asks for more than any window and shrinks to fit.
-    let layout = SegmentedControl::new(&BoardLayout::ALL.map(BoardLayout::label), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
+    // Icon-only segments: the layout's name is each one's tooltip and accessible name.
+    let mut layout = SegmentedControl::new(&BoardLayout::ALL.map(|_| ""), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
         .label("Board layout")
+        .icons(&BoardLayout::ALL.map(|l| Some(layout_icon(l))));
+    for (i, l) in BoardLayout::ALL.iter().enumerate() {
+        layout = layout.help(i, l.label());
+    }
+    let layout = layout
         .fit()
         .on_pick(|s: &mut State, i, _| s.update_settings(|st| st.board = BoardLayout::ALL[i]))
         .build(k)
@@ -676,6 +696,13 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         trailing = trailing.child(usage);
     }
     Toolbar::new().leading(leading).trailing(trailing.child(settings))
+}
+
+fn layout_icon(l: BoardLayout) -> &'static Icon {
+    match l {
+        BoardLayout::Columns => &LAYOUT_COLUMNS,
+        BoardLayout::List => &LAYOUT_LIST,
+    }
 }
 
 fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
