@@ -172,6 +172,11 @@ impl State {
         self.sync_agent_focus();
     }
 
+    /// Whether a sync worker runs (not in headless runs and tests).
+    pub fn has_worker(&self) -> bool {
+        self.link.is_some()
+    }
+
     pub fn send(&mut self, cmd: Command) {
         if let Some(link) = &self.link {
             let _ = link.commands.send(cmd);
@@ -206,6 +211,7 @@ impl State {
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
             Event::Git(done) => self.got_git(done),
+            Event::Attached(read) => self.attached(read),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;

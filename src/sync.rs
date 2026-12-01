@@ -74,6 +74,8 @@ pub enum Command {
     Live(opencode_live::LiveCommand),
     /// Git for a commit suggestion, on its own thread (answered with `Event::Git`).
     Git(crate::commits::GitJob),
+    /// Read a file to attach inline to a chat prompt (answered with `Event::Attached`).
+    ReadAttachment(std::path::PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +133,7 @@ pub enum Event {
     Usage(usage::Provider, Result<usage::Limits, String>),
     Live(opencode_live::LiveEvent),
     Git(crate::commits::GitDone),
+    Attached(Result<opencode_kit::model::Attachment, String>),
 }
 
 /// The UI's end of the worker.
@@ -358,6 +361,10 @@ impl Worker {
                     Some(Command::Git(job)) => {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::Git(crate::commits::run(job))));
+                    }
+                    Some(Command::ReadAttachment(path)) => {
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::Attached(session_view::composer::attachments::from_path(&path))));
                     }
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::DetectEditors) => {

@@ -461,12 +461,15 @@ impl State {
     fn attach_path(&mut self, path: &Path) {
         let name = attach::name_of(path);
         match std::fs::metadata(path) {
-            Ok(m) if m.is_file() && attach::native_mime(path).is_some() && m.len() as usize <= attach::MAX_BYTES => match attach::from_path(path) {
-                Ok(a) => {
-                    attach::push_unique(&mut self.agents.live.files, a);
+            // Read on the worker (up to 20 MB): `Event::Attached` brings it back.
+            Ok(m) if m.is_file() && attach::native_mime(path).is_some() && m.len() as usize <= attach::MAX_BYTES => {
+                if self.has_worker() {
+                    self.send(crate::sync::Command::ReadAttachment(path.to_path_buf()));
+                } else {
+                    let read = attach::from_path(path);
+                    self.attached(read);
                 }
-                Err(e) => self.chat_error(e),
-            },
+            }
             Ok(m) if m.is_file() => {
                 let mime = match attach::head(path) {
                     Ok(h) => attach::mime_for(path, &h).to_owned(),
@@ -479,6 +482,16 @@ impl State {
             }
             Ok(_) => self.chat_error(format!("{name} is a folder")),
             Err(e) => self.chat_error(format!("{name}: {e}")),
+        }
+    }
+
+    /// A file read for the composer (`attach_path`), or why it couldn't be.
+    pub fn attached(&mut self, read: Result<opencode_kit::model::Attachment, String>) {
+        match read {
+            Ok(a) => {
+                attach::push_unique(&mut self.agents.live.files, a);
+            }
+            Err(e) => self.chat_error(e),
         }
     }
 

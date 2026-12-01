@@ -165,6 +165,13 @@ impl State {
         let ids: Vec<String> = self.agents.sessions.iter().map(|s| s.id.clone()).collect();
         if ids != self.agents.live.watched {
             self.agents.live.watched = ids.clone();
+            // What was kept per session goes with the sessions no longer recorded.
+            let live = &mut self.agents.live;
+            live.viewed.retain(|id, _| ids.contains(id));
+            live.suggestions.retain(|id, _| ids.contains(id));
+            live.dismissed.retain(|(id, _)| ids.contains(id));
+            live.history.forget_others(&ids);
+            live.notices.forget_others(&ids);
             self.live(LiveCommand::Watch(ids));
         }
         let mut folders: Vec<String> = self.agents.sessions.iter().map(|s| s.directory.clone()).collect();
@@ -327,7 +334,12 @@ impl State {
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
             LiveEvent::Written { ticket, result } => crate::history::written(self, ticket, *result),
             LiveEvent::Failed { session, error } => {
-                live.answered.clear();
+                // Answers to this session's requests (its own, or its subagents' when it's a
+                // root) are no longer in flight; others' still are.
+                let family: Vec<&str> = live.sessions.iter().filter(|ls| ls.id == session).flat_map(|ls| ls.pending.iter().map(|p| p.id())).collect();
+                let own: Vec<&str> = live.sessions.iter().flat_map(|ls| ls.pending.iter()).filter(|p| p.session() == session).map(|p| p.id()).collect();
+                let failed: Vec<String> = family.into_iter().chain(own).map(str::to_owned).collect();
+                live.answered.retain(|id| !failed.contains(id));
                 live.errors.retain(|(s, _)| *s != session);
                 live.errors.push((session, error));
             }

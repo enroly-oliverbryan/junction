@@ -51,6 +51,14 @@ pub struct History {
     fork_parent: Option<String>,
 }
 
+impl History {
+    /// Forgets what it kept for sessions not in `recorded`.
+    pub fn forget_others(&mut self, recorded: &[String]) {
+        self.infos.retain(|id, _| recorded.contains(id));
+        self.drafts.retain(|id, _| recorded.contains(id));
+    }
+}
+
 /// The live thread's sessions: a revert reported while no rewind is on its way.
 pub fn sessions(s: &mut State, sessions: &[LiveSession]) {
     for l in sessions {

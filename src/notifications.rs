@@ -25,6 +25,13 @@ pub struct Notices {
     roots: HashMap<String, String>,
 }
 
+impl Notices {
+    /// Forgets subagents whose root isn't in `recorded`.
+    pub fn forget_others(&mut self, recorded: &[String]) {
+        self.roots.retain(|_, root| recorded.contains(root));
+    }
+}
+
 /// A stream event a notification may be posted for (`LiveEvent::Notice`).
 pub fn event(s: &mut State, ty: &str, data: &Value, session: &str, root: &str, running_child: bool) {
     if session != root {

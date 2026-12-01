@@ -391,9 +391,7 @@ impl Runner {
     /// Reads everything again: the running set, each root, and the focused transcript.
     fn resync(&mut self) {
         let Some(server) = self.server.clone() else { return };
-        for root in self.live.roots.clone() {
-            self.refresh(&root);
-        }
+        self.refresh_all(self.live.roots.clone());
         match server.get("/api/session/active") {
             Ok(v) => {
                 let map = v.get("data").unwrap_or(&v);
@@ -405,42 +403,24 @@ impl Runner {
         self.read_transcript();
     }
 
-    /// One root: its info, its subagents and theirs (down `FAMILY_DEPTH` levels), and the
-    /// family's pending requests. A request from a subagent's subagent answered while the stream
-    /// was down goes too.
+    /// One root read again (`read_root`).
     fn refresh(&mut self, root: &str) {
-        let Some(server) = &self.server else { return };
-        let info = server.get(&format!("/api/session/{root}")).ok().map(|v| parse_session(v.get("data").unwrap_or(&v)));
-        let mut family: Vec<String> = Vec::new();
-        let mut level = vec![root.to_owned()];
-        // Every level read: a session of the family that wasn't found is gone.
-        let mut complete = true;
-        for _ in 0..FAMILY_DEPTH {
-            let mut next = Vec::new();
-            for parent in &level {
-                match server.children(parent) {
-                    Ok(c) => next.extend(c.into_iter().map(|s| s.id).filter(|id| *id != root && !family.contains(id))),
-                    Err(_) => complete = false,
-                }
-            }
-            if next.is_empty() {
-                break;
-            }
-            family.extend(next.iter().cloned());
-            level = next;
-        }
-        let mut pending = Vec::new();
-        for session in std::iter::once(root.to_owned()).chain(family.iter().cloned()) {
-            // Either read failing keeps what the session had: never prune on an error.
-            match (server.pending_permissions(&session), server.pending_forms(&session)) {
-                (Ok(mut permissions), Ok(forms)) => {
-                    permissions.extend(forms);
-                    pending.push((session, permissions));
-                }
-                _ => complete = false,
+        self.refresh_all(vec![root.to_owned()]);
+    }
+
+    /// Roots read again, `READ_AT_ONCE` at a time: each is a few requests per subagent, and
+    /// one after another they held up the stream after every reconnect.
+    fn refresh_all(&mut self, roots: Vec<String>) {
+        let Some(server) = self.server.clone() else { return };
+        for chunk in roots.chunks(READ_AT_ONCE) {
+            let reads: Vec<RootRead> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk.iter().map(|root| scope.spawn(|| read_root(&server, root))).collect();
+                handles.into_iter().filter_map(|h| h.join().ok()).collect()
+            });
+            for r in reads {
+                self.live.refreshed(&r.root, r.info, r.family, r.pending, r.complete);
             }
         }
-        self.live.refreshed(root, info, family, pending, complete);
         self.dirty = true;
     }
 
@@ -468,13 +448,12 @@ impl Runner {
             }
             LiveCommand::Watch(roots) => {
                 let added: Vec<String> = roots.iter().filter(|r| !self.live.roots.contains(r)).cloned().collect();
+                self.suggested.retain(|id, _| roots.contains(id));
                 self.live.watch(roots);
                 if self.live.roots.is_empty() {
                     self.close();
                 }
-                for root in added {
-                    self.refresh(&root);
-                }
+                self.refresh_all(added);
                 self.dirty = true;
             }
             LiveCommand::Focus(id) => {
@@ -617,6 +596,55 @@ impl Runner {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
         }
     }
+}
+
+/// Roots `Runner::refresh_all` reads at once.
+const READ_AT_ONCE: usize = 6;
+
+/// What a read of one root found (`Live::refreshed`).
+struct RootRead {
+    root: String,
+    info: Option<SessionInfo>,
+    family: Vec<String>,
+    pending: Vec<(String, Vec<Pending>)>,
+    complete: bool,
+}
+
+/// One root: its info, its subagents and theirs (down `FAMILY_DEPTH` levels), and the family's
+/// pending requests. A request from a subagent's subagent answered while the stream was down
+/// goes too. Blocking.
+fn read_root(server: &Server, root: &str) -> RootRead {
+    let info = server.get(&format!("/api/session/{root}")).ok().map(|v| parse_session(v.get("data").unwrap_or(&v)));
+    let mut family: Vec<String> = Vec::new();
+    let mut level = vec![root.to_owned()];
+    // Every level read: a session of the family that wasn't found is gone.
+    let mut complete = true;
+    for _ in 0..FAMILY_DEPTH {
+        let mut next = Vec::new();
+        for parent in &level {
+            match server.children(parent) {
+                Ok(c) => next.extend(c.into_iter().map(|s| s.id).filter(|id| *id != root && !family.contains(id))),
+                Err(_) => complete = false,
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        family.extend(next.iter().cloned());
+        level = next;
+    }
+    let mut pending = Vec::new();
+    for session in std::iter::once(root.to_owned()).chain(family.iter().cloned()) {
+        // Either read failing keeps what the session had: never prune on an error.
+        match (server.pending_permissions(&session), server.pending_forms(&session)) {
+            (Ok(mut permissions), Ok(forms)) => {
+                permissions.extend(forms);
+                pending.push((session, permissions));
+            }
+            _ => complete = false,
+        }
+    }
+    RootRead { root: root.to_owned(), info, family, pending, complete }
 }
 
 #[cfg(test)]

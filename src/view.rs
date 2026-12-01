@@ -223,10 +223,19 @@ fn chat_column(s: &State, k: &Kit, reduced: bool, layer: &mut Vec<El>) -> El {
         .on_double_press(|s: &mut State| {
             s.agents.live.pane.reset_width();
             s.save_chat_width();
+        })
+        // From the keyboard too: arrows step the width, Page Up and Down ten steps.
+        .on_step(|s: &mut State, steps, _| {
+            let p = &mut s.agents.live.pane;
+            p.set_width(p.width() + steps as f32 * CHAT_STEP);
+            s.save_chat_width();
         });
     slot = slot.child(grip);
     slot
 }
+
+/// Points one arrow key on the chat's grip widens or narrows it by.
+const CHAT_STEP: f32 = 20.0;
 
 /// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
 /// (and uses the token nowhere else), so a transparent one leaves the pane unoutlined. The
