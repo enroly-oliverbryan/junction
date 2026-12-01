@@ -7,7 +7,8 @@
 //! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
-//! carries `BRIEFING` (`briefed`), hidden from the chat through the prompt's display text.
+//! leads with `BRIEFING` (`briefed`), which the live thread takes out of the transcripts it
+//! hands the chat (`unbriefed`).
 
 use std::path::Path;
 
@@ -37,9 +38,21 @@ Whenever you finish work that needs committing, without being asked, call the `j
 (in code mode: `tools.junction.suggest_commit`) once per group of files by area of work, with a message in the repository's style. \
 Don't write commit messages in the chat instead.";
 
-/// A session's first prompt as the agent gets it: the text, then `BRIEFING`.
+/// Between `BRIEFING` and the prompt, so the agent reads where the briefing ends.
+const BRIEFING_END: &str = "\n\n---\n\n";
+
+/// A session's first prompt as the agent gets it: `BRIEFING`, then the text.
 pub fn briefed(text: &str) -> String {
-    format!("{}\n\n{BRIEFING}\n", text.trim_end())
+    format!("{BRIEFING}{BRIEFING_END}{}", text.trim_end())
+}
+
+/// A user message's text as the chat shows it: without `BRIEFING`, which leads a first prompt
+/// (or, from Junctions before it moved, ends one).
+pub fn unbriefed(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix(BRIEFING) {
+        return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
+    }
+    text.trim_end().strip_suffix(BRIEFING).map_or(text, str::trim_end)
 }
 
 /// Why a session that isn't Junction's can't use the tool.
@@ -117,8 +130,16 @@ mod tests {
     #[test]
     fn a_first_prompt_is_briefed_on_suggesting_commits() {
         let p = briefed("Add a copy button\n\n");
-        assert!(p.starts_with("Add a copy button\n\n## Committing in Junction"), "{p}");
+        assert!(p.starts_with("## Committing in Junction"), "{p}");
+        assert!(p.ends_with("\n\n---\n\nAdd a copy button"), "{p}");
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
+    }
+
+    #[test]
+    fn the_chat_shows_a_briefed_prompt_as_typed() {
+        assert_eq!(unbriefed(&briefed("Add a copy button")), "Add a copy button");
+        assert_eq!(unbriefed(&format!("Add a copy button\n\n{BRIEFING}\n")), "Add a copy button", "as an older Junction sent it");
+        assert_eq!(unbriefed("Add a copy button"), "Add a copy button");
     }
 
     #[test]

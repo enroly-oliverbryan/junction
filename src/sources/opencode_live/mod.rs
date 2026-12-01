@@ -28,6 +28,20 @@ use mcp::close_later;
 use super::opencode::{connect, endpoint};
 use crate::model::{CommitSuggestion, SessionState};
 
+/// A transcript as the chat shows it: first prompts without Junction's briefing
+/// (`commit_tool::briefed`). OpenCode keeps the prompt as sent and the timeline shows its text.
+fn unbriefed(mut t: Transcript) -> Transcript {
+    for m in &mut t.messages {
+        if let Message::User { text, .. } = m {
+            let shown = super::commit_tool::unbriefed(text);
+            if shown.len() != text.len() {
+                *text = shown.to_owned();
+            }
+        }
+    }
+    t
+}
+
 /// The stream's read idle timeout: the server's heartbeat comes every 15 s.
 const STREAM_IDLE: Duration = Duration::from_secs(45);
 /// At most this often a snapshot goes to the UI while text streams in.
@@ -268,7 +282,7 @@ impl Runner {
             (self.emit)(LiveEvent::Sessions(self.live.snapshot()));
         }
         if self.transcript_dirty {
-            (self.emit)(LiveEvent::Transcript(self.transcript.clone()));
+            (self.emit)(LiveEvent::Transcript(self.transcript.clone().map(unbriefed)));
         }
         self.dirty = false;
         self.transcript_dirty = false;
