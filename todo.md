@@ -1,5 +1,9 @@
 # todo.md
 
+- model selector in opencode view
+- make "Show others' tickets" a checkbox instead (less text too)
+- dark mode should be darker
+
 Known gaps, from the code review of December 2026. The rest of that review is done.
 
 - The live thread's reconnect, rediscovery and close paths (`Runner` in `sources/opencode_live/`) are only covered by the `#[ignore]` live tests; a fake `EventHub` would let them run in `cargo test`.
