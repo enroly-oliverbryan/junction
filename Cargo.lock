@@ -2173,6 +2173,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-service-management",
  "opencode-feature-composer-input",
+ "opencode-feature-find",
  "opencode-feature-mentions",
  "opencode-feature-open-in",
  "opencode-feature-timeline-extras",
@@ -3021,6 +3022,23 @@ dependencies = [
  "rune-kit",
  "rune-theme-opencode",
  "serde_json",
+ "session-view",
+]
+
+[[package]]
+name = "opencode-feature-find"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "memchr",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
  "session-view",
 ]
 

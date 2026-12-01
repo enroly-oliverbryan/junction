@@ -34,6 +34,8 @@ pub struct AgentLive {
     /// The todos pill's list is open, and its finishing ticks (`chat_features.rs`).
     pub todo_open: bool,
     pub todo_ticks: opencode_feature_timeline_extras::todos::Ticks,
+    /// Find in the transcript (⌘F).
+    pub find: opencode_feature_find::Find,
     /// The session the live thread keeps a transcript of (the last focus sent).
     pub focused: Option<String>,
     /// The sessions the live thread was last told to follow.
@@ -83,6 +85,7 @@ impl Default for AgentLive {
             transcript_version: 0,
             todo_open: false,
             todo_ticks: Default::default(),
+            find: Default::default(),
             focused: None,
             watched: Vec::new(),
             errors: Vec::new(),
@@ -145,6 +148,7 @@ impl State {
         // The view's wakers were set up once, at launch.
         std::mem::swap(&mut fresh.view, &mut self.agents.live.view);
         std::mem::swap(&mut fresh.menus, &mut self.agents.live.menus);
+        std::mem::swap(&mut fresh.find, &mut self.agents.live.find);
         if let Some(w) = self.settings.chat_width {
             fresh.pane.set_width(w);
         }

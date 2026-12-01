@@ -1,10 +1,12 @@
 //! OpenCode Desktop's session features in the chat, from opencode-rune's feature crates, with
 //! `State` as their host: the agent's plan as a pill over the composer
-//! (`opencode-feature-timeline-extras::todos`).
+//! (`opencode-feature-timeline-extras::todos`) and Find in the transcript (`opencode-feature-find`,
+//! ⌘F, ⌘G and ⇧⌘G, its bar under the chat's header).
 
+use opencode_feature_find::{self as find, Find, FindHost};
 use opencode_feature_timeline_extras::todos::{self, Ticks, TodosHost};
 use opencode_kit::model::Transcript;
-use rune::{El, Tx, el};
+use rune::{El, KeyEvent, Tx, el};
 use session_view::palette::Pal;
 
 use crate::State;
@@ -61,9 +63,53 @@ pub fn overlays(s: &State, p: &Pal) -> Vec<El> {
     vec![dismiss, panel]
 }
 
-/// The features' frame work: the plan's finishing ticks.
+/// The features' frame work: the plan's finishing ticks, Find's index and matches.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    todos::sync(s, now, tx)
+    let ticked = todos::sync(s, now, tx);
+    find::poll(s, tx) || ticked
+}
+
+/// The Find bar, while Find is open.
+pub fn find_bar(s: &State, p: &Pal) -> Option<El> {
+    find::bar(s, p)
+}
+
+/// ⌘F opens Find on the chat's session, ⌘G and ⇧⌘G step through its matches, Escape closes it.
+pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.agents.live.focused.is_none() {
+        return false;
+    }
+    if ev.key == rune::Key::Escape && s.agents.live.find.is_open() {
+        return find::dismiss_key(s, ev, tx);
+    }
+    find::shortcut(s, ev, tx)
+}
+
+impl FindHost for State {
+    fn find(&self) -> &Find {
+        &self.agents.live.find
+    }
+    fn find_mut(&mut self) -> &mut Find {
+        &mut self.agents.live.find
+    }
+    fn transcript(&self, session: &str) -> Option<&Transcript> {
+        self.agents.live.transcript.as_ref().filter(|t| t.session == session)
+    }
+    fn transcript_version(&self, _session: &str) -> u64 {
+        self.agents.live.transcript_version
+    }
+    fn expanded(&self) -> &session_view::disclosure::Disclosures {
+        &self.agents.live.view.expanded
+    }
+    fn expanded_mut(&mut self) -> &mut session_view::disclosure::Disclosures {
+        &mut self.agents.live.view.expanded
+    }
+    fn composer_focused_mut(&mut self) -> &mut bool {
+        &mut self.agents.live.composer.focused
+    }
+    fn settings_open(&self) -> bool {
+        self.settings_open
+    }
 }
 
 /// Escape closes the plan's list first.

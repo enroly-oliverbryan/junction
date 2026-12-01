@@ -185,6 +185,18 @@ impl TimelineHost for State {
     }
 
     // `session_view::delegate_view_state!`, which takes a field of `self` and not a path.
+    fn find_row_version(&self, row_key: &str) -> u64 {
+        self.agents.live.find.row_version(row_key)
+    }
+    fn find_text_highlights(&self, p: &Pal, row_key: &str) -> Vec<rune::TextHighlight> {
+        self.agents.live.find.text_highlights(p, row_key)
+    }
+    fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<(&[std::ops::Range<usize>], rune_kit::Highlight)> {
+        self.agents.live.find.markdown_highlights(p, row_key)
+    }
+    fn find_row_hits(&self, row_key: &str) -> Option<(&[Vec<std::ops::Range<usize>>], Option<usize>)> {
+        self.agents.live.find.row_hits(row_key)
+    }
     fn expanded(&self) -> &session_view::disclosure::Disclosures {
         &self.agents.live.view.expanded
     }
@@ -245,6 +257,9 @@ impl ComposerHost for State {
     /// The open `@` or `/` menu takes its keys first, then the suggested next prompt.
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if ev.key == Key::Escape && crate::chat_features::escape(self, tx) {
+            return true;
+        }
+        if crate::chat_features::key(self, ev, tx) {
             return true;
         }
         self.menus_key(ev, tx) || self.suggestion_key(ev)
@@ -491,8 +506,11 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Escape closes an open diagram or image first, as in OpenCode.
+/// Escape closes an open diagram or image first, as in OpenCode; then Find's keys.
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != Key::Escape && crate::chat_features::key(s, ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape && s.agents.live.view.diagram.is_open() {
         session_view::diagram::close(s, tx);
         return true;
@@ -540,6 +558,9 @@ pub fn chat_pane(s: &State, k: &Kit) -> El {
     }
     let p = palette(k);
     let Some(id) = live.focused.as_deref() else { return pane.child(head) };
+    if let Some(bar) = crate::chat_features::find_bar(s, p) {
+        head = head.child(bar);
+    }
     let timeline = session_view::timeline_area(s, p, id, live.transcript.as_ref(), Vec::new(), None);
     // The plan's pill sits over the composer, as in Desktop.
     let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));

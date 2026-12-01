@@ -392,6 +392,7 @@ fn init() -> State {
 fn setup(s: &mut State, wake: rune::Waker) {
     s.agents.live.view.setup(wake.clone(), !live());
     s.agents.live.menus.set_waker(wake.clone());
+    s.agents.live.find.set_waker(wake.clone());
     if !live() {
         return;
     }
@@ -818,6 +819,17 @@ fn scene_agent_todos(s: &mut State) {
     s.agents.live.todo_open = true;
 }
 
+/// Find open in the chat's transcript on "tags", its first match lit.
+fn scene_agent_find(s: &mut State) {
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let mut tx = rune::Tx::default();
+    opencode_feature_find::open(s, &mut tx);
+    s.agents.live.find.input.replace_text(String::from("tags"));
+    opencode_feature_find::typed(s, &mut tx);
+}
+
 /// The chat's `@` list open on the folder's skills, subagents and files (fixture data in the
 /// server's shapes; a live run asks the service).
 fn scene_agent_mentions(s: &mut State) {
@@ -897,7 +909,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
