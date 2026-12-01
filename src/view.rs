@@ -575,7 +575,7 @@ impl State {
 const STALE_AFTER: i64 = 60 * 60;
 
 /// When a sync was: "14:05" today, "Mon 14:05" this week, "3 Nov 14:05" before.
-fn synced_at(unix: i64, now: i64) -> String {
+pub(crate) fn synced_at(unix: i64, now: i64) -> String {
     let (Some(at), Some(today)) = (Local.timestamp_opt(unix, 0).single(), Local.timestamp_opt(now, 0).single()) else { return String::new() };
     let days = (today.date_naive() - at.date_naive()).num_days();
     match days {
@@ -667,7 +667,11 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .key("board-layout");
     let leading =
         row().w(10_000.0).shrink().min_w(0.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
-    let mut trailing = row().center_y().gap(10.0).child(sync);
+    let mut trailing = row().center_y().gap(10.0);
+    if let Some(update) = crate::update::toolbar_button(s, k, layer) {
+        trailing = trailing.child(update);
+    }
+    trailing = trailing.child(sync);
     if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
         trailing = trailing.child(usage);
     }

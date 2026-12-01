@@ -136,13 +136,7 @@ pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&s
 /// an error, not a hang. Returns what was pushed ("ENROLY-1 to origin").
 pub fn push(dir: &Path) -> Result<String, String> {
     let Some(branch) = branch(dir)? else { return Err("HEAD is detached: commit on a branch to push.".into()) };
-    let quiet: Vec<(&str, std::ffi::OsString)> = {
-        let mut env = vec![("GIT_TERMINAL_PROMPT", "0".into())];
-        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-            env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".into()));
-        }
-        env
-    };
+    let quiet = quiet();
     let env: Vec<(&str, &std::ffi::OsStr)> = quiet.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
     let upstream = run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], &[], None).ok().map(|u| u.trim().to_owned());
     if let Some(up) = upstream.filter(|u| !u.is_empty()) {
@@ -160,6 +154,16 @@ pub fn push(dir: &Path) -> Result<String, String> {
     };
     run(dir, &["push", "--porcelain", "-u", remote, &branch], &env, None)?;
     Ok(format!("{branch} to {remote}"))
+}
+
+/// The environment for git talking to a remote: never asks for a password or a host key, so one
+/// that would is an error, not a hang.
+pub(crate) fn quiet() -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut env = vec![("GIT_TERMINAL_PROMPT", "0".into())];
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".into()));
+    }
+    env
 }
 
 /// Takes `files` back out of the index after a commit that didn't happen.
@@ -251,7 +255,7 @@ fn git() -> Command {
 }
 
 /// `git args` in `dir`: its output, or what it said on stderr (empty when it said nothing).
-fn run(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&str>) -> Result<String, String> {
+pub(crate) fn run(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&str>) -> Result<String, String> {
     let mut cmd = git();
     cmd.current_dir(dir).arg("--literal-pathspecs").args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });

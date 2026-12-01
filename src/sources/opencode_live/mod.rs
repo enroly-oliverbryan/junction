@@ -125,6 +125,9 @@ pub enum LiveEvent {
     Settled(String),
     /// An agent suggested a commit (`suggest_commit`), for the UI to record.
     CommitSuggested(CommitSuggestion),
+    /// An agent in a Junction checkout asked for it to be built as an update (`install_build`).
+    /// `session` is the watched root it belongs to.
+    BuildRequested { session: String, directory: String },
 }
 
 enum Msg {
@@ -132,9 +135,10 @@ enum Msg {
     Stream(Box<Incoming>),
     /// A suggestion generated on its own thread.
     Suggested { session: String, idle: i64, text: String },
-    /// A `junction` MCP tool call, and a commit suggestion checked on its own thread.
+    /// A `junction` MCP tool call, and what one answered on its own thread asks of the UI.
     Call(Box<McpCall>),
     Commit(CommitSuggestion),
+    Build { session: String, directory: String },
     Stop,
 }
 
@@ -269,6 +273,7 @@ impl Runner {
                 Ok(Msg::Suggested { session, idle, text }) => (self.emit)(LiveEvent::Suggestion { session, idle, text }),
                 Ok(Msg::Call(call)) => self.call(*call),
                 Ok(Msg::Commit(c)) => (self.emit)(LiveEvent::CommitSuggested(c)),
+                Ok(Msg::Build { session, directory }) => (self.emit)(LiveEvent::BuildRequested { session, directory }),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if (self.dirty || self.transcript_dirty) && self.last_emit.elapsed() >= EMIT_EVERY {
@@ -1031,7 +1036,7 @@ mod tests {
                     }
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
-                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_)) | Err(_) => {}
+                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                 }
             }
         };

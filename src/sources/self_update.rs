@@ -1,0 +1,554 @@
+//! Junction updating itself, the worker's half (`update.rs` is the UI's): which build is
+//! installed, whether master has moved past it, building a checkout into a staged update, and
+//! handing that to `scripts/install-app --staged`, which swaps the bundle and relaunches.
+//!
+//! A build runs the checkout's own `scripts/install-app --stage` into `~/Library/Caches/Junction/
+//! updates`, with its own target directory there, so it never waits on the lock of a `cargo` the
+//! user runs in the checkout and every worktree's build after the first is incremental. Master
+//! is built in a worktree of Junction's own (`master_checkout`), detached at `origin/<branch>`:
+//! the user's checkouts are never touched.
+//!
+//! Agents in a Junction checkout call the `junction` MCP's `install_build` (`TOOL`) to build the
+//! folder they work in; the live thread serves it there (`opencode_live::mcp`).
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use opencode_kit::client_mcp::McpTool;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::git;
+use super::shell_env::{self, home};
+
+/// A build's revision: what `scripts/install-app` stamps into it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub rev: String,
+    /// None when HEAD was detached.
+    pub branch: Option<String>,
+    /// Built with uncommitted changes.
+    pub dirty: bool,
+}
+
+impl Version {
+    pub fn short(&self) -> &str {
+        &self.rev[..self.rev.len().min(7)]
+    }
+
+    /// "master @ 07fec3f", "LUM-12 @ 07fec3f + uncommitted changes".
+    pub fn label(&self) -> String {
+        let mut s = match &self.branch {
+            Some(b) => format!("{b} @ {}", self.short()),
+            None => self.short().to_owned(),
+        };
+        if self.dirty {
+            s.push_str(" + uncommitted changes");
+        }
+        s
+    }
+}
+
+/// The running build's revision; None for one `scripts/install-app` didn't make (`cargo run`).
+pub fn installed() -> Option<Version> {
+    let rev = option_env!("JUNCTION_REV").filter(|r| !r.is_empty())?;
+    Some(Version {
+        rev: rev.to_owned(),
+        branch: option_env!("JUNCTION_BRANCH").filter(|b| !b.is_empty()).map(str::to_owned),
+        dirty: option_env!("JUNCTION_DIRTY") == Some("1"),
+    })
+}
+
+/// What a check of the repository's remote found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remote {
+    /// The repository checked (its main checkout).
+    pub repo: String,
+    /// The remote's default branch (`master`).
+    pub branch: String,
+    pub head: String,
+    /// Commits on it the installed build doesn't have. None when the installed build's commit
+    /// isn't in the repository (or there's no installed revision).
+    pub ahead: Option<u32>,
+    /// The newest of those commits' subjects, newest first.
+    pub subjects: Vec<String>,
+    /// Unix seconds.
+    pub checked_at: i64,
+}
+
+impl Remote {
+    /// Master has commits the installed build doesn't.
+    pub fn newer(&self) -> bool {
+        self.ahead.is_some_and(|n| n > 0)
+    }
+}
+
+/// What to build.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// The remote's default branch, from the repository in Settings (None: the one this build
+    /// came from).
+    Master { repo: Option<String> },
+    /// A checkout as it is on disk: an agent's folder.
+    Folder(String),
+}
+
+/// A built update, ready to install.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub dir: PathBuf,
+    pub version: Version,
+}
+
+/// What the UI asks of the worker.
+#[derive(Debug)]
+pub enum Job {
+    /// Fetch and compare the remote with the installed build (`Update::Checked`).
+    Check { repo: Option<String> },
+    /// Build into a staged update (`Update::Step`s, then `Update::Built`).
+    Build { id: u64, source: Source },
+    /// Stop build `id`, if it's running.
+    Cancel(u64),
+    /// Install a staged update: Junction quits and the new build opens (`Update::Installing` on
+    /// failure to start).
+    Install(PathBuf),
+}
+
+/// What the worker reports.
+#[derive(Debug)]
+pub enum Update {
+    Checked(Result<Remote, String>),
+    /// What build `id` is doing ("Compiling rune-kit").
+    Step { id: u64, line: String },
+    Built { id: u64, result: Result<Staged, String> },
+    /// The installer didn't start.
+    Installing(String),
+}
+
+/// Runs `job` off the worker's loop: checks and builds take seconds to minutes.
+pub fn run(job: Job, emit: impl Fn(Update) + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("junction-update".into()).spawn(move || match job {
+        Job::Check { repo } => emit(Update::Checked(check(repo.as_deref(), installed().as_ref()))),
+        Job::Build { id, source } => {
+            let result = build(id, &source, &|line| emit(Update::Step { id, line }));
+            emit(Update::Built { id, result });
+        }
+        Job::Cancel(id) => cancel(id),
+        Job::Install(dir) => {
+            if let Err(e) = install(&dir) {
+                emit(Update::Installing(e));
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        crate::log::error(format_args!("update thread: {e}"));
+    }
+}
+
+// --- Where things go ---
+
+fn caches() -> PathBuf {
+    home().join("Library/Caches/Junction")
+}
+
+/// Staged updates, one per build.
+fn updates_dir() -> PathBuf {
+    caches().join("updates")
+}
+
+/// The builds' own target directory, shared by every checkout Junction builds.
+fn target_dir() -> PathBuf {
+    caches().join("target")
+}
+
+/// Junction's worktree of the repository, for building master.
+fn master_dir() -> PathBuf {
+    caches().join("master")
+}
+
+/// The last build's output.
+pub fn build_log() -> PathBuf {
+    crate::log::dir().join("update-build.log")
+}
+
+/// The installer's output (`mac-app`'s swap, relaunch and any rollback).
+pub fn install_log() -> PathBuf {
+    crate::log::dir().join("update.log")
+}
+
+// --- The repository ---
+
+/// A Junction checkout (or worktree): its install script and its crate.
+pub fn is_checkout(dir: &Path) -> bool {
+    dir.join("scripts/install-app").is_file()
+        && std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "name = \"junction\""))
+}
+
+/// Junction's repository (its main checkout): `setting`, else the checkout this build was made
+/// from. A worktree leads to its repository.
+pub fn repo(setting: Option<&str>) -> Result<PathBuf, String> {
+    let dir = setting.map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+    let choose = "Choose Junction's repository in Settings › Connections › Updates.";
+    if !dir.is_dir() {
+        return Err(format!("{} isn't there any more. {choose}", dir.display()));
+    }
+    let common = git::run(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"], &[], None).map_err(|e| format!("{} isn't a git checkout ({e}). {choose}", dir.display()))?;
+    let common = PathBuf::from(common.trim());
+    let main = match common.file_name() {
+        Some(n) if n == ".git" => common.parent().map(Path::to_path_buf),
+        _ => None,
+    }
+    .unwrap_or(dir);
+    if !is_checkout(&main) {
+        return Err(format!("{} isn't a Junction checkout. {choose}", main.display()));
+    }
+    Ok(main)
+}
+
+/// The remote's default branch: what `origin/HEAD` names, else `master`.
+fn default_branch(repo: &Path) -> String {
+    git::run(repo, &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], &[], None)
+        .ok()
+        .and_then(|r| r.trim().strip_prefix("origin/").map(str::to_owned))
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "master".into())
+}
+
+fn fetch(repo: &Path, branch: &str) -> Result<(), String> {
+    let quiet = git::quiet();
+    let env: Vec<(&str, &std::ffi::OsStr)> = quiet.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+    git::run(repo, &["fetch", "-q", "origin", branch], &env, None).map(drop).map_err(|e| format!("fetching origin/{branch}: {e}"))
+}
+
+/// Fetches the remote's default branch and compares it with `installed`. Blocking (network).
+pub fn check(setting: Option<&str>, installed: Option<&Version>) -> Result<Remote, String> {
+    let repo = repo(setting)?;
+    let branch = default_branch(&repo);
+    fetch(&repo, &branch)?;
+    compare(&repo, &branch, installed)
+}
+
+/// `origin/<branch>` against `installed`, without fetching.
+fn compare(repo: &Path, branch: &str, installed: Option<&Version>) -> Result<Remote, String> {
+    let upstream = format!("origin/{branch}");
+    let head = git::run(repo, &["rev-parse", &upstream], &[], None)?.trim().to_owned();
+    let known = installed.filter(|v| git::run(repo, &["cat-file", "-e", &format!("{}^{{commit}}", v.rev)], &[], None).is_ok());
+    let (ahead, subjects) = match known {
+        Some(v) => {
+            let range = format!("{}..{upstream}", v.rev);
+            let n = git::run(repo, &["rev-list", "--count", &range], &[], None)?.trim().parse().ok();
+            let log = git::run(repo, &["log", "--format=%s", "-n", "8", &range], &[], None)?;
+            (n, log.lines().map(str::to_owned).collect())
+        }
+        None => (None, Vec::new()),
+    };
+    Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, ahead, subjects, checked_at: chrono::Utc::now().timestamp() })
+}
+
+/// Junction's worktree of `repo`, detached at `origin/<branch>` (fetched already). Made the
+/// first time; one left from another repository is made again.
+fn master_checkout(repo: &Path, branch: &str) -> Result<PathBuf, String> {
+    let dir = master_dir();
+    let upstream = format!("origin/{branch}");
+    git::run(repo, &["worktree", "prune"], &[], None)?;
+    let common = |d: &Path| git::run(d, &["rev-parse", "--path-format=absolute", "--git-common-dir"], &[], None).map(|s| s.trim().to_owned());
+    let ours = dir.join(".git").exists() && common(&dir).ok() == common(repo).ok();
+    if !ours {
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        git::run(repo, &["worktree", "prune"], &[], None)?;
+        let path = dir.to_string_lossy();
+        git::run(repo, &["worktree", "add", "-q", "--detach", &path, &upstream], &[], None).map_err(|e| format!("making Junction's worktree: {e}"))?;
+    } else {
+        git::run(&dir, &["checkout", "-q", "--detach", "--force", &upstream], &[], None)?;
+        git::run(&dir, &["clean", "-q", "-fd"], &[], None)?;
+    }
+    Ok(dir)
+}
+
+// --- Building ---
+
+/// The build under way: its id and process group, and whether it was asked to stop.
+struct Running {
+    id: u64,
+    pid: u32,
+    cancelled: bool,
+}
+
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+/// Stops build `id` (its whole process group: the script, cargo and rustc).
+fn cancel(id: u64) {
+    let mut running = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(r) = running.as_mut().filter(|r| r.id == id) {
+        r.cancelled = true;
+        let _ = std::process::Command::new("/bin/kill").args(["-TERM", &format!("-{}", r.pid)]).status();
+    }
+}
+
+/// At most this often a build's step goes to the UI.
+const STEP_EVERY: Duration = Duration::from_millis(200);
+
+/// Builds `source` into a staged update, reporting its steps. Blocking (minutes).
+pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, String> {
+    step("Preparing".into());
+    let (dir, version) = match source {
+        Source::Master { repo: setting } => {
+            let repo = repo(setting.as_deref())?;
+            let branch = default_branch(&repo);
+            step(format!("Fetching origin/{branch}"));
+            fetch(&repo, &branch)?;
+            let dir = master_checkout(&repo, &branch)?;
+            let rev = git::run(&dir, &["rev-parse", "HEAD"], &[], None)?.trim().to_owned();
+            (dir, Version { rev, branch: Some(branch), dirty: false })
+        }
+        Source::Folder(folder) => {
+            let dir = PathBuf::from(folder);
+            if !is_checkout(&dir) {
+                return Err(format!("{folder} isn't a Junction checkout."));
+            }
+            let rev = git::run(&dir, &["rev-parse", "HEAD"], &[], None)?.trim().to_owned();
+            let dirty = !git::run(&dir, &["status", "--porcelain"], &[], None)?.trim().is_empty();
+            let branch = git::branch(&dir)?;
+            (dir, Version { rev, branch, dirty })
+        }
+    };
+    let stage = updates_dir().join(format!("{id}-{}", version.short()));
+    remove_staged_except(&stage);
+    let mut log = open_log(&build_log(), false)?;
+    let _ = writeln!(log, "Building {} in {}\n", version.label(), dir.display());
+
+    let script = dir.join("scripts/install-app");
+    let mut cmd = shell_env::command(Path::new("/bin/bash"));
+    cmd.current_dir(&dir)
+        .args(["-c", "exec \"$0\" --stage \"$1\" 2>&1"])
+        .arg(&script)
+        .arg(&stage)
+        .env("CARGO_TARGET_DIR", target_dir())
+        .env("JUNCTION_REV", &version.rev)
+        .env("JUNCTION_BRANCH", version.branch.as_deref().unwrap_or(""))
+        .env("JUNCTION_DIRTY", if version.dirty { "1" } else { "0" })
+        // Cargo's progress bar is for terminals.
+        .env("CARGO_TERM_PROGRESS_WHEN", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.process_group(0).spawn().map_err(|e| format!("running {}: {e}", script.display()))?;
+    *RUNNING.lock().unwrap_or_else(|p| p.into_inner()) = Some(Running { id, pid: child.id(), cancelled: false });
+
+    let mut tail: Vec<String> = Vec::new();
+    let mut last_step = Instant::now() - STEP_EVERY;
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            let _ = writeln!(log, "{line}");
+            if let Some(s) = step_of(&line)
+                && last_step.elapsed() >= STEP_EVERY
+            {
+                last_step = Instant::now();
+                step(s);
+            }
+            tail.push(line);
+            if tail.len() > 200 {
+                tail.drain(..100);
+            }
+        }
+    }
+    let status = child.wait();
+    let cancelled = RUNNING.lock().unwrap_or_else(|p| p.into_inner()).take().is_some_and(|r| r.cancelled);
+    if cancelled {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err("Cancelled.".into());
+    }
+    match status {
+        Ok(s) if s.success() && stage.join("junction").is_file() && stage.join("install-app").is_file() => Ok(Staged { dir: stage, version }),
+        Ok(s) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            Err(failure(&tail).unwrap_or_else(|| format!("The build exited ({s}).")))
+        }
+        Err(e) => Err(format!("waiting for the build: {e}")),
+    }
+}
+
+/// The step a line of cargo's output says the build is at.
+fn step_of(line: &str) -> Option<String> {
+    let l = line.trim();
+    let word = l.split_whitespace().next()?;
+    match word {
+        "Compiling" | "Updating" | "Downloading" | "Locking" => {
+            // "Compiling rune-kit v0.1.0 (https://…)": the verb and the crate.
+            let mut parts = l.split_whitespace();
+            Some(format!("{} {}", parts.next()?, parts.next()?))
+        }
+        "Finished" => Some("Making the app bundle".into()),
+        _ => None,
+    }
+}
+
+/// Why a build failed: its first compiler error with the lines under it, else its last lines.
+fn failure(tail: &[String]) -> Option<String> {
+    if let Some(i) = tail.iter().position(|l| l.starts_with("error")) {
+        let lines: Vec<&str> = tail[i..].iter().take(8).map(String::as_str).collect();
+        return Some(lines.join("\n"));
+    }
+    let lines: Vec<&str> = tail.iter().rev().filter(|l| !l.trim().is_empty()).take(6).map(String::as_str).collect();
+    (!lines.is_empty()).then(|| lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
+/// Staged updates other than `keep` go: a staged update is only ever installed as the latest.
+fn remove_staged_except(keep: &Path) {
+    for entry in std::fs::read_dir(updates_dir()).into_iter().flatten().flatten() {
+        if entry.path() != keep {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn open_log(path: &Path, append: bool) -> Result<std::fs::File, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if append {
+        opts.append(true);
+    } else {
+        opts.truncate(true);
+    }
+    opts.open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// --- Installing ---
+
+/// Starts the staged update's installer, detached: it asks Junction to quit, swaps the bundle
+/// and opens the new build (or puts the old one back if the new one doesn't start).
+pub fn install(stage: &Path) -> Result<(), String> {
+    let script = stage.join("install-app");
+    if !script.is_file() {
+        return Err(format!("{} is gone: build the update again.", stage.display()));
+    }
+    let mut log = open_log(&install_log(), true)?;
+    let _ = writeln!(log, "\n{} installing {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), stage.display());
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = shell_env::command(&script);
+    cmd.arg("--staged").arg(stage).stdin(Stdio::null()).stdout(log).stderr(err);
+    // Its own process group: it outlives the Junction it quits.
+    let mut child = cmd.process_group(0).spawn().map_err(|e| format!("running {}: {e}", script.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+// --- The `junction` MCP's tool ---
+
+pub const TOOL: &str = "install_build";
+
+const DESCRIPTION: &str = "Build this Junction checkout as it is on disk (uncommitted changes included) and offer it to the user as an update of the Junction they're running. \
+Call it once a change to Junction is done and `cargo test` passes, so the user can try it: Junction builds a release in the background and shows a Restart button when it's ready. \
+Don't run `scripts/install-app` yourself: it would restart Junction under the user without warning. Returns at once; the build's progress and any error show in Junction.";
+
+pub const INSTRUCTIONS: &str = "This folder is a Junction checkout. Once a change to Junction is done and its tests pass, call this server's `install_build` tool: Junction builds the checkout and offers the user a restart onto it. Don't run `scripts/install-app` yourself.";
+
+/// Why a session that isn't Junction's can't use the tool.
+pub const NOT_JUNCTION: &str = "Only sessions Junction started or connected can ask it for a build. Tell the user the change is ready to install with scripts/install-app.";
+
+pub fn tool() -> McpTool {
+    McpTool::new(TOOL, DESCRIPTION, json!({ "type": "object", "properties": {} }))
+}
+
+/// What the agent is told once the build is under way.
+pub fn reply(dir: &str) -> String {
+    format!("Junction is building {dir} in the background. The user sees its progress and restarts onto it when it's ready; a build error shows there too. Carry on.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::git::tests::Repo;
+
+    #[test]
+    fn a_version_reads_as_branch_and_short_revision() {
+        let v = Version { rev: "07fec3f1234567".into(), branch: Some("master".into()), dirty: false };
+        assert_eq!(v.label(), "master @ 07fec3f");
+        assert_eq!(Version { branch: None, dirty: true, ..v }.label(), "07fec3f + uncommitted changes");
+    }
+
+    #[test]
+    fn cargo_lines_become_steps() {
+        assert_eq!(step_of("   Compiling rune-kit v0.1.0 (https://github.com/anomalyco/rune?rev=17d203e#17d203e4)"), Some("Compiling rune-kit".into()));
+        assert_eq!(step_of("    Finished `release` profile [optimized] target(s) in 2m 01s"), Some("Making the app bundle".into()));
+        assert_eq!(step_of("warning: unused variable"), None);
+        assert_eq!(step_of(""), None);
+    }
+
+    #[test]
+    fn a_failure_is_its_first_error_else_its_last_lines() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let tail = lines(&["   Compiling junction v0.1.0", "error[E0425]: cannot find value `x`", " --> src/main.rs:3:5", "warning: build failed"]);
+        assert!(failure(&tail).unwrap().starts_with("error[E0425]: cannot find value `x`\n --> src/main.rs:3:5"));
+        assert_eq!(failure(&lines(&["a", "", "install-app: no Rune checkout"])).as_deref(), Some("a\ninstall-app: no Rune checkout"));
+        assert_eq!(failure(&[]), None);
+    }
+
+    /// `repo` with an `origin` holding one more commit than it has.
+    fn with_origin(name: &str) -> (Repo, Repo) {
+        let origin = Repo::new(&format!("{name}-origin"));
+        origin.git(&["branch", "-m", "master"]);
+        origin.write("Cargo.toml", "[package]\nname = \"junction\"\n");
+        origin.write("scripts/install-app", "#!/bin/sh\n");
+        origin.git(&["add", "."]);
+        origin.git(&["commit", "-qm", "a Junction"]);
+        let clone = Repo(std::env::temp_dir().join(format!("junction-git-{name}-clone-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&clone.0);
+        git::run(&origin.0, &["clone", "-q", origin.0.to_str().unwrap(), clone.0.to_str().unwrap()], &[], None).unwrap();
+        origin.write("a.txt", "newer\n");
+        origin.git(&["commit", "-qam", "Newer on master"]);
+        (origin, clone)
+    }
+
+    #[test]
+    fn a_check_counts_the_commits_master_has_past_the_installed_build() {
+        let (_origin, clone) = with_origin("check");
+        let installed = Version { rev: clone.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), dirty: false };
+        let dir = clone.0.to_str().unwrap();
+        let r = check(Some(dir), Some(&installed)).unwrap();
+        assert_eq!((r.branch.as_str(), r.ahead, r.subjects.clone()), ("master", Some(1), vec!["Newer on master".to_owned()]));
+        assert!(r.newer());
+        assert_eq!(r.repo, clone.0.canonicalize().unwrap().to_string_lossy());
+
+        let unknown = Version { rev: "0".repeat(40), ..installed };
+        assert_eq!(check(Some(dir), Some(&unknown)).unwrap().ahead, None, "a revision the repository doesn't have");
+        assert!(check(Some("/nowhere/junction"), None).unwrap_err().contains("isn't there any more"));
+    }
+
+    /// Builds this checkout as an agent's `install_build` does, without installing it:
+    /// `cargo test live_build -- --ignored --nocapture`. Minutes the first time (its own target
+    /// directory in ~/Library/Caches/Junction).
+    #[test]
+    #[ignore]
+    fn live_build_of_this_checkout() {
+        let staged = build(0, &Source::Folder(env!("CARGO_MANIFEST_DIR").into()), &|s| println!("{s}")).unwrap_or_else(|e| panic!("{e}"));
+        println!("{staged:?}");
+        assert!(staged.dir.join("junction").is_file() && staged.dir.join("install-app").is_file());
+        let _ = std::fs::remove_dir_all(&staged.dir);
+    }
+
+    #[test]
+    fn a_worktree_leads_to_its_repository() {
+        let (origin, clone) = with_origin("worktree");
+        let wt = clone.0.with_file_name(format!("junction-git-worktree-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wt);
+        clone.git(&["worktree", "add", "-q", "--detach", wt.to_str().unwrap()]);
+        let found = repo(Some(wt.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&wt);
+        assert_eq!(found.unwrap(), clone.0.canonicalize().unwrap());
+        assert!(is_checkout(&clone.0));
+        assert!(!is_checkout(&origin.0.join("scripts")));
+    }
+}

@@ -21,6 +21,7 @@ mod sources;
 mod store;
 mod sync;
 mod theme;
+mod update;
 mod usage;
 mod view;
 
@@ -66,6 +67,8 @@ pub struct State {
     pub agents: agent::Agents,
     /// The Claude Code and Codex plan limits, and the toolbar's popover of them.
     pub usage: usage::Usage,
+    /// Junction's own updates: master's, and builds agents asked for.
+    pub updates: update::Updates,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -212,6 +215,7 @@ impl State {
             Event::Live(e) => self.got_live(e),
             Event::Git(done) => self.got_git(done),
             Event::Attached(read) => self.attached(read),
+            Event::Update(u) => self.got_update(u),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -256,6 +260,14 @@ pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
     ];
     if login::bundled() {
         items.push(login::menu_item(handle));
+        items.push(
+            MenuItem::new("Check for Updates…", |s: &mut State, _| {
+                s.settings_open = false;
+                s.updates.open = true;
+                s.check_updates();
+            })
+            .id("check-updates"),
+        );
     }
     let accel = |s: &str| s.parse().expect("valid accelerator");
     items.extend([
@@ -293,6 +305,7 @@ fn init() -> State {
         opencode: None,
         agents: agent::Agents::default(),
         usage: usage::Usage::default(),
+        updates: update::Updates::default(),
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
@@ -361,6 +374,8 @@ fn setup(s: &mut State, wake: rune::Waker) {
     }
     s.refresh_setup();
     s.watch_agents();
+    // After the live thread hears of the sessions, so the chat it reopens is followed.
+    s.restore_after_update();
 }
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -384,7 +399,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx);
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx) | update::poll(s, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();

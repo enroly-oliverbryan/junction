@@ -357,7 +357,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(github_section(s, &k, &mut layer))
             .child(calendar_section(s, &k))
             .child(opencode_section(s, &k))
-            .child(crate::usage::settings_section(s, &k)),
+            .child(crate::usage::settings_section(s, &k))
+            // Setup is for what Junction needs; updates can wait for Settings.
+            .children((!first_run).then(|| crate::update::settings_section(s, &k))),
     };
     page = page.child(panel);
     if first_run {

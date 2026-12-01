@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{opencode, opencode_live, opencode_service, usage};
+use crate::sources::{opencode, opencode_live, opencode_service, self_update, usage};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -33,6 +33,8 @@ const OPENCODE_EVERY: Duration = Duration::from_secs(30);
 const USAGE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// After a start that didn't take, the next automatic one waits this long (a Start press doesn't).
 const SERVICE_RETRY: Duration = Duration::from_secs(300);
+/// How often master is checked for commits the installed build doesn't have (a fetch).
+const UPDATE_EVERY: Duration = Duration::from_secs(30 * 60);
 
 pub enum Command {
     /// Refresh every source now.
@@ -76,6 +78,8 @@ pub enum Command {
     Git(crate::commits::GitJob),
     /// Read a file to attach inline to a chat prompt (answered with `Event::Attached`).
     ReadAttachment(std::path::PathBuf),
+    /// Check for, build or install an update of Junction (answered with `Event::Update`).
+    Update(self_update::Job),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +138,7 @@ pub enum Event {
     Live(opencode_live::LiveEvent),
     Git(crate::commits::GitDone),
     Attached(Result<opencode_kit::model::Attachment, String>),
+    Update(self_update::Update),
 }
 
 /// The UI's end of the worker.
@@ -295,7 +300,8 @@ impl Worker {
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
         let mut usage_tick = tokio::time::interval(USAGE_EVERY);
-        for t in [&mut jira_tick, &mut github_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick] {
+        let mut update_tick = tokio::time::interval(UPDATE_EVERY);
+        for t in [&mut jira_tick, &mut github_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick, &mut update_tick] {
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
         // GitHub first: its pull requests decide which tickets Jira fetches. Jira's first run
@@ -322,6 +328,12 @@ impl Worker {
                     }
                 }
                 _ = usage_tick.tick() => self.read_usage(self.settings.usage.clone()),
+                // Only an installed build updates: `cargo run` has nothing to replace.
+                _ = update_tick.tick() => {
+                    if self.settings.updates && crate::login::bundled() {
+                        self.update(self_update::Job::Check { repo: self.settings.update_repo.clone() });
+                    }
+                }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
                         self.sync_github();
@@ -367,6 +379,12 @@ impl Worker {
                         tokio::task::spawn_blocking(move || emit.send(Event::Attached(session_view::composer::attachments::from_path(&path))));
                     }
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
+                    Some(Command::Update(job)) => {
+                        if matches!(job, self_update::Job::Check { .. }) {
+                            update_tick.reset();
+                        }
+                        self.update(job);
+                    }
                     Some(Command::DetectEditors) => {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::Editors(crate::editor::installed())));
@@ -409,6 +427,11 @@ impl Worker {
                         if opencode_on {
                             self.check_opencode(self.settings.opencode_start);
                             opencode_tick.reset();
+                        }
+                        let updates_on = self.settings.updates && (!prev.updates || prev.update_repo != self.settings.update_repo);
+                        if updates_on && crate::login::bundled() {
+                            self.update(self_update::Job::Check { repo: self.settings.update_repo.clone() });
+                            update_tick.reset();
                         }
                         if prev.prompt_suggestions != self.settings.prompt_suggestions
                             && let Some(live) = &self.live
@@ -492,6 +515,12 @@ impl Worker {
             }
             Outcome::Idle => self.send(Event::Idle(source)),
         }
+    }
+
+    /// An update job, on its own thread (a build takes minutes).
+    fn update(&self, job: self_update::Job) {
+        let emit = self.emit.clone();
+        self_update::run(job, move |u| emit.send(Event::Update(u)));
     }
 
     /// Reads each provider's plan limits on its own thread (a CLI each, about a second).

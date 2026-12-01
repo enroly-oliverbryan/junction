@@ -75,6 +75,14 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The theme maker's colours, kept while Light or Dark is picked. None until made.
     pub theme: Option<Theme>,
+    /// Check Junction's repository for commits on master the installed build doesn't have
+    /// (`update.rs`).
+    pub updates: bool,
+    /// Build those commits as soon as they're found, so the update is a restart away.
+    pub update_auto_build: bool,
+    /// Junction's repository, for master's updates. None: the one the installed build came from
+    /// (kept here once a check finds it).
+    pub update_repo: Option<String>,
 }
 
 /// How the board lays out its tickets.
@@ -153,6 +161,9 @@ impl Default for Settings {
             chat_width: None,
             appearance: Appearance::default(),
             theme: None,
+            updates: true,
+            update_auto_build: true,
+            update_repo: None,
         }
     }
 }

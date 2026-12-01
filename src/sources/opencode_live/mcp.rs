@@ -1,16 +1,29 @@
-//! The `junction` client MCP the live thread serves on the recorded sessions' folders: its one
-//! tool, `suggest_commit` (`commit_tool`), taken from the watched families only. Calls come with
-//! the calling session's id from the OpenCode server, which Junction trusts as it trusts the
-//! server itself (local, found through its own registration).
+//! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
+//! taken from the watched families only: `suggest_commit` (`commit_tool`) everywhere, and
+//! `install_build` (`self_update`) in a Junction checkout. Calls come with the calling session's
+//! id from the OpenCode server, which Junction trusts as it trusts the server itself (local,
+//! found through its own registration).
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult};
+use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, McpTool};
 
 use super::{Msg, Runner};
-use crate::sources::commit_tool;
+use crate::sources::{commit_tool, self_update};
+
+/// The tools served on `dir`, and the MCP's instructions there.
+fn tools(dir: &str) -> (Vec<McpTool>, String) {
+    let mut tools = commit_tool::tools();
+    let mut instructions = commit_tool::INSTRUCTIONS.to_owned();
+    if self_update::is_checkout(Path::new(dir)) {
+        tools.push(self_update::tool());
+        instructions = format!("{instructions}\n\n{}", self_update::INSTRUCTIONS);
+    }
+    (tools, instructions)
+}
 
 impl Runner {
     /// Serves the `junction` MCP on each folder wanted, and stops serving the rest.
@@ -20,7 +33,8 @@ impl Runner {
         let Some(server) = self.server.clone() else { return };
         for dir in &self.folders {
             if !self.mcp.contains_key(dir) {
-                let opts = ClientMcpOptions::new(commit_tool::MCP_NAME, dir.clone(), commit_tool::tools()).with_instructions(commit_tool::INSTRUCTIONS);
+                let (tools, instructions) = tools(dir);
+                let opts = ClientMcpOptions::new(commit_tool::MCP_NAME, dir.clone(), tools).with_instructions(instructions);
                 // Calls go through `calls`, whose thread blocks on them: nothing to wake.
                 let conn = server.connect_client_mcp_with(opts, self.calls.clone(), Arc::new(|| {}));
                 self.mcp.insert(dir.clone(), conn);
@@ -28,20 +42,31 @@ impl Runner {
         }
     }
 
-    /// A `junction` MCP call: `suggest_commit` from a watched family (a subagent's counts as its
-    /// root's). Checked against git on its own thread and answered there.
+    /// A `junction` MCP call from a watched family (a subagent's counts as its root's), answered
+    /// on its own thread: `suggest_commit` is checked against git there, and `install_build`
+    /// asks the UI for a build.
     pub(super) fn call(&mut self, call: McpCall) {
-        if call.name != commit_tool::TOOL {
+        if call.name != commit_tool::TOOL && call.name != self_update::TOOL {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
         let sid = call.session_id.clone().unwrap_or_default();
         let known = self.live.root(&sid).map(str::to_owned);
         let (server, roots, tx) = (self.server.clone(), self.live.roots.clone(), self.stream_tx.clone());
-        let spawned = std::thread::Builder::new().name("junction-suggest-commit".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("junction-mcp-call".into()).spawn(move || {
             // A subagent can call before its `session.created` arrives: walk up its parents.
             let root = known.or_else(|| server.and_then(|s| root_by_parents(&s, &sid, &roots)));
-            let Some(root) = root else { return call.respond(McpResult::error(commit_tool::NOT_JUNCTION)) };
+            let not_junction = if call.name == self_update::TOOL { self_update::NOT_JUNCTION } else { commit_tool::NOT_JUNCTION };
+            let Some(root) = root else { return call.respond(McpResult::error(not_junction)) };
+            if call.name == self_update::TOOL {
+                let directory = call.directory.clone();
+                if !self_update::is_checkout(Path::new(&directory)) {
+                    return call.respond(McpResult::error(format!("{directory} isn't a Junction checkout.")));
+                }
+                call.respond(McpResult::text(self_update::reply(&directory)));
+                let _ = tx.send(Msg::Build { session: root, directory });
+                return;
+            }
             match commit_tool::suggest(&call.directory, &root, &call.arguments, chrono::Utc::now().timestamp()) {
                 Ok(c) => {
                     call.respond(McpResult::text(commit_tool::reply(&c)));
@@ -51,10 +76,9 @@ impl Runner {
             }
         });
         if let Err(e) = spawned {
-            crate::log::error(format_args!("suggest_commit thread: {e}"));
+            crate::log::error(format_args!("junction MCP call thread: {e}"));
         }
     }
-
 }
 
 /// The watched root `session` descends from, read up its parents (at most 8).
@@ -77,3 +101,16 @@ pub(super) fn close_later(conns: Vec<ClientMcp>) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_build_is_served_in_a_junction_checkout_only() {
+        let names = |dir: &str| tools(dir).0.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let here = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(names(here), [commit_tool::TOOL, self_update::TOOL]);
+        assert!(tools(here).1.contains("install_build"));
+        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL]);
+    }
+}

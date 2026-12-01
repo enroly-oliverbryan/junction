@@ -27,6 +27,10 @@ pub const ALL: &[Scene] = &[
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
     ("usage", scene_usage),
+    ("update-available", scene_update_available),
+    ("update-building", scene_update_building),
+    ("update-ready", scene_update_ready),
+    ("update-failed", scene_update_failed),
     ("connections", scene_connections),
     ("opencode-down", scene_opencode_down),
     ("start-agent", scene_start_agent),
@@ -213,6 +217,36 @@ pub(crate) fn scene_usage(s: &mut State) {
     s.usage.open = true;
 }
 
+/// Master two commits past the running build, the update popover open on it.
+pub(crate) fn scene_update_available(s: &mut State) {
+    scene_board(s);
+    s.updates.installed = Some(update::fixture_installed());
+    s.updates.remote = Some(Ok(update::fixture_remote(s.now)));
+    s.updates.open = true;
+}
+
+/// Building master's two new commits.
+pub(crate) fn scene_update_building(s: &mut State) {
+    scene_update_available(s);
+    s.updates.build = Some(update::Build { id: 1, origin: update::Origin::Master, started: s.now - 150, phase: update::Phase::Building("Compiling rune-kit".into()) });
+}
+
+/// An agent's build of its Junction worktree, ready to restart onto.
+pub(crate) fn scene_update_ready(s: &mut State) {
+    scene_update_available(s);
+    let version = sources::self_update::Version { rev: "9c2d41e7b0a3f5d8c1e4a7b0d3f6a9c2e5b8d1f4".into(), branch: Some("LUM-268".into()), dirty: true };
+    let staged = sources::self_update::Staged { dir: "/Users/sam/Library/Caches/Junction/updates/1-9c2d41e".into(), version };
+    let origin = update::Origin::Session { session: "ses_t2".into(), directory: "/Users/sam/work/junction-wt/LUM-268".into() };
+    s.updates.build = Some(update::Build { id: 1, origin, started: s.now - 200, phase: update::Phase::Ready(staged) });
+}
+
+/// Master's build stopped on a compiler error.
+pub(crate) fn scene_update_failed(s: &mut State) {
+    scene_update_available(s);
+    let error = "error[E0425]: cannot find value `agenda` in this scope\n   --> src/view.rs:212:17\n    |\n212 |         .child(agenda)\n    |                ^^^^^^ not found in this scope";
+    s.updates.build = Some(update::Build { id: 1, origin: update::Origin::Master, started: s.now - 300, phase: update::Phase::Failed(error.into()) });
+}
+
 /// Settings › Models with the service's models listed and two switched from their default.
 pub(crate) fn scene_settings_models(s: &mut State) {
     scene_settings(s);
@@ -243,6 +277,8 @@ pub(crate) fn scene_connections(s: &mut State) {
     s.form.checkout_names = Form::new(&s.settings).checkout_names;
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
     s.settings.usage = vec![sources::usage::Provider::Claude];
+    s.updates.installed = Some(update::fixture_installed());
+    s.settings.update_repo = Some("/Users/sam/work/junction".into());
 }
 
 /// Checkouts for scenes.

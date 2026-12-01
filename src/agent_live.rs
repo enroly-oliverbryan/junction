@@ -330,6 +330,7 @@ impl State {
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
             LiveEvent::CommitSuggested(c) => self.got_commit(c),
+            LiveEvent::BuildRequested { session, directory } => self.start_build(crate::update::Origin::Session { session, directory }),
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
             LiveEvent::Written { ticket, result } => crate::history::written(self, ticket, *result),
