@@ -1,5 +1,6 @@
-//! The window: a sidebar of unlinked sessions and today's calendar, a toolbar with Sync, the board (status columns of cards, or one
-//! list grouped by column), and a detail pane that slides in for the selected ticket.
+//! The window: a toolbar with Sync, the board (status columns of cards, or one list grouped by
+//! column) with a widget of unlinked sessions and today's calendar floating over its bottom-left
+//! corner, and a detail pane that slides in for the selected ticket.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
@@ -147,11 +148,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         ),
     };
     let mut layer = Vec::new();
-    let mut main = row()
-        .w_full()
-        .h_full()
-        .fill(c.bg_base)
-        .child(board.w(0.0).grow(1.0).shrink());
+    // The widget floats over the board's bottom-left corner; the board scrolls under it.
+    let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().child(board);
+    if let Some(w) = widget(s, &k) {
+        area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
+    }
+    let mut main = row().w_full().h_full().fill(c.bg_base).child(area);
     // The OpenCode chat sits between the board and the ticket's detail, resized from its left
     // edge. (A nested `SplitView` would reserve a toolbar row it has no toolbar for.)
     if s.settings.opencode {
@@ -164,7 +166,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let shell = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
         .toolbar(toolbar(s, &k, &mut layer))
         .titlebar_inset(cx.titlebar_inset())
@@ -235,24 +236,40 @@ fn borderless(k: &Kit) -> Kit {
     shell
 }
 
-/// Sessions that need me with no ticket on the board, then today's calendar.
-fn sidebar(s: &State, k: &Kit) -> El {
+const WIDGET_WIDTH: f32 = 260.0;
+
+/// The card floating over the board's bottom-left corner: sessions that need me with no ticket
+/// on the board, then today's calendar. None when it would be empty.
+fn widget(s: &State, k: &Kit) -> Option<El> {
     let all = s.board_sessions();
     let sessions = unlinked_sessions(&s.tickets, &all);
-    let mut side = col().key("sidebar").w_full().h_full().padding(12.0).gap(12.0);
+    if sessions.is_empty() && !s.settings.calendar {
+        return None;
+    }
+    let c = &k.c;
+    let mut card = col()
+        .key("widget")
+        .role("region")
+        .label("Today")
+        .w(WIDGET_WIDTH)
+        .padding(10.0)
+        .gap(10.0)
+        .radius(k.radius.lg)
+        .fill(c.layer_01)
+        .border(1.0, c.border_muted);
     if !sessions.is_empty() {
-        side = side.child(sidebar_sessions(&sessions, k));
+        card = card.child(widget_sessions(&sessions, k));
     }
     if s.settings.calendar {
         if !sessions.is_empty() {
-            side = side.child(Divider::horizontal().build(k));
+            card = card.child(Divider::horizontal().build(k));
         }
-        side = side.child(today(s, k));
+        card = card.child(today(s, k));
     }
-    side
+    Some(k.elevate(card, &k.elevation.floating))
 }
 
-fn sidebar_sessions(sessions: &[&Session], k: &Kit) -> El {
+fn widget_sessions(sessions: &[&Session], k: &Kit) -> El {
     let c = &k.c;
     let section = col().key("sessions").w_full().shrink().gap(8.0).child(
         row()
@@ -263,7 +280,7 @@ fn sidebar_sessions(sessions: &[&Session], k: &Kit) -> El {
             .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
             .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint)),
     );
-    let mut list = col().w_full().max_h(240.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut list = col().w_full().max_h(160.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for sess in sessions {
         list = list.child(session_row(sess, k));
     }
@@ -340,18 +357,27 @@ fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
 }
 
 /// Today's agenda: setup or errors, the next meeting with its countdown and Join, then the day.
+/// The header unfolds the day's list under the next meeting.
 fn today(s: &State, k: &Kit) -> El {
     let c = &k.c;
     let date = Local.timestamp_opt(s.now, 0).single().map(|t| t.format("%a %-d %b").to_string()).unwrap_or_default();
-    let mut section = col().key("today").w_full().shrink().gap(10.0).child(
-        row()
-            .w_full()
-            .center_y()
-            .justify_between()
-            .px(4.0)
-            .child(text("Today").font(k.ty.ui_medium).color(c.text_base))
-            .child(text(date).font(k.ty.small).color(c.text_faint)),
-    );
+    let folded = !s.settings.agenda_open;
+    let header = row()
+        .key("today-header")
+        .role("button")
+        .label(if folded { "Show today's agenda" } else { "Hide today's agenda" })
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .px(4.0)
+        .py(2.0)
+        .radius(k.radius.sm)
+        .child(icon(if folded { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN }, 12.0).color(c.text_faint))
+        .child(text("Today").font(k.ty.ui_medium).color(c.text_base))
+        .child(el().grow(1.0))
+        .child(text(date).font(k.ty.small).color(c.text_faint))
+        .on_press(|s: &mut State| s.update_settings(|st| st.agenda_open = !st.agenda_open));
+    let mut section = col().key("today").w_full().shrink().gap(10.0).child(k.interactive(header));
     let st = &s.calendar;
     if st.signing_in {
         return section.child(text("Finish signing in to Google in your browser").font(k.ty.small).color(c.text_muted).wrap());
@@ -377,7 +403,10 @@ fn today(s: &State, k: &Kit) -> El {
     if let Some(next) = next_event(&s.events, s.now) {
         section = section.child(next_meeting(next, s.now, k));
     }
-    let mut list = col().key("agenda").w_full().max_h(320.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    if folded {
+        return section;
+    }
+    let mut list = col().key("agenda").w_full().max_h(220.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     let all_day: Vec<&CalEvent> = s.events.iter().filter(|e| e.all_day && !e.declined).collect();
     if !all_day.is_empty() {
         let names = all_day.iter().map(|e| e.title.as_str()).collect::<Vec<_>>().join(" · ");
@@ -402,7 +431,7 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .padding(10.0)
         .gap(6.0)
         .radius(k.radius.md)
-        .fill(c.layer_01)
+        .fill(c.layer_02)
         .border(1.0, if soon { amber(k) } else { c.border_muted })
         .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber(k) } else { c.text_base }))
         .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
@@ -440,7 +469,7 @@ fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .radius(k.radius.sm)
-        .fill(if on_now { c.layer_01 } else { Color::TRANSPARENT })
+        .fill(if on_now { c.layer_02 } else { Color::TRANSPARENT })
         .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber(k) } else { c.text_muted }).w(38.0))
         .child(col().grow(1.0).shrink().w(0.0).child(title))
         .on_press_tx(move |_: &mut State, tx| {

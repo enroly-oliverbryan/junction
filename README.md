@@ -51,9 +51,9 @@ The screenshots use made-up data (a "Lumen" bookings product); see [Screenshots]
 
 Your sprint's Jira tickets in five columns. **Needs me** pulls forward anything waiting on you: a
 PR with failing CI or conflicts, a review you were asked for, an agent waiting for input. Each card
-shows its pull requests' CI and approvals and its agent's status. The sidebar has OpenCode
-sessions not tied to a ticket and today's calendar with a Join button for the next
-meeting.
+shows its pull requests' CI and approvals and its agent's status. A widget in the bottom-left
+corner has OpenCode sessions not tied to a ticket and the next meeting with a Join button; its
+header unfolds the rest of the day.
 
 ![The board](docs/screenshots/board.png)
 

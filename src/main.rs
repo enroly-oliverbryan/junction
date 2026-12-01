@@ -23,7 +23,7 @@ mod usage;
 mod view;
 
 use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Tx};
-use rune_kit::shell::{self, PaneState};
+use rune_kit::shell::PaneState;
 
 use crate::model::{CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
@@ -65,8 +65,6 @@ pub struct State {
     pub usage: usage::Usage,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
-    /// Unlinked sessions and today's calendar.
-    pub sidebar: PaneState,
     pub settings: Settings,
     /// Settings shows instead of the board (setup always does until `Settings::ready`).
     pub settings_open: bool,
@@ -132,15 +130,8 @@ impl State {
         self.update_settings(|s| s.zoom = next);
     }
 
-    /// Sizes the sidebar and the detail pane as they were last dragged, and shows or hides the
-    /// sidebar as it was left.
+    /// Sizes the detail pane and the chat as they were last dragged.
     fn restore_pane_widths(&mut self) {
-        if let Some(open) = self.settings.sidebar_open {
-            self.sidebar.set_open(open);
-        }
-        if let Some(w) = self.settings.sidebar_width {
-            self.sidebar.set_width(w);
-        }
         if let Some(w) = self.settings.inspector_width {
             self.inspector.set_width(w);
         }
@@ -149,24 +140,14 @@ impl State {
         }
     }
 
-    /// Saves the panes' widths once a drag on an edge (or a double-click resetting one) ends, and
-    /// whether the sidebar is open, however it was shown or hidden (its button, ⌘B, a drag).
+    /// Saves the detail pane's width once a drag on its edge (or a double-click resetting it) ends.
     fn save_pane_widths(&mut self) {
-        if self.sidebar.is_resizing() || self.inspector.is_resizing() {
+        if self.inspector.is_resizing() {
             return;
         }
-        let open = self.sidebar.is_open();
-        if self.settings.sidebar_open.unwrap_or(true) != open {
-            self.update_settings(|st| st.sidebar_open = Some(open));
-        }
-        let (side, insp) = (Some(self.sidebar.width()), Some(self.inspector.width()));
-        if self.settings.sidebar_width.or(Some(self.sidebar.default_width())) != side
-            || self.settings.inspector_width.or(Some(self.inspector.default_width())) != insp
-        {
-            self.update_settings(|st| {
-                st.sidebar_width = side;
-                st.inspector_width = insp;
-            });
+        let insp = Some(self.inspector.width());
+        if self.settings.inspector_width.or(Some(self.inspector.default_width())) != insp {
+            self.update_settings(|st| st.inspector_width = insp);
         }
     }
 
@@ -304,7 +285,6 @@ fn init() -> State {
         agents: agent::Agents::default(),
         usage: usage::Usage::default(),
         now: chrono::Utc::now().timestamp(),
-        sidebar: PaneState::new(260.0).range(200.0, 420.0),
         framed: false,
         db: None,
         link: None,
@@ -411,10 +391,6 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('0') {
         s.update_settings(|st| st.zoom = 1.0);
-        return true;
-    }
-    if shell::is_sidebar_toggle(ev) {
-        s.sidebar.toggle();
         return true;
     }
     false
@@ -1191,48 +1167,16 @@ mod tests {
     fn dragged_pane_widths_are_saved_and_restored() {
         let mut s = init();
         s.save_pane_widths();
-        assert_eq!(s.settings.sidebar_width, None, "untouched panes save nothing");
-        s.sidebar.drag_to(333.4);
+        assert_eq!(s.settings.inspector_width, None, "untouched panes save nothing");
         s.inspector.drag_to(400.0);
         s.save_pane_widths();
-        assert_eq!(s.settings.sidebar_width, Some(333.0));
         assert_eq!(s.settings.inspector_width, Some(400.0));
 
         let mut next = init();
         next.settings = s.settings.clone();
         next.restore_pane_widths();
-        assert_eq!(next.sidebar.width(), 333.0);
         assert_eq!(next.inspector.width(), 400.0);
         assert!(!next.inspector.is_open(), "restoring a width doesn't open the detail pane");
-    }
-
-    #[test]
-    fn closing_the_sidebar_from_its_button_is_saved() {
-        let mut rt = runtime(scene_board);
-        // The app's own poll, which runs after every handler (the test runtime has none).
-        rt.poll = Some(poll);
-        settle(&mut rt);
-        let (x, y) = rt.find("sidebar-toggle").expect("the sidebar's button");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        settle(&mut rt);
-        assert!(!rt.state.sidebar.is_open());
-        assert_eq!(rt.state.settings.sidebar_open, Some(false));
-    }
-
-    #[test]
-    fn the_sidebar_stays_open_or_closed_across_launches() {
-        let mut s = init();
-        s.save_pane_widths();
-        assert_eq!(s.settings.sidebar_open, None, "open, as it starts: nothing to save");
-        s.sidebar.toggle();
-        s.save_pane_widths();
-        assert_eq!(s.settings.sidebar_open, Some(false));
-
-        let mut next = init();
-        next.settings = s.settings.clone();
-        next.restore_pane_widths();
-        assert!(!next.sidebar.is_open(), "closed, as it was left");
     }
 
     #[test]
@@ -1436,5 +1380,19 @@ mod tests {
         rt.update(|s, _| s.update_settings(|x| x.calendar = false));
         rt.frame(1.0 / 60.0);
         assert!(rt.find("today").is_none());
+    }
+
+    #[test]
+    fn the_widgets_agenda_opens_from_its_header_and_stays_open() {
+        let mut rt = runtime(scene_board);
+        settle(&mut rt);
+        assert!(rt.find("next-meeting").is_some());
+        assert!(rt.find("agenda").is_none(), "folded to the next meeting at first");
+        let (x, y) = rt.find("today-header").expect("the widget's header");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("agenda").is_some());
+        assert!(rt.state.settings.agenda_open);
     }
 }

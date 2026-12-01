@@ -59,10 +59,9 @@ pub struct Settings {
     pub onboarded: bool,
     /// The main window's UI zoom (⌘= / ⌘- / ⌘0), 1 unzoomed. One of `ZOOM_STEPS`.
     pub zoom: f32,
-    /// Whether the sidebar was open when last shown or hidden. None until it was.
-    pub sidebar_open: Option<bool>,
-    /// The sidebar's and the detail pane's widths as last dragged. None until resized.
-    pub sidebar_width: Option<f32>,
+    /// The calendar widget shows the day's list under the next meeting. Folded until opened.
+    pub agenda_open: bool,
+    /// The detail pane's width as last dragged. None until resized.
     pub inspector_width: Option<f32>,
     /// The OpenCode chat pane's width as last dragged. None until resized.
     pub chat_width: Option<f32>,
@@ -141,8 +140,7 @@ impl Default for Settings {
             board: BoardLayout::default(),
             onboarded: false,
             zoom: 1.0,
-            sidebar_open: None,
-            sidebar_width: None,
+            agenda_open: false,
             inspector_width: None,
             chat_width: None,
             appearance: Appearance::default(),

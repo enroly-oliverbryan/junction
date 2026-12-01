@@ -16,7 +16,7 @@ v1 is a **read-only work dashboard**. Acting on items (approving, transitioning,
 
 ## Layout
 
-Status columns organised by state across services, with a sidebar for sessions and today's calendar.
+Status columns organised by state across services, with a widget floating over the board's bottom-left corner for sessions and today's calendar.
 
 ```
 +-----------+----------+---------+---------+---------+---------+
@@ -39,7 +39,7 @@ Status columns organised by state across services, with a sidebar for sessions a
 ### Cards
 
 - **Ticket-key cards**: a Jira ticket is the anchor. PRs and Claude sessions attach to it when their branch, PR title, session title or first prompt contain the ticket key. Only `ENROLY-` keys count, matched case-insensitively (`(?i)\bENROLY-\d+`), so branches like `enroly-6781-...` match.
-- PRs with no ticket key don't get a card. Sessions without one that need me go in the sidebar's Sessions list.
+- PRs with no ticket key don't get a card. Sessions without one that need me go in the widget's Sessions list.
 - A card shows: key, title, Jira status, flag (blocked) state, attached PR states (CI, review, mergeable), attached session state.
 
 ### Columns
@@ -51,7 +51,7 @@ Status columns organised by state across services, with a sidebar for sessions a
 | Doing | Jira `In Progress` |
 | Waiting | Jira `Code Review`, `Awaiting Testing`, `Testing` |
 | Release | Jira `Awaiting Release`, plus tickets that moved to the Done category (e.g. `Released`) today, dimmed |
-| Today (sidebar, below notes) | Today's agenda, prominent next-meeting countdown with join link |
+| Today (widget over the board) | Today's agenda, prominent next-meeting countdown with join link |
 
 - Unlisted statuses fall back to Jira's status category (To Do → Todo, In Progress → Doing, Done → Release). Mapping lives in `src/model.rs`.
 - **Blocked**: Jira tickets with the flag set (`customfield_10026`) get a blocked badge in whichever column they sit in.
@@ -116,7 +116,7 @@ A global hotkey opened a note box at the cursor, and notes were listed in the si
 
 ### M4 - Calendar
 - Google OAuth, today's agenda, next-meeting countdown.
-- Built as the bottom of the left sidebar: next meeting (on now, else next today; skips all-day and declined) with a minute countdown and Join (Meet link, conference video link, or a Zoom/Meet/Teams URL in location/description), then the day's events. Declined events are struck through, past ones dimmed. Polls every 5 min; scope `calendar.events.readonly`.
+- Built as the bottom of the left sidebar, since moved into a widget floating over the board's bottom-left corner (the day's list folded until its header is pressed): next meeting (on now, else next today; skips all-day and declined) with a minute countdown and Join (Meet link, conference video link, or a Zoom/Meet/Teams URL in location/description), then the day's events. Declined events are struck through, past ones dimmed. Polls every 5 min; scope `calendar.events.readonly`.
 
 ### M5 - Claude / T3 sessions
 - Session source, Needs me entries for waiting sessions, attach to ticket cards.
@@ -140,7 +140,7 @@ Make Junction usable by other Enroly engineers. Decisions:
   - Setup (`setup.rs`) is the whole window until Jira and GitHub are picked and it's finished once. It suggests the Enroly site and `gh`'s active account, shows `brew install gh` / `gh auth login` when `gh` is missing or logged out, walks through creating a Google Desktop OAuth client, and finds the local OpenCode service from its registration.
   - Settings (⌘, or the toolbar button) is the same page plus a column picker for every status on the board.
   - The Flagged field's id is read by name ("Flagged") off one of the project's issues (`view: evidence`), once per site and project.
-  - A source that loses auth later keeps showing its error and a reconnect button in place (toolbar for Jira, sidebar for Calendar).
+  - A source that loses auth later keeps showing its error and a reconnect button in place (toolbar for Jira, the widget for Calendar).
   - `.env` is gone; `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` in the environment still override the saved client for development.
 
 ## Later

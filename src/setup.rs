@@ -409,7 +409,7 @@ fn theme_section(s: &State, k: &Kit) -> El {
         pickers = pickers.child(picker);
     }
     sec = sec
-        .child(note("Window is the sidebar, detail pane and frame; Panel is the board; Card is cards and these sections. Borders, muted text and the rest come from these.", k))
+        .child(note("Window is the detail pane and frame; Panel is the board; Card is cards and these sections. Borders, muted text and the rest come from these.", k))
         .child(pickers);
     if let Some(ratio) = s.settings.theme.as_ref().and_then(Theme::contrast).filter(|r| *r < 4.5) {
         sec = sec.child(error(format!("Text contrast is {ratio:.1}:1 on one of the backgrounds. 4.5:1 or more reads comfortably."), k));
@@ -601,7 +601,7 @@ fn calendar_section(s: &State, k: &Kit) -> El {
         Some(("Not connected".into(), k.c.text_faint))
     };
     let on = Switch::new(s.settings.calendar)
-        .label("Show today's meetings in the sidebar")
+        .label("Show today's meetings over the board")
         .on_toggle(|s: &mut State| s.update_settings(|st| st.calendar = !st.calendar))
         .build(k)
         .key("calendar-enabled");
