@@ -52,6 +52,8 @@ pub struct State {
     pub inspector: PaneState,
     /// Show tickets assigned to other people (ones my pull requests name) in the status columns.
     pub show_others: bool,
+    /// The list layout's folded sections. Release starts folded: it's what's already done.
+    pub folded: Vec<model::Column>,
     pub jira: SourceStatus,
     pub github: SourceStatus,
     pub notes: Vec<Note>,
@@ -93,6 +95,16 @@ impl State {
         self.show_others = !self.show_others;
         let value = if self.show_others { "true" } else { "false" };
         self.persist(|db| db.set_setting(SHOW_OTHERS, value));
+    }
+
+    /// Folds or unfolds a section of the list layout.
+    pub fn toggle_fold(&mut self, col: model::Column) {
+        match self.folded.iter().position(|c| *c == col) {
+            Some(i) => {
+                self.folded.remove(i);
+            }
+            None => self.folded.push(col),
+        }
     }
 
     pub fn add_note(&mut self, text: &str) {
@@ -347,6 +359,7 @@ fn init() -> State {
         selected: None,
         inspector: PaneState::new(340.0).range(280.0, 520.0).collapsed(),
         show_others: false,
+        folded: vec![model::Column::Release],
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         notes: Vec::new(),
@@ -539,6 +552,17 @@ fn scene_board(s: &mut State) {
     s.now = view::FIXTURE_NOW;
     s.events = view::event_fixtures();
     s.calendar.last_ok = Some(1_795_780_040);
+}
+
+/// The board as one list, a section per column.
+fn scene_board_list(s: &mut State) {
+    scene_board(s);
+    s.settings.board = settings::BoardLayout::List;
+}
+
+fn scene_detail_list(s: &mut State) {
+    scene_detail(s);
+    s.settings.board = settings::BoardLayout::List;
 }
 
 fn scene_meeting_now(s: &mut State) {
@@ -1014,7 +1038,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("board-list", scene_board_list), ("detail", scene_detail), ("detail-list", scene_detail_list), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

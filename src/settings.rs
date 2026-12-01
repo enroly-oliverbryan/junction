@@ -54,6 +54,8 @@ pub struct Settings {
     pub hotkey: String,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
     pub columns: BTreeMap<String, Column>,
+    /// The board as status columns of cards, or as one list grouped by column.
+    pub board: BoardLayout,
     /// Setup was finished once. Until then (or while Jira or GitHub isn't picked) the app shows
     /// setup instead of the board.
     pub onboarded: bool,
@@ -70,6 +72,28 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The theme maker's colours, kept while Light or Dark is picked. None until made.
     pub theme: Option<Theme>,
+}
+
+/// How the board lays out its tickets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoardLayout {
+    /// A column of cards per `Column`, side by side.
+    #[default]
+    Columns,
+    /// One list, a section per `Column`, a row per ticket.
+    List,
+}
+
+impl BoardLayout {
+    pub const ALL: [BoardLayout; 2] = [BoardLayout::Columns, BoardLayout::List];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BoardLayout::Columns => "Columns",
+            BoardLayout::List => "List",
+        }
+    }
 }
 
 /// A local repository checkout an agent can work in.
@@ -117,6 +141,7 @@ impl Default for Settings {
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
+            board: BoardLayout::default(),
             onboarded: false,
             zoom: 1.0,
             sidebar_open: None,

@@ -1,16 +1,17 @@
-//! The window: a sidebar of notes, a toolbar with Sync, status columns across services, and a
-//! detail pane that slides in for the selected card.
+//! The window: a sidebar of notes, a toolbar with Sync, the board (status columns of cards, or one
+//! list grouped by column), and a detail pane that slides in for the selected ticket.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Markdown, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Checkbox, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, Spinner, Switch, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, Note, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
     feature_env, feature_env_url, feature_envs, is_done, next_event, sorted_notes, unlinked_sessions,
 };
+use crate::settings::BoardLayout;
 use crate::sources::google;
 use crate::sync::{Command, Source};
 use crate::State;
@@ -132,12 +133,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let c = &k.c;
 
     let sessions = s.board_sessions();
-    let board = board(&s.tickets, &s.prs, &sessions, s.show_others, &s.settings.columns)
-        .into_iter()
-        // Scrolls sideways when zoomed in (or narrow) past the columns' minimum width.
-        .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
-            r.child(column(s, col_, &cards, &k))
-        });
+    let columns = board(&s.tickets, &s.prs, &sessions, s.show_others, &s.settings.columns);
+    let board = match s.settings.board {
+        BoardLayout::Columns => columns
+            .into_iter()
+            // Scrolls sideways when zoomed in (or narrow) past the columns' minimum width.
+            .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
+                r.child(column(s, col_, &cards, &k))
+            }),
+        BoardLayout::List => columns.into_iter().fold(
+            col().key("board").w_full().h_full().gap(14.0).padding(16.0).scroll(ScrollSpec { stick_bottom: false }),
+            |l, (col_, cards)| l.child(list_section(s, col_, &cards, &k)),
+        ),
+    };
     let mut layer = Vec::new();
     let mut main = row()
         .w_full()
@@ -552,7 +560,14 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
     // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
     // takes its content's width, so the row asks for more than any window and shrinks to fit.
-    let leading = row().w(10_000.0).shrink().min_w(0.0).center_y().gap(8.0).child(others).child(el().grow(1.0)).child(status);
+    let layout = SegmentedControl::new(&BoardLayout::ALL.map(BoardLayout::label), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
+        .label("Board layout")
+        .fit()
+        .on_pick(|s: &mut State, i, _| s.update_settings(|st| st.board = BoardLayout::ALL[i]))
+        .build(k)
+        .key("board-layout");
+    let leading =
+        row().w(10_000.0).shrink().min_w(0.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
     let mut trailing = row().center_y().gap(10.0).child(sync);
     if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
         trailing = trailing.child(usage);
@@ -595,6 +610,133 @@ fn empty(msg: &str, k: &Kit) -> El {
         text(msg.to_owned()).font(k.ty.small).color(k.c.text_faint),
     )
 }
+
+/// A column as a section of the list layout: a header that folds it, then a row per ticket.
+/// An empty section is its header alone.
+fn list_section(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
+    let c = &k.c;
+    let empty = cards.is_empty();
+    let folded = s.folded.contains(&col_);
+    let caret = if folded || empty { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN };
+    let mut header = row()
+        .key(format!("{}-header", col_.key()))
+        .center_y()
+        .gap(6.0)
+        .px(4.0)
+        .py(2.0)
+        .radius(k.radius.sm)
+        .child(icon(caret, 12.0).color(c.text_faint))
+        .child(text(col_.title()).font(k.ty.ui_medium).color(if empty { c.text_faint } else { c.text_base }))
+        .child(text(cards.len().to_string()).font(k.ty.small).color(c.text_faint));
+    if !empty {
+        header = k.interactive(
+            header
+                .role("button")
+                .label(format!("{} {}", if folded { "Show" } else { "Hide" }, col_.title()))
+                .on_press(move |s: &mut State| s.toggle_fold(col_)),
+        );
+    }
+    let section = col().key(col_.key()).w_full().gap(6.0).child(header);
+    if empty || folded {
+        return section;
+    }
+    let mut list =
+        col().key(format!("{}-list", col_.key())).w_full().radius(k.radius.md).border(1.0, c.border_muted).fill(c.layer_01).clip_rounded(k.radius.md);
+    for (i, card) in cards.iter().enumerate() {
+        if i > 0 {
+            list = list.child(Divider::horizontal().build(k));
+        }
+        list = list.child(ticket_row(card, s.shows_selected(&card.ticket.key), s.show_others, k));
+    }
+    section.child(list)
+}
+
+/// Width of the issue type and key at the start of each list row, so summaries line up.
+const ROW_KEY_W: f32 = 112.0;
+
+/// A ticket in the list layout: type and key, then the summary over a line of what needs me,
+/// status, pull requests and active sessions.
+fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
+    let c = &k.c;
+    let t = card.ticket;
+    let mut key = row().w(ROW_KEY_W).center_y().gap(6.0);
+    if let Some(ty) = &t.issue_type {
+        key = key.child(type_icon(ty, 14.0));
+    }
+    let key = key.child(text(t.key.clone()).font(k.ty.small_medium).color(c.text_muted).truncate().shrink().min_w(0.0));
+
+    let mut head = row()
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().w(0.0));
+    for env in feature_envs(card.prs.iter().copied()) {
+        head = head.child(env_badge(env, k));
+    }
+    if t.flagged {
+        head = head.child(blocked_badge(k));
+    }
+
+    let mut meta = row().w_full().center_y().gap(12.0).clip_soft(0.0);
+    if let Some(why) = needs_summary(card) {
+        meta = meta.child(text(why).font(k.ty.small_medium).color(red(k)).truncate().shrink().min_w(0.0));
+    }
+    let mut about = vec![t.status.as_str()];
+    if !t.mine {
+        about.push(t.assignee.as_deref().unwrap_or("Unassigned"));
+    }
+    meta = meta.child(text(about.join(" · ")).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    // As on the cards: pull requests that need me first, active sessions that need me first.
+    let mut prs = card.prs.clone();
+    prs.sort_by_key(|pr| !card.needs.iter().any(|n| matches!(n, Need::Pr(p, _) if p.id == pr.id)));
+    for pr in prs.iter().take(ROW_PRS) {
+        meta = meta.child(
+            row().center_y().gap(6.0).child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(c.text_muted)).child(pr_state(pr, k)),
+        );
+    }
+    let mut sessions: Vec<&Session> = card.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
+    sessions.sort_by_key(|s| !s.state.needs_me());
+    if let Some(sess) = sessions.first() {
+        meta = meta.child(
+            row()
+                
+                .center_y()
+                .gap(6.0)
+                .child(state_dot(sess.state, k))
+                .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k))),
+        );
+    }
+    let more = prs.len().saturating_sub(ROW_PRS) + sessions.len().saturating_sub(1);
+    if more > 0 {
+        meta = meta.child(text(format!("+{more} more")).font(k.ty.small).color(c.text_faint));
+    }
+
+    let id = t.key.clone();
+    let mut body = row()
+        .key(t.key.clone())
+        .role("button")
+        .label(format!("{} {}", t.key, t.summary))
+        .w_full()
+        .items_start()
+        .gap(8.0)
+        .px(12.0)
+        .py(8.0)
+        .fill(if selected { c.layer_02 } else { Color::TRANSPARENT })
+        .child(el().pt(2.0).child(key))
+        .child(col().grow(1.0).shrink().w(0.0).gap(3.0).child(head).child(meta))
+        .on_press(move |s: &mut State| s.select(&id));
+    // The accent bar marks the selection; a muted one marks my tickets among others'.
+    if selected {
+        body = body.border_sides([0.0, 0.0, 0.0, 2.0], c.bg_accent);
+    } else if show_others && t.mine {
+        body = body.border_sides([0.0, 0.0, 0.0, 2.0], mine_outline(k));
+    }
+    let body = k.interactive(body);
+    if is_done(t) { body.opacity(0.5) } else { body }
+}
+
+/// Pull requests on a list row before "+N more".
+const ROW_PRS: usize = 2;
 
 /// The clickable shell every card shares.
 /// The outline that marks my tickets while other people's are shown.
