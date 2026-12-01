@@ -9,6 +9,7 @@
 //! suggestions until they're committed or dismissed.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
@@ -31,8 +32,9 @@ pub struct Commits {
     pub errors: HashMap<i64, String>,
     /// The Commit popover, while open.
     pub form: Option<CommitForm>,
-    /// The last commit made here, per session: its short hash and subject.
-    pub last: HashMap<String, (String, String)>,
+    /// The last commit made here, per session: its short hash and subject, and when, for
+    /// `LAST_FOR` (`expire`).
+    pub last: HashMap<String, (String, String, Instant)>,
     /// Sessions whose folder is being pushed, and each one's last push: what went, or why not.
     pub pushing: HashSet<String>,
     pub pushed: HashMap<String, Result<String, String>>,
@@ -246,7 +248,7 @@ impl State {
                     let session = c.session.clone();
                     let subject = commits.form.as_ref().filter(|f| f.id == id).map_or(c.message.as_str(), |f| f.message.text.as_str());
                     let subject = self::subject(subject).to_owned();
-                    commits.last.insert(session.clone(), (sha.clone(), subject));
+                    commits.last.insert(session.clone(), (sha.clone(), subject, Instant::now()));
                     self.settle_commit(id, CommitState::Committed(sha));
                     // Its siblings may have shared a file.
                     self.check_commits(&session);
@@ -265,6 +267,21 @@ impl State {
             },
         }
     }
+}
+
+/// How long "Committed <sha>" shows under the tray.
+const LAST_FOR: Duration = Duration::from_secs(3);
+
+/// Drops "Committed <sha>" lines shown for `LAST_FOR`, and wakes when the next one is due. From
+/// `poll`; whether any went.
+pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
+    let last = &mut s.agents.commits.last;
+    let before = last.len();
+    last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
+    if let Some(left) = last.values().map(|(_, _, at)| LAST_FOR.saturating_sub(at.elapsed())).min() {
+        tx.wake_after(left);
+    }
+    last.len() != before
 }
 
 /// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
@@ -338,7 +355,7 @@ pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El
         let rows = mine.into_iter().fold(col().key("commit-rows").w_full().gap(6.0).max_h(220.0).scroll(ScrollSpec { stick_bottom: false }), |rows, sug| rows.child(suggestion_row(s, sug, k, layer)));
         list = list.child(rows);
     }
-    if let Some((sha, subject)) = last {
+    if let Some((sha, subject, _)) = last {
         list = list.child(text(format!("Committed {sha}: {subject}")).font(k.ty.small).color(c.text_muted).truncate().key("commit-last"));
     }
     Some(list)
@@ -511,7 +528,13 @@ mod tests {
         s.got_git(GitDone::Committed { id: ids[1], result: Ok("1a2b3c4".into()) });
         assert_eq!(s.commits_for("ses_2").count(), 0);
         assert!(s.agents.commits.form.is_none());
-        assert_eq!(s.agents.commits.last.get("ses_2"), Some(&("1a2b3c4".into(), "Hide archived tags in the bulk-apply menu".into())));
+        let (sha, subject, _) = s.agents.commits.last.get("ses_2").unwrap();
+        assert_eq!((sha.as_str(), subject.as_str()), ("1a2b3c4", "Hide archived tags in the bulk-apply menu"));
+        let mut tx = rune::Tx::default();
+        assert!(!expire(&mut s, &mut tx), "still showing");
+        s.agents.commits.last.get_mut("ses_2").unwrap().2 = Instant::now() - LAST_FOR;
+        assert!(expire(&mut s, &mut tx), "gone after LAST_FOR");
+        assert!(s.agents.commits.last.is_empty());
     }
 
     #[test]

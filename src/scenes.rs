@@ -507,7 +507,7 @@ pub(crate) fn scene_agent_commits(s: &mut State) {
     use sources::git::Freshness;
     s.agents.commits.fresh.insert(2, Ok(Freshness::Changed));
     s.agents.commits.fresh.insert(3, Ok(Freshness::Clean));
-    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into()));
+    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into(), std::time::Instant::now()));
 }
 
 /// Commit's popover open on a worktree's detached HEAD: the message, the files and a branch to

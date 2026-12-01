@@ -387,7 +387,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed;
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
