@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use opencode_kit::client::{EventHub, Incoming, Prompt, Server};
+use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
+use opencode_kit::wire_error::WireError;
 use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
 use serde_json::{Value, json};
 
@@ -44,6 +45,8 @@ pub struct LiveSession {
     pub updated: i64,
     /// Unix ms it last went idle, for marking that seen (`LiveCommand::Viewed`).
     pub idle: Option<i64>,
+    /// The message its staged revert starts at: the timeline hides it and what follows.
+    pub revert: Option<String>,
 }
 
 /// What the UI asks of the live thread.
@@ -59,7 +62,10 @@ pub enum LiveCommand {
     CancelForm { session: String, form: String },
     /// A reply, under the message id the UI echoed it as (`prompt.id`), so the server's copy
     /// replaces the echo rather than doubling it. `text` is what the echo shows.
-    Send { session: String, text: String, prompt: Box<Prompt> },
+    /// `from_revert` when the session had a staged revert, which the send commits first.
+    Send { session: String, text: String, prompt: Box<Prompt>, from_revert: bool },
+    /// A Rewind or Fork write (`history.rs`), its outcome reported as `LiveEvent::Written`.
+    Write(Box<Tracked>),
     Stop(String),
     /// The UI showed the session's finished run: OpenCode stops counting it as unread.
     Viewed { session: String, idle: i64 },
@@ -83,6 +89,10 @@ pub enum LiveEvent {
     /// `root` is the watched session it belongs to; `running_child` whether a subagent of the
     /// ended run is still going.
     Notice { ty: String, data: Value, session: String, root: String, running_child: bool },
+    /// A watched session's `session.revert.*` event, for Rewind's machine (`history.rs`).
+    Reverted { session: String, ty: String, data: Value },
+    /// A `LiveCommand::Write`'s outcome: the forked session for a fork.
+    Written { ticket: Ticket, result: Box<Result<Option<SessionInfo>, WireError>> },
     /// A request was answered or cancelled, here or elsewhere: its notification goes.
     Settled(String),
 }
@@ -108,6 +118,15 @@ fn suggestion(text: &str) -> Option<String> {
     let line = quotes.iter().find_map(|(open, close)| line.strip_prefix(*open)?.strip_suffix(*close)).unwrap_or(line).trim();
     let bare: String = line.chars().filter(|c| c.is_alphanumeric()).collect();
     (!line.is_empty() && !bare.eq_ignore_ascii_case("none")).then(|| line.to_owned())
+}
+
+/// A tracked write from the UI (`Write::Tracked`): Rewind's and Fork's.
+pub struct Tracked(pub Write);
+
+impl std::fmt::Debug for Tracked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Tracked")
+    }
 }
 
 /// The request an event says was answered or cancelled.
@@ -205,6 +224,13 @@ impl Live {
                 }
                 None => (false, None),
             },
+            "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" if self.roots.iter().any(|r| r == sid) => {
+                let revert = opencode_feature_history::rewind::reported(ty, d).flatten();
+                let info = self.info.entry(sid.to_owned()).or_default();
+                let changed = info.revert != revert;
+                info.revert = revert;
+                (changed, None)
+            }
             "permission.asked" => self.add_pending(parse_permission(d)),
             "form.created" => self.add_pending(parse_form(d)),
             "permission.replied" => self.remove_pending(d["requestID"].as_str().unwrap_or("")),
@@ -307,6 +333,7 @@ impl Live {
                     model: info.filter(|i| !i.model.id.is_empty()).map(|i| format!("{}/{}", i.model.provider, i.model.id)),
                     updated: info.map(|i| i.updated).unwrap_or(0),
                     idle: info.and_then(|i| i.idle),
+                    revert: info.and_then(|i| i.revert.clone()),
                 }
             })
             .collect()
@@ -455,6 +482,19 @@ impl Runner {
     }
 
     fn event(&mut self, ty: &str, data: &Value) {
+        let sid = data["sessionID"].as_str().unwrap_or("");
+        if ty.starts_with("session.revert.") && self.live.roots.iter().any(|r| r == sid) {
+            // A committed revert drops the messages it hid, here as on the server.
+            if ty == "session.revert.committed"
+                && let Some(boundary) = self.live.info.get(sid).and_then(|i| i.revert.clone())
+                && let Some(t) = self.transcript.as_mut().filter(|t| t.session == sid)
+            {
+                let keep = t.visible_len(Some(&boundary));
+                t.messages.truncate(keep);
+                self.transcript_dirty = true;
+            }
+            (self.emit)(LiveEvent::Reverted { session: sid.to_owned(), ty: ty.to_owned(), data: data.clone() });
+        }
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
         self.notice(ty, data);
@@ -616,6 +656,43 @@ impl Runner {
         }
     }
 
+    /// Rewind's and Fork's writes, as opencode-kit's write thread makes them: a tracked one's
+    /// outcome goes back under its ticket, an untracked one's failure as `LiveEvent::Failed`.
+    fn tracked(&mut self, server: &Server, w: Write) {
+        let (ticket, w) = match w {
+            Write::Tracked { ticket, write } => (Some(ticket), *write),
+            w => (None, w),
+        };
+        let mut forked = None;
+        let (session, result) = match w {
+            Write::RevertStage { session, message, settle } => {
+                let r = if settle { server.revert_to(&session, &message) } else { server.revert_stage(&session, &message) };
+                (session, r.map(|_| ()))
+            }
+            Write::RevertClear(session) => {
+                let r = server.revert_clear(&session);
+                (session, r)
+            }
+            Write::RevertCommit(session) => {
+                let r = server.revert_commit(&session);
+                (session, r)
+            }
+            Write::Fork { session, before } => {
+                let r = server.fork_session(&session, before.as_deref()).map(|info| forked = Some(info));
+                (session, r)
+            }
+            _ => return,
+        };
+        match ticket {
+            Some(ticket) => (self.emit)(LiveEvent::Written { ticket, result: Box::new(result.map(|()| forked)) }),
+            None => {
+                if let Err(e) = result {
+                    (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
+                }
+            }
+        }
+    }
+
     /// Takes back the echo of a prompt that didn't send.
     fn unecho(&mut self, session: &str, id: &str) {
         if let Some(t) = self.transcript.as_mut().filter(|t| t.session == session) {
@@ -643,13 +720,14 @@ impl Runner {
                 let r = server.cancel_form(&session, &form);
                 (session, r)
             }
-            LiveCommand::Send { session, text, prompt } => {
+            LiveCommand::Write(w) => return self.tracked(&server, w.0),
+            LiveCommand::Send { session, text, prompt, from_revert } => {
                 // The server announces a prompt through its inbox (`session.inbox.*`), which the
                 // transcript doesn't take: echo it now, as OpenCode Desktop does, under the id
                 // the server's copy will carry.
                 let id = prompt.id.clone().unwrap_or_default();
                 self.echo(&session, &id, &text);
-                let r = server.send(&session, &prompt).map(|_| ());
+                let r = if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) };
                 if r.is_err() {
                     self.unecho(&session, &id);
                 }
@@ -690,6 +768,18 @@ mod tests {
 
     fn info(outcome: &str, idle: i64, viewed: Option<i64>) -> SessionInfo {
         SessionInfo { outcome: Some(outcome.into()), idle: Some(idle), viewed, ..SessionInfo::default() }
+    }
+
+    #[test]
+    fn a_watched_sessions_revert_follows_its_events() {
+        let mut l = live();
+        let (changed, _) = l.apply("session.revert.staged", &json!({"sessionID": "ses_root", "revert": {"messageID": "msg_3"}}));
+        assert!(changed);
+        assert_eq!(l.snapshot()[0].revert.as_deref(), Some("msg_3"));
+        l.apply("session.revert.cleared", &json!({"sessionID": "ses_root"}));
+        assert_eq!(l.snapshot()[0].revert, None);
+        let (changed, _) = l.apply("session.revert.staged", &json!({"sessionID": "ses_other", "revert": {"messageID": "msg_9"}}));
+        assert!(!changed, "an unwatched session's is ignored");
     }
 
     #[test]
@@ -925,7 +1015,7 @@ mod tests {
                     }
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
-                    Ok(LiveEvent::Settled(_)) | Err(_) => {}
+                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. }) | Err(_) => {}
                 }
             }
         };
@@ -945,7 +1035,7 @@ mod tests {
         };
         let send = |text: &str| {
             let prompt = Prompt { id: Some(opencode_kit::client::message_id()), text: text.to_owned(), ..Prompt::default() };
-            handle.send(LiveCommand::Send { session: id.clone(), text: text.to_owned(), prompt: Box::new(prompt) });
+            handle.send(LiveCommand::Send { session: id.clone(), text: text.to_owned(), prompt: Box::new(prompt), from_revert: false });
         };
         let mut seen = Seen::default();
 

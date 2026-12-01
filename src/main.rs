@@ -8,6 +8,7 @@ mod chat_features;
 mod composer;
 mod editor;
 mod fonts;
+mod history;
 mod login;
 mod model;
 mod notifications;
@@ -516,6 +517,7 @@ fn agent_fixtures(s: &mut State) {
             model: Some("openai/gpt-6.2-sol".into()),
             updated: (view::FIXTURE_NOW - 1200) * 1000,
             idle: None,
+            revert: None,
         })
         .collect();
 }
@@ -767,6 +769,7 @@ fn scene_agent_live(s: &mut State) {
         model: Some("openai/gpt-6.2-sol".into()),
         updated: view::FIXTURE_NOW * 1000,
         idle: None,
+        revert: None,
     }];
     s.agents.live.online = Some(Ok(()));
     s.open_chat("ses_2");
@@ -819,6 +822,44 @@ fn scene_agent_todos(s: &mut State) {
     }
     s.agents.live.transcript_version += 1;
     s.agents.live.todo_open = true;
+}
+
+/// A finished run with a second prompt and its answer, the chat's box empty.
+fn scene_agent_two_prompts(s: &mut State) {
+    use opencode_kit::model::{Assistant, Message, Part};
+    scene_agent_chat(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    l.idle = Some(view::FIXTURE_NOW * 1000);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    if let Some(t) = s.agents.live.transcript.as_mut() {
+        if let Some(Message::Assistant(a)) = t.messages.last_mut() {
+            a.parts.pop();
+            a.completed = Some(view::FIXTURE_NOW * 1000);
+        }
+        t.messages.push(Message::User { id: "msg_3".into(), text: "Filter in the menu's query, and add a test for archived tags.".into() });
+        t.messages.push(Message::Assistant(Assistant {
+            id: "msg_4".into(),
+            parts: vec![Part::Text { text: "Done: the menu's query filters archived tags, and `bulk-apply-menu.test.ts` covers it.".into() }],
+            completed: Some(view::FIXTURE_NOW * 1000),
+            ..Assistant::default()
+        }));
+    }
+    s.agents.live.transcript_version += 1;
+}
+
+/// The second prompt rewound: it and its answer leave the timeline, the prompt is back in the box
+/// and the bar over it offers Undo.
+fn scene_agent_reverted(s: &mut State) {
+    scene_agent_two_prompts(s);
+    opencode_feature_history::rewind::rewind_to(s, "ses_2", "msg_3", &mut rune::Tx::default());
+}
+
+/// Jump to message (⌥⌘G) open on the conversation's prompts.
+fn scene_agent_jump(s: &mut State) {
+    scene_agent_two_prompts(s);
+    opencode_feature_history::message_nav::jump::open(s, &mut rune::Tx::default());
 }
 
 /// Find open in the chat's transcript on "tags", its first match lit.
@@ -911,7 +952,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1007,6 +1048,59 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    fn prompts(s: &State) -> Vec<String> {
+        let t = s.agents.live.transcript.as_ref().expect("a transcript");
+        let shown = t.visible_len(history::session_revert(s, "ses_2"));
+        t.messages[..shown].iter().filter_map(|m| match m {
+            opencode_kit::model::Message::User { text, .. } => Some(text.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn rewinding_hides_the_prompt_and_puts_it_back_in_the_box_until_undo() {
+        let mut rt = runtime(scene_agent_reverted);
+        assert_eq!(history::session_revert(&rt.state, "ses_2"), Some("msg_3"));
+        assert_eq!(prompts(&rt.state).len(), 1, "the second prompt left the timeline");
+        assert_eq!(rt.state.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
+        let (x, y) = rt.find("revert-undo").expect("the revert bar's Undo");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(history::session_revert(&rt.state, "ses_2"), None);
+        assert_eq!(prompts(&rt.state).len(), 2);
+        assert!(rt.find("revert-bar").is_none());
+        assert_eq!(rt.state.agents.live.composer.text, "", "the draft from before the rewind is back");
+    }
+
+    #[test]
+    fn sending_after_a_rewind_commits_it() {
+        let mut s = init();
+        scene_agent_reverted(&mut s);
+        session_view::composer::ComposerHost::composer_send(&mut s, &mut rune::Tx::default());
+        assert_eq!(history::session_revert(&s, "ses_2"), None);
+        let ids: Vec<&str> = s.agents.live.transcript.as_ref().unwrap().messages.iter().map(|m| m.id()).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert_eq!(&ids[..2], ["msg_1", "msg_2"], "the reverted prompt and its answer are gone");
+        assert_eq!(prompts(&s).last().map(String::as_str), Some("Filter in the menu's query, and add a test for archived tags."));
+    }
+
+    #[test]
+    fn forking_from_a_prompt_records_the_fork_under_the_ticket_and_opens_it() {
+        use opencode_feature_history::rewind::RewindHost;
+        let mut s = init();
+        scene_agent_two_prompts(&mut s);
+        let before = s.agents.sessions.len();
+        s.fork_from_message("ses_2", "msg_3", &mut rune::Tx::default());
+        assert_eq!(s.agents.sessions.len(), before + 1);
+        let fork = s.agents.sessions[0].clone();
+        assert_ne!(fork.id, "ses_2");
+        assert_eq!(fork.ticket_key, "ENROLY-6268");
+        assert!(fork.sent);
+        assert_eq!(s.agents.live.chat.as_deref(), Some(fork.id.as_str()), "the chat opens on the fork");
+        assert_eq!(s.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
     }
 
     #[test]

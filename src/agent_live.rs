@@ -38,6 +38,8 @@ pub struct AgentLive {
     pub find: opencode_feature_find::Find,
     /// System notifications (`notifications.rs`).
     pub notices: crate::notifications::Notices,
+    /// Message navigation, Rewind and Fork (`history.rs`).
+    pub history: crate::history::History,
     /// The window's waker, for what wakes it from other threads (notification clicks).
     pub waker: Option<rune::Waker>,
     /// The session the live thread keeps a transcript of (the last focus sent).
@@ -91,6 +93,7 @@ impl Default for AgentLive {
             todo_ticks: Default::default(),
             find: Default::default(),
             notices: Default::default(),
+            history: Default::default(),
             waker: None,
             focused: None,
             watched: Vec::new(),
@@ -249,6 +252,7 @@ impl State {
             self.live(LiveCommand::Focus(want.clone()));
             if let Some(id) = want {
                 crate::notifications::seen(self, &id);
+                crate::history::focused(self, &id);
             }
         }
         self.mark_viewed();
@@ -270,7 +274,8 @@ impl State {
             LiveEvent::Sessions(v) => {
                 // An answer the stream confirmed (its request gone) is no longer in flight.
                 live.answered.retain(|id| v.iter().any(|s| s.pending.iter().any(|p| p.id() == id)));
-                live.sessions = v;
+                crate::history::sessions(self, &v);
+                self.agents.live.sessions = v;
                 self.mark_viewed();
             }
             LiveEvent::Online(r) => live.online = Some(r),
@@ -287,6 +292,8 @@ impl State {
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
+            LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
+            LiveEvent::Written { ticket, result } => crate::history::written(self, ticket, *result),
             LiveEvent::Failed { session, error } => {
                 live.answered.clear();
                 live.errors.retain(|(s, _)| *s != session);
@@ -461,7 +468,7 @@ mod tests {
     fn a_finished_run_in_the_chat_is_marked_seen_once() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let finished = LiveSession { id: "ses_2".into(), state: SessionState::Finished, pending: vec![], model: None, updated: 0, idle: Some(5) };
+        let finished = LiveSession { id: "ses_2".into(), state: SessionState::Finished, pending: vec![], model: None, updated: 0, idle: Some(5), revert: None };
         s.got_live(LiveEvent::Sessions(vec![finished.clone()]));
         assert_eq!(s.agents.live.viewed.get("ses_2"), None, "not until it's shown");
         s.open_chat("ses_2");

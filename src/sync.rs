@@ -50,6 +50,9 @@ pub enum Command {
     /// Delete a session in OpenCode, then Junction's record of it (answered with
     /// `Event::AgentSessions`, or `Event::AgentDeleteFailed`).
     DeleteAgent(String),
+    /// Record a session forked from a recorded one (Fork in the chat), under its ticket
+    /// (answered with `Event::AgentSessions`).
+    RecordFork(AgentSession),
     /// List the service's models (answered with `Event::Models`).
     ListModels,
     /// Find the installed editors (answered with `Event::Editors`).
@@ -235,6 +238,7 @@ impl Worker {
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
+                    Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::DetectEditors) => {
@@ -573,6 +577,20 @@ fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent:
         eprintln!("junction: store write failed: {e}");
     }
     emit_sessions(store, emit);
+}
+
+/// A fork has no first prompt of its own to send: it's recorded as sent.
+fn record_fork(store: Result<Store, String>, emit: &dyn Fn(Event), session: &AgentSession) {
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return eprintln!("junction: recording a fork: {e}"),
+    };
+    let none = crate::store::FirstPrompt { text: String::new(), message_id: String::new() };
+    let recorded = store.add_agent_session(session, &none).and_then(|()| store.first_prompt_result(&session.id, None, session.created_at));
+    if let Err(e) = recorded {
+        eprintln!("junction: recording a fork: {e}");
+    }
+    emit_sessions(&store, emit);
 }
 
 fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {

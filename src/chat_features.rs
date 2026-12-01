@@ -21,8 +21,8 @@ impl TodosHost for State {
     fn transcript_version(&self, _id: &str) -> u64 {
         self.agents.live.transcript_version
     }
-    fn session_revert(&self, _id: &str) -> Option<&str> {
-        None
+    fn session_revert(&self, id: &str) -> Option<&str> {
+        crate::history::session_revert(self, id)
     }
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.agents.live.knobs
@@ -79,6 +79,9 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.agents.live.focused.is_none() {
         return false;
     }
+    if crate::history::key(s, ev, tx) {
+        return true;
+    }
     if ev.key == rune::Key::Escape && s.agents.live.find.is_open() {
         return find::dismiss_key(s, ev, tx);
     }
@@ -106,6 +109,9 @@ impl FindHost for State {
     }
     fn composer_focused_mut(&mut self) -> &mut bool {
         &mut self.agents.live.composer.focused
+    }
+    fn session_revert(&self, session: &str) -> Option<&str> {
+        crate::history::session_revert(self, session)
     }
     fn settings_open(&self) -> bool {
         self.settings_open

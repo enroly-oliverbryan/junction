@@ -242,6 +242,17 @@ impl TimelineHost for State {
     fn math_client(&self) -> Option<&rune_kit::math::Client> {
         Some(&self.agents.live.view.math)
     }
+    /// A staged revert hides its prompt and what followed (`history.rs`).
+    fn session_revert(&self, session: &str) -> Option<&str> {
+        crate::history::session_revert(self, session)
+    }
+    /// Each prompt's menu: Copy, Fork from here, Undo or Revert to here.
+    fn user_menu(&self, p: &Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<El> {
+        crate::history::user_menu(self, p, session, id, pending)
+    }
+    fn user_menu_open_on(&self, id: &str) -> bool {
+        crate::history::user_menu_open_on(self, id)
+    }
 }
 
 impl ComposerHost for State {
@@ -281,6 +292,10 @@ impl ComposerHost for State {
         // as the command and its arguments (`composer.rs`).
         let (wire, command) = self.menus_wire();
         self.close_menus(tx);
+        // A staged revert is committed by the send: the messages it hid go first (`history.rs`).
+        let live = &self.agents.live;
+        let sending = live.focused.clone().filter(|_| !wire.text.is_empty() || !live.files.is_empty() || !live.paths.is_empty());
+        let from_revert = sending.is_some_and(|session| crate::history::commit_revert(self, &session));
         let live = &mut self.agents.live;
         let text = wire.display.trim().to_owned();
         let Some(session) = live.focused.clone() else { return };
@@ -326,7 +341,7 @@ impl ComposerHost for State {
         };
         self.clear_agent_error(&session);
         session_view::composer::land(self, &session, &id, "prompt", tx);
-        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt) });
+        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert });
         tx.instant();
     }
     fn composer_has_extra_payload(&self) -> bool {
@@ -455,7 +470,7 @@ impl State {
     }
 
     /// Shows `error` in the chat's header, against its session.
-    fn chat_error(&mut self, error: String) {
+    pub(crate) fn chat_error(&mut self, error: String) {
         let Some(session) = self.agents.live.focused.clone() else { return };
         self.agents.live.errors.retain(|(s, _)| *s != session);
         self.agents.live.errors.push((session, error));
@@ -501,6 +516,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.agents.live.focused.is_some() {
         changed |= s.poll_menus(tx);
         changed |= crate::chat_features::poll(s, now, tx);
+        changed |= crate::history::poll(s, tx);
         changed |= session_view::poll(s, now, tx);
     }
     changed
@@ -526,6 +542,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     let mut layer = session_view::overlays(s, palette(k), cx);
     layer.extend(crate::composer::overlays(s, palette(k), cx));
     layer.extend(crate::chat_features::overlays(s, palette(k)));
+    layer.extend(crate::history::overlays(s, palette(k), cx));
     layer
 }
 
@@ -564,7 +581,8 @@ pub fn chat_pane(s: &State, k: &Kit) -> El {
     let timeline = session_view::timeline_area(s, p, id, live.transcript.as_ref(), Vec::new(), None);
     // The plan's pill sits over the composer, as in Desktop.
     let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));
-    pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).children(pills).child(session_view::composer::dock(s, p))
+    let revert = crate::history::revert_bar(s, k, id);
+    pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).children(revert).children(pills).child(session_view::composer::dock(s, p))
 }
 
 #[cfg(test)]

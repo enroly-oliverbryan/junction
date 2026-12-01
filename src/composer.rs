@@ -138,7 +138,12 @@ impl opencode_kernel::AppEnv for State {
         self.agents.live.focused.as_deref()
     }
 }
-impl opencode_kernel::AppFeedback for State {}
+/// The features' failures (a rewind or fork the server refused) show on the chat's error line.
+impl opencode_kernel::AppFeedback for State {
+    fn toast_fail(&mut self, title: String, description: String) {
+        self.chat_error(if description.is_empty() { title } else { format!("{title}: {description}") });
+    }
+}
 
 impl SuggestionsHost for State {
     fn suggest(&self) -> &Suggest {
