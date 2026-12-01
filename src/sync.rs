@@ -61,6 +61,8 @@ pub enum Command {
     ReadUsage(Vec<usage::Provider>),
     /// For the OpenCode live thread (started on the first one while OpenCode is on).
     Live(opencode_live::LiveCommand),
+    /// Git for a commit suggestion, on its own thread (answered with `Event::Git`).
+    Git(crate::commits::GitJob),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +119,7 @@ pub enum Event {
     /// A provider's plan limits, or why they couldn't be read.
     Usage(usage::Provider, Result<usage::Limits, String>),
     Live(opencode_live::LiveEvent),
+    Git(crate::commits::GitDone),
 }
 
 /// The UI's end of the worker.
@@ -240,6 +243,16 @@ impl Worker {
                     Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
+                    Some(Command::Git(job)) => {
+                        let (out, wake) = (self.out.clone(), self.wake.clone());
+                        let spawned = std::thread::Builder::new().name("junction-git".into()).spawn(move || {
+                            let _ = out.send(Event::Git(crate::commits::run(job)));
+                            wake();
+                        });
+                        if let Err(e) = spawned {
+                            eprintln!("junction: git thread: {e}");
+                        }
+                    }
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::DetectEditors) => {
                         let found = tokio::task::spawn_blocking(crate::editor::installed).await.unwrap_or_default();

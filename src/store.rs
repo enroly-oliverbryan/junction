@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{AgentSession, CalEvent, Note, PullRequest, Ticket};
+use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, Note, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -99,6 +99,19 @@ impl Store {
                  created_at INTEGER NOT NULL,
                  sent_at    INTEGER,
                  error      TEXT
+             );
+             -- Commits agents suggested (`commits.rs`). Not a cache either: the user's record of
+             -- what they committed or dismissed.
+             CREATE TABLE IF NOT EXISTS commit_suggestions (
+                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                 session_id  TEXT NOT NULL,
+                 directory   TEXT NOT NULL,
+                 message     TEXT NOT NULL,
+                 files       TEXT NOT NULL,
+                 fingerprint TEXT NOT NULL,
+                 created_at  INTEGER NOT NULL,
+                 state       TEXT NOT NULL DEFAULT 'pending',
+                 sha         TEXT
              );",
         )?;
         Ok(Store { conn })
@@ -271,6 +284,48 @@ impl Store {
         Ok(())
     }
 
+    /// Every pending commit suggestion, oldest first.
+    pub fn pending_commits(&self) -> rusqlite::Result<Vec<CommitSuggestion>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, directory, message, files, fingerprint, created_at
+             FROM commit_suggestions WHERE state = 'pending' ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CommitSuggestion {
+                id: r.get(0)?,
+                session: r.get(1)?,
+                directory: r.get(2)?,
+                message: r.get(3)?,
+                files: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                fingerprint: r.get(5)?,
+                created_at: r.get(6)?,
+                state: CommitState::Pending,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Records a suggestion; returns its id.
+    pub fn add_commit(&self, c: &CommitSuggestion) -> rusqlite::Result<i64> {
+        let files = serde_json::to_string(&c.files).expect("paths serialise");
+        self.conn.execute(
+            "INSERT INTO commit_suggestions (session_id, directory, message, files, fingerprint, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![c.session, c.directory, c.message, files, c.fingerprint, c.created_at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// A suggestion was committed (as `sha`) or dismissed.
+    pub fn settle_commit(&self, id: i64, state: &CommitState) -> rusqlite::Result<()> {
+        let (name, sha) = match state {
+            CommitState::Pending => ("pending", None),
+            CommitState::Committed(sha) => ("committed", Some(sha.as_str())),
+            CommitState::Dismissed => ("dismissed", None),
+        };
+        self.conn.execute("UPDATE commit_suggestions SET state = ?2, sha = ?3 WHERE id = ?1", params![id, name, sha])?;
+        Ok(())
+    }
+
     pub fn sync_state(&self, source: &str) -> rusqlite::Result<SyncState> {
         Ok(self
             .conn
@@ -373,6 +428,28 @@ mod tests {
         s.delete_agent_session("ses_1").unwrap();
         assert!(s.agent_sessions().unwrap().is_empty());
         assert_eq!(s.first_prompt("ses_1").unwrap(), None);
+    }
+
+    #[test]
+    fn commit_suggestions_stay_pending_until_committed_or_dismissed() {
+        let s = Store::in_memory().unwrap();
+        let mut c = CommitSuggestion {
+            id: 0,
+            session: "ses_1".into(),
+            directory: "/w/cas-shield".into(),
+            message: "Hide archived tags".into(),
+            files: vec!["src/tags.ts".into(), "src/tags.test.ts".into()],
+            fingerprint: "abc".into(),
+            created_at: 10,
+            state: CommitState::Pending,
+        };
+        c.id = s.add_commit(&c).unwrap();
+        let b = s.add_commit(&CommitSuggestion { message: "Second".into(), created_at: 20, ..c.clone() }).unwrap();
+        let d = s.add_commit(&CommitSuggestion { message: "Third".into(), created_at: 30, ..c.clone() }).unwrap();
+        assert_eq!(s.pending_commits().unwrap()[0], c);
+        s.settle_commit(b, &CommitState::Committed("1a2b3c4".into())).unwrap();
+        s.settle_commit(d, &CommitState::Dismissed).unwrap();
+        assert_eq!(s.pending_commits().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [c.id]);
     }
 
     #[test]

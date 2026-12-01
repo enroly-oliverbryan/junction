@@ -1,0 +1,513 @@
+//! Commit suggestions: agents in Junction's sessions suggest commits (`sources::commit_tool`'s
+//! `suggest_commit`), and the user commits them from the chat. A tray over the composer lists the
+//! chat's session's pending ones, each with Open diff (the files' diff in the editor from
+//! Settings), Commit (a popover with the message, editable, and a branch field when HEAD is
+//! detached) and Dismiss. One whose files changed since it was suggested says so. The call's row
+//! in the timeline has a Commit button of its own (`row_action`).
+//!
+//! Git runs off the UI thread (`sync::Command::Git`, `sources::git`); the store keeps the
+//! suggestions until they're committed or dismissed.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, TextArea, TextInput, glyphs};
+
+use crate::State;
+use crate::model::{CommitState, CommitSuggestion};
+use crate::sources::git::{self, Freshness};
+use crate::sync::Command;
+use crate::view::{amber, button, red};
+
+#[derive(Default)]
+pub struct Commits {
+    /// Pending suggestions, oldest first.
+    pub list: Vec<CommitSuggestion>,
+    /// Each one's freshness as last checked, or why it couldn't be.
+    pub fresh: HashMap<i64, Result<Freshness, String>>,
+    /// Suggestions whose diff is being written, and why the last Open diff failed.
+    pub opening: HashSet<i64>,
+    pub errors: HashMap<i64, String>,
+    /// The Commit popover, while open.
+    pub form: Option<CommitForm>,
+    /// The last commit made here, per session: its short hash and subject.
+    pub last: HashMap<String, (String, String)>,
+}
+
+pub struct CommitForm {
+    pub id: i64,
+    pub message: TextEdit,
+    /// HEAD's branch: None until read, then `Ok(Some)` on a branch, `Ok(None)` when detached.
+    pub branch: Option<Result<Option<String>, String>>,
+    /// The branch to create first, when HEAD is detached.
+    pub new_branch: TextEdit,
+    pub committing: bool,
+    pub error: Option<String>,
+}
+
+/// Git work for the sync worker, each answered with `Event::Git`.
+#[derive(Debug)]
+pub enum GitJob {
+    /// Whether each suggestion's files still hold what was suggested.
+    Check(Vec<(i64, String, Vec<String>, String)>),
+    Branch { id: i64, dir: String },
+    /// Writes the diff and opens it in `editor` (None: the system's default for `.diff`).
+    Diff { id: i64, dir: String, files: Vec<String>, editor: Option<String> },
+    Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String> },
+}
+
+#[derive(Debug)]
+pub enum GitDone {
+    Checked(Vec<(i64, Result<Freshness, String>)>),
+    Branch { id: i64, result: Result<Option<String>, String> },
+    Diff { id: i64, result: Result<(), String> },
+    Committed { id: i64, result: Result<String, String> },
+}
+
+/// Does a job. Blocking: the worker runs it on its own thread.
+pub fn run(job: GitJob) -> GitDone {
+    match job {
+        GitJob::Check(items) => GitDone::Checked(items.into_iter().map(|(id, dir, files, fp)| (id, git::freshness(Path::new(&dir), &files, &fp))).collect()),
+        GitJob::Branch { id, dir } => GitDone::Branch { id, result: git::branch(Path::new(&dir)) },
+        GitJob::Diff { id, dir, files, editor } => {
+            let result = git::write_diff(Path::new(&dir), &files, &format!("commit-{id}")).map(|path: PathBuf| {
+                crate::editor::open(&crate::editor::Target { path, line: None, column: None }, editor.as_deref());
+            });
+            GitDone::Diff { id, result }
+        }
+        GitJob::Commit { id, dir, files, message, branch } => GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref()) },
+    }
+}
+
+/// A message's subject: its first non-empty line.
+fn subject(message: &str) -> &str {
+    message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+impl State {
+    fn commit(&self, id: i64) -> Option<&CommitSuggestion> {
+        self.agents.commits.list.iter().find(|c| c.id == id)
+    }
+
+    /// The session's pending suggestions.
+    pub fn commits_for(&self, session: &str) -> impl Iterator<Item = &CommitSuggestion> {
+        self.agents.commits.list.iter().filter(move |c| c.session == session)
+    }
+
+    /// An agent suggested a commit: record it.
+    pub fn got_commit(&mut self, mut c: CommitSuggestion) {
+        if let Some(db) = &self.db {
+            match db.add_commit(&c) {
+                Ok(id) => c.id = id,
+                Err(e) => eprintln!("junction: saving a commit suggestion: {e}"),
+            }
+        }
+        if c.id == 0 {
+            c.id = self.agents.commits.list.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+        }
+        self.agents.commits.fresh.insert(c.id, Ok(Freshness::Same));
+        self.agents.commits.list.push(c);
+    }
+
+    /// Checks whether the session's suggestions still hold what was suggested.
+    pub fn check_commits(&mut self, session: &str) {
+        let items: Vec<_> = self.commits_for(session).map(|c| (c.id, c.directory.clone(), c.files.clone(), c.fingerprint.clone())).collect();
+        if !items.is_empty() {
+            self.send(Command::Git(GitJob::Check(items)));
+        }
+    }
+
+    pub fn open_diff(&mut self, id: i64) {
+        let Some(c) = self.commit(id) else { return };
+        let job = GitJob::Diff { id, dir: c.directory.clone(), files: c.files.clone(), editor: self.settings.editor.clone() };
+        self.agents.commits.errors.remove(&id);
+        self.agents.commits.opening.insert(id);
+        self.send(Command::Git(job));
+    }
+
+    pub fn dismiss_commit(&mut self, id: i64) {
+        self.settle_commit(id, CommitState::Dismissed);
+    }
+
+    fn settle_commit(&mut self, id: i64, state: CommitState) {
+        self.persist(|db| db.settle_commit(id, &state));
+        let c = &mut self.agents.commits;
+        c.list.retain(|x| x.id != id);
+        c.fresh.remove(&id);
+        c.errors.remove(&id);
+        c.opening.remove(&id);
+        if c.form.as_ref().is_some_and(|f| f.id == id) {
+            c.form = None;
+        }
+    }
+
+    /// Opens the Commit popover on `id`, reading its branch and freshness again.
+    pub fn open_commit(&mut self, id: i64) {
+        let Some(c) = self.commit(id).cloned() else { return };
+        let ticket = self.agents.sessions.iter().find(|a| a.id == c.session).map(|a| a.ticket_key.clone()).unwrap_or_default();
+        self.agents.commits.form = Some(CommitForm { id, message: TextEdit::new(c.message.clone()), branch: None, new_branch: TextEdit::new(ticket), committing: false, error: None });
+        self.send(Command::Git(GitJob::Branch { id, dir: c.directory.clone() }));
+        self.send(Command::Git(GitJob::Check(vec![(id, c.directory, c.files, c.fingerprint)])));
+    }
+
+    pub fn close_commit(&mut self) {
+        if !self.agents.commits.form.as_ref().is_some_and(|f| f.committing) {
+            self.agents.commits.form = None;
+        }
+    }
+
+    /// Why the popover's Commit can't go yet, if it can't.
+    fn commit_blocked(&self, f: &CommitForm) -> Option<&'static str> {
+        if f.committing {
+            return Some("Committing");
+        }
+        if f.message.text.trim().is_empty() {
+            return Some("The message is empty");
+        }
+        match &f.branch {
+            None => Some("Reading the branch"),
+            Some(Ok(None)) if f.new_branch.text.trim().is_empty() => Some("Name the branch"),
+            _ if matches!(self.agents.commits.fresh.get(&f.id), Some(Ok(Freshness::Clean))) => Some("Nothing left to commit"),
+            _ => None,
+        }
+    }
+
+    pub fn confirm_commit(&mut self) {
+        let Some(f) = &self.agents.commits.form else { return };
+        if self.commit_blocked(f).is_some() {
+            return;
+        }
+        let Some(c) = self.commit(f.id) else { return };
+        let branch = matches!(f.branch, Some(Ok(None))).then(|| f.new_branch.text.trim().to_owned());
+        let job = GitJob::Commit { id: c.id, dir: c.directory.clone(), files: c.files.clone(), message: f.message.text.clone(), branch };
+        if let Some(f) = &mut self.agents.commits.form {
+            f.committing = true;
+            f.error = None;
+        }
+        self.send(Command::Git(job));
+    }
+
+    pub fn got_git(&mut self, done: GitDone) {
+        let commits = &mut self.agents.commits;
+        match done {
+            GitDone::Checked(results) => {
+                for (id, r) in results {
+                    if commits.list.iter().any(|c| c.id == id) {
+                        commits.fresh.insert(id, r);
+                    }
+                }
+            }
+            GitDone::Branch { id, result } => {
+                if let Some(f) = commits.form.as_mut().filter(|f| f.id == id) {
+                    f.branch = Some(result);
+                }
+            }
+            GitDone::Diff { id, result } => {
+                commits.opening.remove(&id);
+                if let Err(e) = result {
+                    commits.errors.insert(id, e);
+                }
+            }
+            GitDone::Committed { id, result } => match result {
+                Ok(sha) => {
+                    let Some(c) = commits.list.iter().find(|c| c.id == id) else { return };
+                    let session = c.session.clone();
+                    let subject = commits.form.as_ref().filter(|f| f.id == id).map_or(c.message.as_str(), |f| f.message.text.as_str());
+                    let subject = self::subject(subject).to_owned();
+                    commits.last.insert(session.clone(), (sha.clone(), subject));
+                    self.settle_commit(id, CommitState::Committed(sha));
+                    // Its siblings may have shared a file.
+                    self.check_commits(&session);
+                }
+                Err(e) => {
+                    if let Some(f) = commits.form.as_mut().filter(|f| f.id == id) {
+                        f.committing = false;
+                        f.error = Some(e);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
+/// flattened rows name it, `junction_suggest_commit` as OpenCode names an MCP tool without it.
+fn is_suggest_call(name: &str) -> bool {
+    let tool = crate::sources::commit_tool::TOOL;
+    name.strip_prefix(crate::sources::commit_tool::MCP_NAME).and_then(|rest| rest.strip_prefix(['.', '_'])) == Some(tool)
+}
+
+/// The pending suggestion a timeline call in `session` made, matched by its message (then its
+/// files, when two have the same message). None for a call that failed or was committed or
+/// dismissed since.
+pub fn for_call<'a>(s: &'a State, session: &str, call: &session_view::tools::Call) -> Option<&'a CommitSuggestion> {
+    if !is_suggest_call(call.name) || *call.status != opencode_kit::model::ToolStatus::Completed {
+        return None;
+    }
+    let message = call.input["message"].as_str()?.trim();
+    let files: Vec<&str> = call.input["files"].as_array().map(|l| l.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
+    // A subagent's call shows in its own session; its suggestion is its root's (the chat's).
+    let focused = s.agents.live.focused.as_deref();
+    let mut same = s.agents.commits.list.iter().filter(|c| (c.session == session || Some(c.session.as_str()) == focused) && c.message == message);
+    let first = same.clone().next();
+    same.find(|c| c.files.iter().map(String::as_str).eq(files.iter().copied())).or(first)
+}
+
+/// A suggestion's call in the timeline: Commit, which opens its popover over the tray.
+pub fn row_action(s: &State, session: &str, call: &session_view::tools::Call) -> Option<El> {
+    let id = for_call(s, session, call)?.id;
+    let k = crate::theme::kit(&s.settings.look());
+    let open = s.agents.commits.form.as_ref().is_some_and(|f| f.id == id);
+    let clean = matches!(s.agents.commits.fresh.get(&id), Some(Ok(Freshness::Clean)));
+    // An icon: the row's arguments need the width (a text button squeezed them past its edge).
+    let commit = IconButton::new(&rune_theme_opencode::icons::CIRCLE_CHECK)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(rune_kit::ControlSize::Small)
+        .label("Commit")
+        .help(if clean { "Nothing left to commit" } else { "Commit" })
+        .disabled(open || clean)
+        .on_press(move |s: &mut State| s.open_commit(id))
+        .build(&k);
+    Some(commit.key(format!("commit-row-{}", call.id)))
+}
+
+/// What `row_action` shows for a call can change without the call changing: when suggestions
+/// are settled or the popover opens.
+pub fn row_action_version(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for c in &s.agents.commits.list {
+        let clean = matches!(s.agents.commits.fresh.get(&c.id), Some(Ok(Freshness::Clean)));
+        (c.id, clean).hash(&mut h);
+    }
+    s.agents.commits.form.as_ref().map(|f| f.id).hash(&mut h);
+    h.finish()
+}
+
+/// The tray over the chat's composer: the session's pending suggestions, and the last commit
+/// made here. None when there's neither.
+pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El> {
+    let c = &k.c;
+    let mine: Vec<&CommitSuggestion> = s.commits_for(session).collect();
+    let last = s.agents.commits.last.get(session);
+    if mine.is_empty() && last.is_none() {
+        return None;
+    }
+    let mut list = col().key("commit-tray").w_full().px(16.0).pb(8.0).gap(6.0);
+    if !mine.is_empty() {
+        let n = mine.len();
+        list = list.child(text(format!("{n} suggested commit{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint));
+        // A long list scrolls rather than squeezing the timeline.
+        let rows = mine.into_iter().fold(col().key("commit-rows").w_full().gap(6.0).max_h(220.0).scroll(ScrollSpec { stick_bottom: false }), |rows, sug| rows.child(suggestion_row(s, sug, k, layer)));
+        list = list.child(rows);
+    }
+    if let Some((sha, subject)) = last {
+        list = list.child(text(format!("Committed {sha}: {subject}")).font(k.ty.small).color(c.text_muted).truncate().key("commit-last"));
+    }
+    Some(list)
+}
+
+fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El>) -> El {
+    let c = &k.c;
+    let commits = &s.agents.commits;
+    let id = sug.id;
+    let n = sug.files.len();
+    let mut meta = row().gap(8.0).center_y().child(text(format!("{n} file{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_faint));
+    let clean = matches!(commits.fresh.get(&id), Some(Ok(Freshness::Clean)));
+    match commits.fresh.get(&id) {
+        Some(Ok(Freshness::Changed)) => meta = meta.child(text("Changed since it was suggested").font(k.ty.small).color(amber(k))),
+        Some(Ok(Freshness::Clean)) => meta = meta.child(text("Nothing left to commit").font(k.ty.small).color(c.text_faint)),
+        Some(Err(e)) => meta = meta.child(text(e.clone()).font(k.ty.small).color(red(k)).truncate().shrink().min_w(0.0)),
+        _ => {}
+    }
+    let mut body = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(subject(&sug.message).to_owned()).font(k.ty.ui).color(c.text_base).truncate())
+        .child(meta);
+    if let Some(e) = commits.errors.get(&id) {
+        body = body.child(text(e.clone()).font(k.ty.small).color(red(k)).wrap());
+    }
+    let opening = commits.opening.contains(&id);
+    let diff = button(if opening { "Opening" } else { "Open diff" })
+        .disabled(opening || clean)
+        .on_press(move |s: &mut State| s.open_diff(id))
+        .build(k)
+        .key(format!("commit-diff-{id}"));
+    let open = commits.form.as_ref().is_some_and(|f| f.id == id);
+    let trigger = button("Commit").disabled(clean && !open).on_press(move |s: &mut State| s.open_commit(id)).build(k).key(format!("commit-open-{id}"));
+    let commit = popover(s, sug, trigger, k, layer);
+    let dismiss = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Dismiss suggestion")
+        .help("Dismiss")
+        .on_press(move |s: &mut State| s.dismiss_commit(id))
+        .build(k)
+        .key(format!("commit-dismiss-{id}"));
+    row()
+        .key(format!("commit-{id}"))
+        .w_full()
+        .padding(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(k.radius.sm)
+        .border(1.0, c.border_muted)
+        .fill(c.layer_01)
+        .child(body)
+        .child(diff)
+        .child(commit)
+        .child(dismiss)
+}
+
+/// Commit's popover: the message, editable, the files, the branch, then Cancel and Commit.
+fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El>) -> El {
+    let form = s.agents.commits.form.as_ref().filter(|f| f.id == sug.id);
+    let pop = Popover::new(format!("commit-pop-{}", sug.id)).trigger(trigger).title("Commit").label("Commit").placement(Placement::TopEnd).open(form.is_some()).on_close(|s: &mut State| s.close_commit());
+    let Some(f) = form else { return pop.build(k, layer) };
+    let c = &k.c;
+    let message = TextArea::new(&f.message)
+        .label("Commit message")
+        .auto_grow(3, 10)
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.agents.commits.form.as_mut().expect("form open while editing").message)
+        .build(k)
+        .key("commit-message");
+    let mut body = col().w_full().gap(12.0).child(message).child(text(sug.files.join("\n")).font(k.ty.small).color(c.text_faint).wrap().max_lines(8).key("commit-files"));
+    match &f.branch {
+        None => body = body.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text("Reading the branch").font(k.ty.small).color(c.text_muted))),
+        Some(Ok(Some(b))) => body = body.child(text(format!("On {b}")).font(k.ty.small).color(c.text_muted).key("commit-branch")),
+        Some(Ok(None)) => {
+            let input = TextInput::new(&f.new_branch)
+                .label("Branch")
+                .width(None)
+                .invalid(f.new_branch.text.trim().is_empty())
+                .on_edit(|s: &mut State| &mut s.agents.commits.form.as_mut().expect("form open while editing").new_branch)
+                .on_submit(|s: &mut State, _| s.confirm_commit())
+                .build(k)
+                .key("commit-new-branch");
+            body = body.child(Field::new().label("New branch").control(input).suffix("HEAD isn't on a branch (a new worktree). Junction creates this one first.").build(k));
+        }
+        Some(Err(e)) => body = body.child(text(format!("Couldn't read the branch: {e}")).font(k.ty.small).color(red(k)).wrap()),
+    }
+    if matches!(s.agents.commits.fresh.get(&f.id), Some(Ok(Freshness::Changed))) {
+        body = body.child(text("These files changed since it was suggested: the commit takes them as they are now.").font(k.ty.small).color(amber(k)).wrap());
+    }
+    if let Some(e) = &f.error {
+        // A hook's output can run long.
+        body = body.child(col().w_full().max_h(160.0).scroll(ScrollSpec { stick_bottom: false }).child(text(e.clone()).font(k.ty.small).color(red(k)).wrap()).key("commit-error"));
+    }
+    let blocked = s.commit_blocked(f);
+    let go = button(if f.committing { "Committing" } else { "Commit" }).disabled(blocked.is_some()).on_press(|s: &mut State| s.confirm_commit()).build(k).key("commit-confirm");
+    let cancel = button("Cancel").disabled(f.committing).on_press(|s: &mut State| s.close_commit()).build(k).key("commit-cancel");
+    body = body.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
+    // Wider than a popover's default 320 points, for the message.
+    let mut wide = k.clone();
+    wide.metrics.popover = Some(rune_kit::PopoverMetrics { min_width: 420.0, max_width: 420.0 });
+    pop.child(body).build(&wide, layer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::git::tests::Repo;
+
+    fn suggestion(dir: &str) -> CommitSuggestion {
+        CommitSuggestion {
+            id: 0,
+            session: "ses_2".into(),
+            directory: dir.into(),
+            message: "Hide archived tags in the bulk-apply menu\n\nThe menu's query filters them.".into(),
+            files: vec!["a.txt".into()],
+            fingerprint: String::new(),
+            created_at: 1,
+            state: CommitState::Pending,
+        }
+    }
+
+    #[test]
+    fn a_suggestion_is_listed_until_committed_or_dismissed() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        s.got_commit(suggestion("/w"));
+        s.got_commit(suggestion("/w"));
+        let ids: Vec<i64> = s.commits_for("ses_2").map(|c| c.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        s.dismiss_commit(ids[0]);
+        assert_eq!(s.commits_for("ses_2").count(), 1);
+
+        s.open_commit(ids[1]);
+        let f = s.agents.commits.form.as_ref().unwrap();
+        assert_eq!(f.new_branch.text, "ENROLY-6268", "a detached HEAD's branch defaults to the ticket");
+        assert_eq!(s.commit_blocked(f), Some("Reading the branch"));
+        s.got_git(GitDone::Branch { id: ids[1], result: Ok(None) });
+        s.agents.commits.form.as_mut().unwrap().new_branch = TextEdit::new(" ");
+        assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), Some("Name the branch"));
+        s.got_git(GitDone::Branch { id: ids[1], result: Ok(Some("main".into())) });
+        assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), None);
+
+        s.confirm_commit();
+        assert!(s.agents.commits.form.as_ref().unwrap().committing);
+        s.close_commit();
+        assert!(s.agents.commits.form.is_some(), "not closed mid-commit");
+        s.got_git(GitDone::Committed { id: ids[1], result: Err("lint failed".into()) });
+        let f = s.agents.commits.form.as_ref().unwrap();
+        assert_eq!((f.committing, f.error.as_deref()), (false, Some("lint failed")));
+        s.got_git(GitDone::Committed { id: ids[1], result: Ok("1a2b3c4".into()) });
+        assert_eq!(s.commits_for("ses_2").count(), 0);
+        assert!(s.agents.commits.form.is_none());
+        assert_eq!(s.agents.commits.last.get("ses_2"), Some(&("1a2b3c4".into(), "Hide archived tags in the bulk-apply menu".into())));
+    }
+
+    #[test]
+    fn a_suggest_commit_call_in_the_timeline_finds_its_pending_suggestion() {
+        use opencode_kit::model::ToolStatus;
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let mut first = suggestion("/w");
+        first.message = "Same message".into();
+        s.got_commit(first.clone());
+        s.got_commit(CommitSuggestion { files: vec!["b.txt".into()], ..first.clone() });
+        s.got_commit(suggestion("/w"));
+        let ids: Vec<i64> = s.agents.commits.list.iter().map(|c| c.id).collect();
+        let found = |s: &State, name: &str, status: ToolStatus, input: serde_json::Value| {
+            let metadata = serde_json::Value::Null;
+            let call = session_view::tools::Call { id: "t1", name, status: &status, input: &input, metadata: &metadata };
+            for_call(s, "ses_2", &call).map(|c| c.id)
+        };
+        let hide = serde_json::json!({"message": "Hide archived tags in the bulk-apply menu\n\nThe menu's query filters them.", "files": ["a.txt"]});
+        assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, hide.clone()), Some(ids[2]), "code mode's name");
+        assert_eq!(found(&s, "junction_suggest_commit", ToolStatus::Completed, hide.clone()), Some(ids[2]), "an MCP tool's name");
+        assert_eq!(found(&s, "other_suggest_commit", ToolStatus::Completed, hide.clone()), None);
+        assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Error, hide.clone()), None, "a refused call made none");
+        let same = |files: &[&str]| serde_json::json!({"message": "Same message", "files": files});
+        assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, same(&["b.txt"])), Some(ids[1]), "the same message: by files");
+        assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, same(&["/w/a.txt"])), Some(ids[0]), "else the oldest");
+
+        assert!(row_action(&s, "ses_2", &session_view::tools::Call { id: "t1", name: "junction.suggest_commit", status: &ToolStatus::Completed, input: &hide, metadata: &serde_json::Value::Null }).is_some());
+        let before = row_action_version(&s);
+        s.dismiss_commit(ids[2]);
+        assert_ne!(row_action_version(&s), before, "its row draws again");
+        assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, hide), None, "settled: no button");
+    }
+
+    #[test]
+    fn the_jobs_check_and_commit_in_the_folder() {
+        let r = Repo::new("jobs");
+        r.write("a.txt", "changed\n");
+        let dir = r.0.to_str().unwrap().to_owned();
+        let c = crate::sources::commit_tool::suggest(&dir, "ses_2", &serde_json::json!({"message": "Change a", "files": ["a.txt"]}), 1).unwrap();
+        let GitDone::Checked(fresh) = run(GitJob::Check(vec![(7, dir.clone(), c.files.clone(), c.fingerprint.clone())])) else { panic!() };
+        assert_eq!(fresh, [(7, Ok(Freshness::Same))]);
+        let GitDone::Branch { result, .. } = run(GitJob::Branch { id: 7, dir: dir.clone() }) else { panic!() };
+        assert_eq!(result, Ok(Some("main".into())));
+        let GitDone::Committed { result, .. } = run(GitJob::Commit { id: 7, dir: dir.clone(), files: c.files.clone(), message: "Change a (edited)".into(), branch: None }) else { panic!() };
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(r.git(&["log", "-1", "--format=%s"]).trim(), "Change a (edited)");
+        let GitDone::Checked(fresh) = run(GitJob::Check(vec![(7, dir, c.files, c.fingerprint)])) else { panic!() };
+        assert_eq!(fresh, [(7, Ok(Freshness::Clean))]);
+    }
+}

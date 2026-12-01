@@ -44,8 +44,10 @@ pub struct AgentLive {
     pub waker: Option<rune::Waker>,
     /// The session the live thread keeps a transcript of (the last focus sent).
     pub focused: Option<String>,
-    /// The sessions the live thread was last told to follow.
+    /// The sessions the live thread was last told to follow, and their folders it serves the
+    /// `junction` MCP on.
     watched: Vec<String>,
+    folders: Vec<String>,
     /// Session and why the last request about it failed.
     pub errors: Vec<(String, String)>,
     /// The chat's composer text, and the files attached to it: inline (images, PDFs) and by path.
@@ -97,6 +99,7 @@ impl Default for AgentLive {
             waker: None,
             focused: None,
             watched: Vec::new(),
+            folders: Vec::new(),
             errors: Vec::new(),
             composer: TextEdit::new(""),
             files: Vec::new(),
@@ -147,6 +150,13 @@ impl State {
         if ids != self.agents.live.watched {
             self.agents.live.watched = ids.clone();
             self.live(LiveCommand::Watch(ids));
+        }
+        let mut folders: Vec<String> = self.agents.sessions.iter().map(|s| s.directory.clone()).collect();
+        folders.sort();
+        folders.dedup();
+        if folders != self.agents.live.folders {
+            self.agents.live.folders = folders.clone();
+            self.live(LiveCommand::Folders(folders));
         }
         self.sync_agent_focus();
     }
@@ -253,6 +263,7 @@ impl State {
             if let Some(id) = want {
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
+                self.check_commits(&id);
             }
         }
         self.mark_viewed();
@@ -289,8 +300,13 @@ impl State {
                 live.suggestions.insert(session, (idle, text));
             }
             LiveEvent::Notice { ty, data, session, root, running_child } => {
+                // A finished run may have changed its suggestions' files.
+                if ty.starts_with("session.execution.") {
+                    self.check_commits(&root);
+                }
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
+            LiveEvent::CommitSuggested(c) => self.got_commit(c),
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
             LiveEvent::Written { ticket, result } => crate::history::written(self, ticket, *result),
@@ -347,6 +363,11 @@ pub fn live_body(s: &State, a: &AgentSession, k: &Kit) -> El {
     let mut body = col().w_full().gap(8.0).child(status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id).filter(|_| !chatting) {
         body = body.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
+    }
+    let commits = s.commits_for(&a.id).count();
+    if commits > 0 && !chatting {
+        let line = format!("{commits} suggested commit{}: commit them from the chat", if commits == 1 { "" } else { "s" });
+        body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap().key(format!("commits-{}", a.id)));
     }
     let mut actions = row().gap(8.0);
     if s.agent_running(&a.id) && !chatting {

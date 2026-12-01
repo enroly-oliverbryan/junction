@@ -253,6 +253,13 @@ impl TimelineHost for State {
     fn user_menu_open_on(&self, id: &str) -> bool {
         crate::history::user_menu_open_on(self, id)
     }
+    /// A `suggest_commit` call's row: Commit, while its suggestion is pending (`commits.rs`).
+    fn tool_row_action(&self, _p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
+        crate::commits::row_action(self, session, call)
+    }
+    fn tool_row_action_version(&self, _id: &str) -> u64 {
+        crate::commits::row_action_version(self)
+    }
 }
 
 impl ComposerHost for State {
@@ -546,9 +553,10 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     layer
 }
 
-/// The chat pane: which session it is and its status, then the timeline and the composer (or
-/// the dock, while the session waits on me).
-pub fn chat_pane(s: &State, k: &Kit) -> El {
+/// The chat pane: which session it is and its status, then the timeline, the agent's suggested
+/// commits, and the composer (or the dock, while the session waits on me). Its popovers go in
+/// `layer`.
+pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let live = &s.agents.live;
     let pane = col().key("agent-chat").w_full().h_full();
@@ -582,7 +590,13 @@ pub fn chat_pane(s: &State, k: &Kit) -> El {
     // The plan's pill sits over the composer, as in Desktop.
     let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));
     let revert = crate::history::revert_bar(s, k, id);
-    pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).children(revert).children(pills).child(session_view::composer::dock(s, p))
+    let commits = crate::commits::tray(s, k, id, layer);
+    pane.child(head)
+        .child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline))
+        .children(commits)
+        .children(revert)
+        .children(pills)
+        .child(session_view::composer::dock(s, p))
 }
 
 #[cfg(test)]

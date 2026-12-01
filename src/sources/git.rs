@@ -1,0 +1,336 @@
+//! Git in a session's folder, for commit suggestions (`commits.rs`): the diff of a list of files
+//! against HEAD, a fingerprint of it, the branch, and the commit itself. Blocking: run off the UI
+//! thread.
+//!
+//! The diff is taken through a temporary index (HEAD's tree, then the files added from the working
+//! tree), so new and deleted files are in it and the user's own index is left alone. Git runs with
+//! the login shell's environment, since a repository's hooks (husky, lint-staged) need its PATH.
+
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Whether a suggestion's files still hold what was suggested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Freshness {
+    /// The diff is the one suggested.
+    Same,
+    /// The files changed since.
+    Changed,
+    /// They have no changes left (committed, or put back).
+    Clean,
+}
+
+/// `files` as paths relative to `dir`: absolute ones inside it lose its prefix, `./` goes. Errors
+/// on a path outside it or an empty list.
+pub fn relative(dir: &Path, files: &[String]) -> Result<Vec<String>, String> {
+    if files.is_empty() {
+        return Err("No files given.".into());
+    }
+    let roots: Vec<PathBuf> = [Some(dir.to_path_buf()), dir.canonicalize().ok()].into_iter().flatten().collect();
+    let mut out = Vec::new();
+    for f in files {
+        let raw = Path::new(f.trim());
+        let rel = if raw.is_absolute() { roots.iter().find_map(|r| raw.strip_prefix(r).ok()).ok_or_else(|| format!("{f} isn't in {}", dir.display()))? } else { raw };
+        let mut clean = PathBuf::new();
+        for c in rel.components() {
+            match c {
+                Component::Normal(p) => clean.push(p),
+                Component::CurDir => {}
+                _ => return Err(format!("{f} isn't in {}", dir.display())),
+            }
+        }
+        let s = clean.to_string_lossy().into_owned();
+        if s.is_empty() {
+            return Err(format!("{f} names the folder itself, not a file in it"));
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// The diff of `files` (relative to `dir`) against HEAD, as one text, with the files that have
+/// changes. A file with none isn't in either.
+pub fn diff(dir: &Path, files: &[String]) -> Result<(String, Vec<String>), String> {
+    let index = TempIndex::new(dir, files)?;
+    let changed = index.git(&["diff", "--cached", "--name-only", "--no-renames", "-z", "--"], files)?;
+    let changed: Vec<String> = changed.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let text = index.git(&["diff", "--cached", "--no-color", "--no-ext-diff", "--find-renames", "--"], files)?;
+    Ok((text, changed))
+}
+
+/// A stable fingerprint of a diff (FNV-1a, 64 bits, in hex): equal diffs, equal fingerprints.
+pub fn fingerprint(diff: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in diff.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Whether `files`' diff is still the one fingerprinted.
+pub fn freshness(dir: &Path, files: &[String], was: &str) -> Result<Freshness, String> {
+    let (text, changed) = diff(dir, files)?;
+    Ok(if changed.is_empty() {
+        Freshness::Clean
+    } else if fingerprint(&text) == was {
+        Freshness::Same
+    } else {
+        Freshness::Changed
+    })
+}
+
+/// The branch HEAD is on; None when it's detached.
+pub fn branch(dir: &Path) -> Result<Option<String>, String> {
+    match run(dir, &["symbolic-ref", "-q", "--short", "HEAD"], &[], None) {
+        Ok(out) => Ok(Some(out.trim().to_owned()).filter(|b| !b.is_empty())),
+        // `-q`: a detached HEAD exits 1 and says nothing.
+        Err(e) if e.is_empty() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Commits `files` with `message`, first creating `new_branch` at HEAD when given (for a detached
+/// HEAD). Only `files` go in: what else the user staged stays staged. Returns the commit's short
+/// hash.
+pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&str>) -> Result<String, String> {
+    if message.trim().is_empty() {
+        return Err("The message is empty.".into());
+    }
+    // The paths with changes: `add` fails on one git doesn't know.
+    let (_, files) = diff(dir, files)?;
+    if files.is_empty() {
+        return Err("These files have no changes left.".into());
+    }
+    if let Some(b) = new_branch {
+        run(dir, &["switch", "-c", b.trim()], &[], None)?;
+    }
+    run(dir, &with(&["add", "-A", "--"], &files), &[], None)?;
+    run(dir, &with(&["commit", "-q", "--only", "--cleanup=strip", "-F", "-", "--"], &files), &[], Some(message))?;
+    Ok(run(dir, &["rev-parse", "--short", "HEAD"], &[], None)?.trim().to_owned())
+}
+
+/// Writes the diff of `files` to `<temp>/junction-diffs/<name>.diff` and returns its path.
+pub fn write_diff(dir: &Path, files: &[String], name: &str) -> Result<PathBuf, String> {
+    let (text, changed) = diff(dir, files)?;
+    if changed.is_empty() {
+        return Err("These files have no changes left.".into());
+    }
+    let out = std::env::temp_dir().join("junction-diffs");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let path = out.join(format!("{name}.diff"));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn with<'a>(args: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
+    args.iter().copied().chain(files.iter().map(String::as_str)).collect()
+}
+
+/// An index file of its own, removed on drop: HEAD's tree, with `files` added from the working
+/// tree.
+struct TempIndex {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl TempIndex {
+    fn new(dir: &Path, files: &[String]) -> Result<TempIndex, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("junction-index-{}-{n}", std::process::id()));
+        let index = TempIndex { dir: dir.to_path_buf(), path };
+        let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
+        index.git(&["read-tree", if born { "HEAD" } else { "--empty" }], &[])?;
+        // A path git doesn't know (neither in HEAD nor an untracked file it would take) fails
+        // `add`: only the ones it knows go in.
+        let mut known: Vec<String> = Vec::new();
+        for list in [["ls-files", "-z", "--"].as_slice(), ["ls-files", "-z", "--others", "--exclude-standard", "--"].as_slice()] {
+            known.extend(index.git(list, files)?.split('\0').filter(|s| !s.is_empty()).map(str::to_owned));
+        }
+        if !known.is_empty() {
+            index.git(&["add", "-A", "--"], &known)?;
+        }
+        Ok(index)
+    }
+
+    /// `git args files` on this index.
+    fn git(&self, args: &[&str], files: &[String]) -> Result<String, String> {
+        run(&self.dir, &with(args, files), &[("GIT_INDEX_FILE", self.path.as_os_str())], None)
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Git, with the login shell's environment outside tests. Paths are taken literally (no `*` or
+/// `:(...)` magic).
+fn git() -> Command {
+    if cfg!(test) {
+        return Command::new("git");
+    }
+    let path = super::shell_env::path();
+    let cli = super::shell_env::find_cli("git", path.as_deref(), &[]).unwrap_or_else(|| PathBuf::from("/usr/bin/git"));
+    super::shell_env::command(&cli)
+}
+
+/// `git args` in `dir`: its output, or what it said on stderr (empty when it said nothing).
+fn run(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], stdin: Option<&str>) -> Result<String, String> {
+    let mut cmd = git();
+    cmd.current_dir(dir).arg("--literal-pathspecs").args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("running git: {e}"))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes()).map_err(|e| format!("writing to git: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("running git: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        // Hooks write to stdout too: keep both, stderr first.
+        let said = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).trim().to_owned());
+        Err(said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A scratch repository with one commit (`a.txt`, `b.txt`), removed on drop.
+    pub(crate) struct Repo(pub PathBuf);
+
+    impl Repo {
+        pub(crate) fn new(name: &str) -> Repo {
+            let dir = std::env::temp_dir().join(format!("junction-git-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let r = Repo(dir.canonicalize().unwrap());
+            r.git(&["init", "-q", "-b", "main"]);
+            r.git(&["config", "user.name", "junction"]);
+            r.git(&["config", "user.email", "junction@localhost"]);
+            r.git(&["config", "commit.gpgsign", "false"]);
+            r.write("a.txt", "one\n");
+            r.write("b.txt", "two\n");
+            r.git(&["add", "."]);
+            r.git(&["commit", "-qm", "start"]);
+            r
+        }
+
+        pub(crate) fn write(&self, file: &str, text: &str) {
+            let p = self.0.join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+
+        pub(crate) fn git(&self, args: &[&str]) -> String {
+            run(&self.0, args, &[], None).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        }
+
+        pub(crate) fn files(list: &[&str]) -> Vec<String> {
+            list.iter().map(|s| s.to_string()).collect()
+        }
+    }
+
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn paths_are_made_relative_to_the_folder_and_kept_inside_it() {
+        let dir = Path::new("/w/repo");
+        let ok = relative(dir, &Repo::files(&["src/a.rs", "./b.rs", "/w/repo/c/d.rs", "src/a.rs"])).unwrap();
+        assert_eq!(ok, ["src/a.rs", "b.rs", "c/d.rs"], "deduplicated");
+        assert!(relative(dir, &Repo::files(&["../x"])).is_err());
+        assert!(relative(dir, &Repo::files(&["/elsewhere/x"])).is_err());
+        assert!(relative(dir, &Repo::files(&["."])).is_err());
+        assert!(relative(dir, &[]).is_err());
+    }
+
+    #[test]
+    fn the_diff_takes_new_changed_and_deleted_files_and_leaves_the_index_alone() {
+        let r = Repo::new("diff");
+        r.write("a.txt", "one\nmore\n");
+        std::fs::remove_file(r.0.join("b.txt")).unwrap();
+        r.write("new/c.txt", "three\n");
+        r.write("other.txt", "not asked about\n");
+        let files = Repo::files(&["a.txt", "b.txt", "new/c.txt", "untouched.txt"]);
+        let (text, changed) = diff(&r.0, &files).unwrap();
+        assert_eq!(changed, ["a.txt", "b.txt", "new/c.txt"]);
+        assert!(text.contains("+more") && text.contains("deleted file") && text.contains("+three"), "{text}");
+        assert!(!text.contains("other.txt"));
+        assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "", "nothing staged in the real index");
+        assert!(r.git(&["status", "--porcelain"]).contains("?? new/"), "the new file is still untracked");
+    }
+
+    #[test]
+    fn freshness_follows_the_files() {
+        let r = Repo::new("fresh");
+        r.write("a.txt", "one\nmore\n");
+        let files = Repo::files(&["a.txt"]);
+        let (text, _) = diff(&r.0, &files).unwrap();
+        let was = fingerprint(&text);
+        assert_eq!(freshness(&r.0, &files, &was), Ok(Freshness::Same));
+        r.write("b.txt", "elsewhere\n");
+        assert_eq!(freshness(&r.0, &files, &was), Ok(Freshness::Same), "another file's change doesn't count");
+        r.write("a.txt", "one\nmore\nagain\n");
+        assert_eq!(freshness(&r.0, &files, &was), Ok(Freshness::Changed));
+        r.write("a.txt", "one\n");
+        assert_eq!(freshness(&r.0, &files, &was), Ok(Freshness::Clean));
+    }
+
+    #[test]
+    fn a_commit_takes_only_its_files_and_leaves_what_the_user_staged() {
+        let r = Repo::new("commit");
+        r.write("a.txt", "one\nmore\n");
+        std::fs::remove_file(r.0.join("b.txt")).unwrap();
+        r.write("new/c.txt", "three\n");
+        r.write("staged.txt", "mine\n");
+        r.git(&["add", "staged.txt"]);
+        let sha = commit(&r.0, &Repo::files(&["a.txt", "b.txt", "new/c.txt"]), "Add more\n\nWith a body.\n", None).unwrap();
+        assert!(!sha.is_empty());
+        let shown = r.git(&["show", "--name-status", "--format=%s%n%b", "HEAD"]);
+        assert!(shown.starts_with("Add more\nWith a body."), "{shown}");
+        assert!(shown.contains("M\ta.txt") && shown.contains("D\tb.txt") && shown.contains("A\tnew/c.txt"), "{shown}");
+        assert!(!shown.contains("staged.txt"));
+        assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "staged.txt", "still staged");
+        assert_eq!(branch(&r.0), Ok(Some("main".into())));
+    }
+
+    #[test]
+    fn a_detached_head_commits_on_a_new_branch() {
+        let r = Repo::new("detached");
+        r.git(&["switch", "-q", "--detach"]);
+        assert_eq!(branch(&r.0), Ok(None));
+        r.write("a.txt", "changed\n");
+        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("bad name")).unwrap_err();
+        assert!(e.contains("not a valid branch name"), "{e}");
+        assert_eq!(branch(&r.0), Ok(None), "nothing done");
+        commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("ENROLY-1")).unwrap();
+        assert_eq!(branch(&r.0), Ok(Some("ENROLY-1".into())));
+        assert_eq!(r.git(&["log", "-1", "--format=%s", "ENROLY-1"]).trim(), "Change a");
+    }
+
+    #[test]
+    fn a_failing_hook_is_reported() {
+        let r = Repo::new("hook");
+        let hook = r.0.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\necho 'lint failed: a.txt'\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.write("a.txt", "changed\n");
+        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None).unwrap_err();
+        assert!(e.contains("lint failed"), "{e}");
+    }
+}

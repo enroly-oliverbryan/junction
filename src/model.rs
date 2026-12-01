@@ -102,6 +102,33 @@ pub struct AgentSession {
     pub error: Option<String>,
 }
 
+/// A commit an agent in one of Junction's sessions suggested (`commits.rs`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitSuggestion {
+    /// The store's row id; 0 until stored.
+    pub id: i64,
+    /// The recorded (root) session it belongs to, though a subagent may have suggested it.
+    pub session: String,
+    /// The folder it's in: the session's checkout or worktree.
+    pub directory: String,
+    pub message: String,
+    /// Relative to `directory`, the ones with changes when it was suggested.
+    pub files: Vec<String>,
+    /// `git::fingerprint` of their diff then.
+    pub fingerprint: String,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub state: CommitState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommitState {
+    Pending,
+    /// Committed from Junction, as this short hash.
+    Committed(String),
+    Dismissed,
+}
+
 /// Something on a ticket waiting for me.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need<'a> {

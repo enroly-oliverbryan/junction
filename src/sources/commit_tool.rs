@@ -1,0 +1,118 @@
+//! The `junction` client MCP's one tool, `suggest_commit`: how agents in Junction's sessions
+//! suggest a commit for the user to make (`commits.rs`). The live thread serves it on each
+//! recorded session's folder (`opencode_live`); this is the tool's definition and what a call does.
+//!
+//! The tool's description is what tells agents about it from the start of every session in the
+//! folder: OpenCode lists it in the system prompt (with code mode on, in `execute`'s catalog, as
+//! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
+//! The MCP's `instructions` say the same, for an OpenCode that passes those on too.
+
+use std::path::Path;
+
+use opencode_kit::client_mcp::McpTool;
+use serde_json::{Value, json};
+
+use super::git;
+use crate::model::{CommitState, CommitSuggestion};
+
+pub const MCP_NAME: &str = "junction";
+pub const TOOL: &str = "suggest_commit";
+
+const DESCRIPTION: &str = "Suggest a commit to the user. You're running in Junction, where the user commits your work themselves: don't run `git commit`. \
+When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work (for example \"frontend screen 1\", \"backend\", \"shared types\") and call this once per group, with a commit message in the repository's style and the files in that group. \
+Each file goes in one suggestion only, and a renamed file needs both its old and new path. \
+The user sees each suggestion in Junction with its diff, can edit the message, and commits it. This returns at once: don't wait for the commit.";
+
+pub const INSTRUCTIONS: &str = "You're running in Junction, where the user commits your work themselves: don't run `git commit`. \
+When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work and call this server's `suggest_commit` tool once per group, with a commit message in the repository's style and the group's files (each file in one suggestion only; a renamed file needs both paths). \
+The user reviews each suggestion's diff in Junction, can edit its message, and commits it. The tool returns at once: don't wait for the commit.";
+
+/// Why a session that isn't Junction's can't use the tool.
+pub const NOT_JUNCTION: &str = "Only sessions started from a ticket in Junction can suggest commits. Commit with git as you normally would.";
+
+pub fn tools() -> Vec<McpTool> {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "The commit message: a subject line, then a blank line and a body if one helps."
+            },
+            "files": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 1,
+                "description": "The files to commit, relative to the repository's root (absolute paths inside it work too). Only files with uncommitted changes."
+            }
+        },
+        "required": ["message", "files"]
+    });
+    vec![McpTool::new(TOOL, DESCRIPTION, schema)]
+}
+
+/// A call's arguments: its message and files.
+pub fn parse(args: &Value) -> Result<(String, Vec<String>), String> {
+    let message = args["message"].as_str().map(str::trim).filter(|m| !m.is_empty()).ok_or("`message` is missing or empty.")?;
+    let files: Vec<String> = match &args["files"] {
+        Value::Array(list) => list.iter().map(|f| f.as_str().map(str::to_owned).ok_or("`files` must be a list of paths.")).collect::<Result<_, _>>()?,
+        _ => return Err("`files` must be a list of paths.".into()),
+    };
+    Ok((message.to_owned(), files))
+}
+
+/// What a call from `session` (a recorded root) in `directory` suggests, checked against git:
+/// every file must have changes. Blocking (git).
+pub fn suggest(directory: &str, session: &str, args: &Value, now: i64) -> Result<CommitSuggestion, String> {
+    let (message, files) = parse(args)?;
+    let dir = Path::new(directory);
+    let files = git::relative(dir, &files)?;
+    let (diff, changed) = git::diff(dir, &files)?;
+    // A folder given as a path counts when something under it changed.
+    let unchanged: Vec<&str> = files.iter().filter(|f| !changed.iter().any(|c| c == *f || c.starts_with(&format!("{f}/")))).map(String::as_str).collect();
+    if !unchanged.is_empty() {
+        return Err(format!("No uncommitted changes in: {}. Suggest only files with changes.", unchanged.join(", ")));
+    }
+    Ok(CommitSuggestion { id: 0, session: session.to_owned(), directory: directory.to_owned(), message, files: changed, fingerprint: git::fingerprint(&diff), created_at: now, state: CommitState::Pending })
+}
+
+/// What the agent is told once it's suggested.
+pub fn reply(c: &CommitSuggestion) -> String {
+    let n = c.files.len();
+    format!(
+        "Suggested to the user: a commit of {n} file{} ({}). They review it in Junction and commit it themselves. Don't commit these changes; suggest the next group or carry on.",
+        if n == 1 { "" } else { "s" },
+        c.files.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::git::tests::Repo;
+
+    #[test]
+    fn arguments_need_a_message_and_a_list_of_files() {
+        assert_eq!(parse(&json!({"message": " Fix it ", "files": ["a"]})), Ok(("Fix it".into(), vec!["a".into()])));
+        assert!(parse(&json!({"message": "", "files": ["a"]})).is_err());
+        assert!(parse(&json!({"files": ["a"]})).is_err());
+        assert!(parse(&json!({"message": "x", "files": "a"})).is_err());
+        assert!(parse(&json!({"message": "x", "files": [1]})).is_err());
+    }
+
+    #[test]
+    fn a_suggestion_takes_files_with_changes_and_refuses_ones_without() {
+        let r = Repo::new("suggest");
+        r.write("a.txt", "changed\n");
+        r.write("src/new.rs", "fn main() {}\n");
+        let dir = r.0.to_str().unwrap();
+        let abs = r.0.join("a.txt").to_string_lossy().into_owned();
+        let c = suggest(dir, "ses_1", &json!({"message": "Change a", "files": [abs, "src"]}), 5).unwrap();
+        assert_eq!(c.files, ["a.txt", "src/new.rs"], "relative, and a folder becomes its changed files");
+        assert_eq!((c.session.as_str(), c.created_at, c.state.clone()), ("ses_1", 5, CommitState::Pending));
+        assert_eq!(git::freshness(&r.0, &c.files, &c.fingerprint), Ok(git::Freshness::Same));
+        assert!(reply(&c).contains("2 files (a.txt, src/new.rs)"));
+
+        let e = suggest(dir, "ses_1", &json!({"message": "Change b", "files": ["a.txt", "b.txt", "nope.txt"]}), 5).unwrap_err();
+        assert!(e.contains("b.txt, nope.txt"), "{e}");
+    }
+}

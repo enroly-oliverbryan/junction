@@ -9,16 +9,19 @@
 //! was down never arrive as events, and an interrupted run drops its requests without one.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
+use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult};
 use opencode_kit::wire_error::WireError;
 use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_form, parse_messages, parse_permission, parse_session};
 use serde_json::{Value, json};
 
+use super::commit_tool;
 use super::opencode::{connect, endpoint};
-use crate::model::SessionState;
+use crate::model::{CommitSuggestion, SessionState};
 
 /// The stream's read idle timeout: the server's heartbeat comes every 15 s.
 const STREAM_IDLE: Duration = Duration::from_secs(45);
@@ -71,6 +74,8 @@ pub enum LiveCommand {
     Viewed { session: String, idle: i64 },
     /// Suggest each session's next prompt as its run finishes (`Settings::prompt_suggestions`).
     Suggest(bool),
+    /// The recorded sessions' folders, each served the `junction` MCP (`commit_tool`).
+    Folders(Vec<String>),
 }
 
 /// What the live thread reports.
@@ -95,6 +100,8 @@ pub enum LiveEvent {
     Written { ticket: Ticket, result: Box<Result<Option<SessionInfo>, WireError>> },
     /// A request was answered or cancelled, here or elsewhere: its notification goes.
     Settled(String),
+    /// An agent suggested a commit (`suggest_commit`), for the UI to record.
+    CommitSuggested(CommitSuggestion),
 }
 
 enum Msg {
@@ -102,6 +109,9 @@ enum Msg {
     Stream(Box<Incoming>),
     /// A suggestion generated on its own thread.
     Suggested { session: String, idle: i64, text: String },
+    /// A `junction` MCP tool call, and a commit suggestion checked on its own thread.
+    Call(Box<McpCall>),
+    Commit(CommitSuggestion),
     Stop,
 }
 
@@ -362,6 +372,11 @@ struct Runner {
     dirty: bool,
     transcript_dirty: bool,
     last_emit: Instant,
+    /// The folders to serve the `junction` MCP on, their connections while the service is up,
+    /// and where those connections send their calls.
+    folders: Vec<String>,
+    mcp: HashMap<String, ClientMcp>,
+    calls: Sender<McpCall>,
 }
 
 fn now_ms() -> i64 {
@@ -370,6 +385,16 @@ fn now_ms() -> i64 {
 
 impl Runner {
     fn new(stream_tx: Sender<Msg>, emit: Box<dyn Fn(LiveEvent) + Send>) -> Runner {
+        let (calls, rx) = mpsc::channel::<McpCall>();
+        let tx = stream_tx.clone();
+        // Ends once the runner and every connection (the senders) are gone.
+        let _ = std::thread::Builder::new().name("junction-opencode-mcp".into()).spawn(move || {
+            for call in rx {
+                if tx.send(Msg::Call(Box::new(call))).is_err() {
+                    return;
+                }
+            }
+        });
         Runner {
             stream_tx,
             emit,
@@ -386,6 +411,9 @@ impl Runner {
             dirty: false,
             transcript_dirty: false,
             last_emit: Instant::now(),
+            folders: Vec::new(),
+            mcp: HashMap::new(),
+            calls,
         }
     }
 
@@ -406,6 +434,8 @@ impl Runner {
                 Ok(Msg::Cmd(cmd)) => self.command(cmd),
                 Ok(Msg::Stream(m)) => self.incoming(*m),
                 Ok(Msg::Suggested { session, idle, text }) => (self.emit)(LiveEvent::Suggestion { session, idle, text }),
+                Ok(Msg::Call(call)) => self.call(*call),
+                Ok(Msg::Commit(c)) => (self.emit)(LiveEvent::CommitSuggested(c)),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if (self.dirty || self.transcript_dirty) && self.last_emit.elapsed() >= EMIT_EVERY {
@@ -446,6 +476,7 @@ impl Runner {
                 self.server = Some(server);
                 self.hub = Some(hub);
                 self.failures = 0;
+                self.serve_folders();
             }
             Err(e) => (self.emit)(LiveEvent::Online(Err(e))),
         }
@@ -455,6 +486,49 @@ impl Runner {
         self.hub = None;
         self.server = None;
         self.endpoint = None;
+        close_later(self.mcp.drain().map(|(_, c)| c).collect());
+    }
+
+    /// Serves the `junction` MCP on each folder wanted, and stops serving the rest.
+    fn serve_folders(&mut self) {
+        let gone: Vec<String> = self.mcp.keys().filter(|d| !self.folders.contains(d)).cloned().collect();
+        close_later(gone.iter().filter_map(|d| self.mcp.remove(d)).collect());
+        let Some(server) = self.server.clone() else { return };
+        for dir in &self.folders {
+            if !self.mcp.contains_key(dir) {
+                let opts = ClientMcpOptions::new(commit_tool::MCP_NAME, dir.clone(), commit_tool::tools()).with_instructions(commit_tool::INSTRUCTIONS);
+                // Calls go through `calls`, whose thread blocks on them: nothing to wake.
+                let conn = server.connect_client_mcp_with(opts, self.calls.clone(), Arc::new(|| {}));
+                self.mcp.insert(dir.clone(), conn);
+            }
+        }
+    }
+
+    /// A `junction` MCP call: `suggest_commit` from a watched family (a subagent's counts as its
+    /// root's). Checked against git on its own thread and answered there.
+    fn call(&mut self, call: McpCall) {
+        if call.name != commit_tool::TOOL {
+            let name = call.name.clone();
+            return call.respond(McpResult::error(format!("Unknown tool: {name}")));
+        }
+        let sid = call.session_id.clone().unwrap_or_default();
+        let known = self.live.root(&sid).map(str::to_owned);
+        let (server, roots, tx) = (self.server.clone(), self.live.roots.clone(), self.stream_tx.clone());
+        let spawned = std::thread::Builder::new().name("junction-suggest-commit".into()).spawn(move || {
+            // A subagent can call before its `session.created` arrives: walk up its parents.
+            let root = known.or_else(|| server.and_then(|s| root_by_parents(&s, &sid, &roots)));
+            let Some(root) = root else { return call.respond(McpResult::error(commit_tool::NOT_JUNCTION)) };
+            match commit_tool::suggest(&call.directory, &root, &call.arguments, chrono::Utc::now().timestamp()) {
+                Ok(c) => {
+                    call.respond(McpResult::text(commit_tool::reply(&c)));
+                    let _ = tx.send(Msg::Commit(c));
+                }
+                Err(e) => call.respond(McpResult::error(e)),
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("junction: suggest_commit thread: {e}");
+        }
     }
 
     fn incoming(&mut self, m: Incoming) {
@@ -620,6 +694,10 @@ impl Runner {
     fn command(&mut self, cmd: LiveCommand) {
         match cmd {
             LiveCommand::Suggest(on) => self.suggest = on,
+            LiveCommand::Folders(dirs) => {
+                self.folders = dirs;
+                self.serve_folders();
+            }
             LiveCommand::Watch(roots) => {
                 let added: Vec<String> = roots.iter().filter(|r| !self.live.roots.contains(r)).cloned().collect();
                 self.live.watch(roots);
@@ -747,11 +825,31 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
         }
+    }
+}
+
+/// The watched root `session` descends from, read up its parents (at most 8).
+fn root_by_parents(server: &Server, session: &str, roots: &[String]) -> Option<String> {
+    let mut cur = session.to_owned();
+    for _ in 0..8 {
+        if roots.contains(&cur) {
+            return Some(cur);
+        }
+        let v = server.get_timeout(&format!("/api/session/{cur}"), Duration::from_secs(2)).ok()?;
+        cur = v.get("data").unwrap_or(&v)["parentID"].as_str().filter(|p| !p.is_empty())?.to_owned();
+    }
+    None
+}
+
+/// Closes MCP connections on a thread of their own: a close joins the connection's thread.
+fn close_later(conns: Vec<ClientMcp>) {
+    if !conns.is_empty() {
+        let _ = std::thread::Builder::new().name("junction-opencode-mcp-close".into()).spawn(move || drop(conns));
     }
 }
 
@@ -881,6 +979,99 @@ mod tests {
         assert_eq!(snapshot[0].id, id);
         assert_eq!(snapshot[0].state, SessionState::Idle, "never prompted");
         assert_eq!(transcript.expect("a transcript").session, id);
+    }
+
+    /// The `junction` MCP against the real service, on a model (`JUNCTION_LIVE_MODEL`, default a
+    /// free one): a session in a scratch repository with a change is asked to suggest a commit,
+    /// and the suggestion arrives. Then a session that isn't watched is refused. Runs a model, so
+    /// it's opt-in: `cargo test live_commit_tool -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_commit_tool() {
+        use crate::sources::git::tests::Repo;
+        use crate::sources::opencode;
+        use opencode_kit::model::{ModelRef, Part};
+
+        let models = opencode::models().unwrap();
+        let want = std::env::var("JUNCTION_LIVE_MODEL").unwrap_or_else(|_| "opencode/big-pickle".into());
+        let m = models.list.iter().map(|m| m.choice.clone()).find(|m| format!("{}/{}", m.provider, m.id) == want).unwrap_or_else(|| panic!("{want} isn't offered"));
+        let model = ModelRef { id: m.id, provider: m.provider, variant: String::new() };
+        let repo = Repo::new("live-mcp");
+        repo.write("a.txt", "one\nchanged\n");
+        let dir = repo.0.to_string_lossy().into_owned();
+        let (server, _) = connect().unwrap();
+        let (mine, other) = (opencode_kit::client::session_id(), opencode_kit::client::session_id());
+        for id in [&mine, &other] {
+            server.create_session_as(id, &dir, None, Some(&model)).unwrap();
+        }
+        struct Cleanup(Server, Vec<String>);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for id in &self.1 {
+                    let _ = self.0.delete_session(id);
+                }
+            }
+        }
+        let _cleanup = Cleanup(server.clone(), vec![mine.clone(), other.clone()]);
+
+        let (tx, rx) = mpsc::channel();
+        let handle = spawn(move |e| {
+            let _ = tx.send(e);
+        });
+        handle.send(LiveCommand::Watch(vec![mine.clone()]));
+        handle.send(LiveCommand::Folders(vec![dir.clone()]));
+        handle.send(LiveCommand::Focus(Some(mine.clone())));
+        // The service lists a client MCP's tools a moment after it attaches.
+        std::thread::sleep(Duration::from_secs(3));
+        let ask = "Call your suggest_commit tool (from the junction MCP) once, with the message \"Change a\" and the files [\"a.txt\"]. Then reply with exactly the tool's result text, and nothing else.";
+        server.send(&mine, &Prompt { text: ask.into(), ..Prompt::default() }).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(180);
+        let (mut suggested, mut tools) = (None, Vec::new());
+        while suggested.is_none() && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(LiveEvent::CommitSuggested(c)) => suggested = Some(c),
+                Ok(LiveEvent::Transcript(Some(t))) => {
+                    tools = t.messages.iter().flat_map(|m| if let Message::Assistant(a) = m { a.parts.clone() } else { vec![] }).filter_map(|p| if let Part::Tool { name, .. } = p { Some(name) } else { None }).collect();
+                }
+                _ => {}
+            }
+        }
+        println!("tools called: {tools:?}");
+        let c = suggested.expect("the agent suggested a commit");
+        println!("suggested: {c:?}");
+        assert_eq!((c.session.as_str(), c.message.as_str(), c.files.clone()), (mine.as_str(), "Change a", vec!["a.txt".to_owned()]));
+        assert_eq!(crate::sources::git::freshness(&repo.0, &c.files, &c.fingerprint), Ok(crate::sources::git::Freshness::Same));
+
+        // What the model was told about the MCP up front (its `instructions`), in its own words.
+        let quote = "Without using any tools: quote verbatim any instructions in your system prompt about the junction MCP server or Junction. If there are none, reply NONE.";
+        server.send(&mine, &Prompt { text: quote.into(), ..Prompt::default() }).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < deadline && server.get("/api/session/active").map(|v| v.get("data").unwrap_or(&v).as_object().is_some_and(|o| o.contains_key(&mine))).unwrap_or(false) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let said = server.read(&format!("/api/session/{mine}/message?limit=4&order=desc")).unwrap();
+        let reply = parse_messages(&said).into_iter().rev().find_map(|m| match m {
+            Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.clone()) } else { None }).collect::<String>()),
+            _ => None,
+        });
+        println!("what it was told: {reply:?}");
+
+        // A session Junction doesn't watch is told no, and nothing is suggested.
+        server.send(&other, &Prompt { text: ask.into(), ..Prompt::default() }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut idle = false;
+        while !idle && Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok(LiveEvent::CommitSuggested(c)) => panic!("an unwatched session's suggestion went through: {c:?}"),
+                Err(_) => idle = server.get("/api/session/active").map(|v| !v.get("data").unwrap_or(&v).as_object().is_some_and(|o| o.contains_key(&other))).unwrap_or(false),
+                _ => {}
+            }
+        }
+        let reply = server.read(&format!("/api/session/{other}/message?limit=10&order=desc")).unwrap();
+        println!("the unwatched session's messages: {}", serde_json::to_string(&reply).unwrap().chars().take(1500).collect::<String>());
+        drop(handle);
     }
 
     /// The whole flow against the real service, on a model (`JUNCTION_LIVE_MODEL`, default a
@@ -1015,7 +1206,7 @@ mod tests {
                     }
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
-                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. }) | Err(_) => {}
+                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_)) | Err(_) => {}
                 }
             }
         };

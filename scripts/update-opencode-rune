@@ -30,7 +30,7 @@ DOCS = [ROOT / "AGENTS.md", ROOT / "OPENCODE.md"]
 RUNE_URL = "https://github.com/anomalyco/rune"
 OCR_URL = "https://github.com/anomalyco/opencode-rune"
 SNAP_DIR = ROOT / "target" / "opencode-rune-update"
-SCENES = ["agent-live", "agent-chat", "agent-question", "board"]
+SCENES = ["agent-live", "agent-chat", "agent-question", "agent-commit", "board"]
 
 
 def die(msg):

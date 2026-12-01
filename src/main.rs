@@ -5,6 +5,7 @@ mod agent;
 mod agent_live;
 mod chat;
 mod chat_features;
+mod commits;
 mod composer;
 mod editor;
 mod fonts;
@@ -243,6 +244,7 @@ impl State {
             Event::Editors(found) => self.form.editors = Some(found),
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
+            Event::Git(done) => self.got_git(done),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -366,6 +368,7 @@ fn init() -> State {
                 s.prs = db.prs().unwrap_or_default();
                 s.notes = db.notes().unwrap_or_default();
                 s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
+                s.agents.commits.list = db.pending_commits().unwrap_or_default();
                 // Yesterday's cached agenda isn't today's.
                 let today = chrono::Local::now().date_naive();
                 s.events = db
@@ -790,6 +793,63 @@ fn scene_agent_chat(s: &mut State) {
     });
 }
 
+/// The agent's run finished with three suggested commits: one as suggested, one whose files
+/// changed since, one with nothing left to commit; and one committed earlier.
+fn scene_agent_commits(s: &mut State) {
+    scene_agent_chat(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Finished;
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let dir = s.agents.sessions[0].directory.clone();
+    let suggest = |message: &str, files: &[&str]| model::CommitSuggestion {
+        id: 0,
+        session: "ses_2".into(),
+        directory: dir.clone(),
+        message: message.into(),
+        files: files.iter().map(|f| f.to_string()).collect(),
+        fingerprint: String::new(),
+        created_at: view::FIXTURE_NOW,
+        state: model::CommitState::Pending,
+    };
+    s.got_commit(suggest("Hide archived tags from the bulk-apply menu\n\nThe menu's query asks for unarchived tags; the catalog page still lists them all.", &["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-query.ts"]));
+    s.got_commit(suggest("Test that archived tags stay out of the bulk-apply menu", &["packages/tags/src/bulk-apply-menu.test.ts"]));
+    s.got_commit(suggest("Tidy the tag service's imports", &["packages/tags/src/tag-service.ts"]));
+    // The agent's calls, as code mode records them: one `execute` making each suggestion.
+    let calls: Vec<serde_json::Value> = s
+        .agents
+        .commits
+        .list
+        .iter()
+        .map(|c| serde_json::json!({"tool": "junction.suggest_commit", "status": "completed", "input": {"message": c.message, "files": c.files}}))
+        .collect();
+    let execute = opencode_kit::model::Part::Tool {
+        id: "t9".into(),
+        name: "execute".into(),
+        status: opencode_kit::model::ToolStatus::Completed,
+        title: String::new(),
+        input: serde_json::json!({"code": "await tools.junction.suggest_commit({ ... })"}),
+        files: vec![],
+        metadata: serde_json::json!({"toolCalls": calls}),
+    };
+    let summary = opencode_kit::model::Part::Text { text: "The change is in. I've suggested it as three commits for you to review.".into() };
+    if let Some(t) = &mut s.agents.live.transcript {
+        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary], ..Default::default() }));
+    }
+    use sources::git::Freshness;
+    s.agents.commits.fresh.insert(2, Ok(Freshness::Changed));
+    s.agents.commits.fresh.insert(3, Ok(Freshness::Clean));
+    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into()));
+}
+
+/// Commit's popover open on a worktree's detached HEAD: the message, the files and a branch to
+/// create.
+fn scene_agent_commit(s: &mut State) {
+    scene_agent_commits(s);
+    s.open_commit(1);
+    s.got_git(commits::GitDone::Branch { id: 1, result: Ok(None) });
+}
+
 /// The agent's run finished, the chat's box empty, with the next prompt it suggests.
 fn scene_agent_suggestion(s: &mut State) {
     scene_agent_chat(s);
@@ -952,7 +1012,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

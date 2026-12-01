@@ -277,7 +277,7 @@ pub fn delete_session(session: &str) -> Result<(), String> {
 pub fn ticket_prompt(ticket: &Ticket, checkout: &Checkout, directory: &str, worktree: bool, instructions: &str) -> String {
     let location = if worktree {
         format!(
-            "You're in a new git worktree of {} at {directory}, on a detached HEAD. Create a branch for {} before you commit.",
+            "You're in a new git worktree of {} at {directory}, on a detached HEAD. Create a branch for {} before you suggest commits.",
             checkout.name, ticket.key
         )
     } else {

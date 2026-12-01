@@ -33,6 +33,8 @@ pub struct Agents {
     pub deleting: Vec<String>,
     /// Session and why deleting it failed.
     pub delete_errors: Vec<(String, String)>,
+    /// Commits the sessions' agents suggested (`commits.rs`).
+    pub commits: crate::commits::Commits,
 }
 
 /// What a session recorded before its first prompt went shows when Junction didn't see the
