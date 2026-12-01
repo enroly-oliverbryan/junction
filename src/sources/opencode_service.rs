@@ -75,6 +75,7 @@ mod tests {
         let log = "Starting\nError: Managed service port 49374 is already in use.\n    at <anonymous> {\n  [cause]: ServeError\n}\n";
         assert_eq!(why_it_exited(log), "Managed service port 49374 is already in use.");
         assert_eq!(why_it_exited("starting\nkilled\n"), "killed");
+        assert_eq!(why_it_exited(""), "", "an empty log says nothing (the caller says it exited)");
     }
 
     use super::*;

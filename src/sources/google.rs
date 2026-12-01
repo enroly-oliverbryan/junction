@@ -346,6 +346,30 @@ mod tests {
     }
 
     #[test]
+    fn events_without_an_id_or_a_time_are_skipped_and_all_day_ones_read() {
+        let v = json!({"items": [
+            {"summary": "No id", "start": {"dateTime": "2026-11-27T10:00:00Z"}, "end": {"dateTime": "2026-11-27T11:00:00Z"}},
+            {"id": "no-end", "summary": "No end", "start": {"dateTime": "2026-11-27T10:00:00Z"}},
+            {"id": "day", "summary": "Offsite", "start": {"date": "2026-11-27"}, "end": {"date": "2026-11-28"}},
+        ]});
+        let events = parse_events(&v);
+        assert_eq!(events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["day"]);
+        assert!(events[0].all_day);
+        assert!(events[0].end > events[0].start);
+    }
+
+    #[test]
+    fn token_answers() {
+        let ok = json!({"access_token": "tok", "expires_in": 120});
+        let (token, expires) = access_from(&ok).unwrap();
+        assert_eq!(token, "tok");
+        assert!(expires > Utc::now().timestamp() + 100);
+        assert_eq!(access_from(&json!({"error": "invalid_grant"})), None);
+        assert_eq!(token_error(&json!({"error": "invalid_grant"})).to_string(), SIGN_IN_EXPIRED);
+        assert_eq!(token_error(&json!({"error": "invalid_client", "error_description": "Unauthorized"})).to_string(), "Unauthorized");
+    }
+
+    #[test]
     fn meeting_links_in_text() {
         assert_eq!(meeting_link("Join: <https://meet.google.com/x-y-z>").as_deref(), Some("https://meet.google.com/x-y-z"));
         assert_eq!(meeting_link("Room 4, https://example.com/notes"), None);
