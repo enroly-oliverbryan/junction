@@ -57,6 +57,11 @@ meeting.
 
 ![The board](docs/screenshots/board.png)
 
+Or as a list, switched in the toolbar: a section per column, folded with a click, and a row per
+ticket with what needs you, its status, pull requests and agent on one line under the summary.
+
+![The board as a list](docs/screenshots/board-list.png)
+
 ### Ticket detail
 
 Select a card for its status, assignee, pull requests and description, with Open in Jira and
@@ -138,7 +143,7 @@ The screenshots in `docs/screenshots` are Junction's headless scenes, rendered f
 
 ```sh
 cargo build
-for scene in board detail start-agent agent-live agent-question agent-todos agent-commits usage connections light agent-custom; do
+for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits usage connections light agent-custom; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
 ```
