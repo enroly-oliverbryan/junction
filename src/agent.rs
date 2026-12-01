@@ -229,6 +229,16 @@ impl State {
         checkout && model
     }
 
+    /// Enter in the dialog's notes starts the agent; Shift+Enter is a newline.
+    fn start_key(&mut self, ev: &rune::KeyEvent) -> bool {
+        let plain = !(ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl);
+        if ev.key != rune::Key::Enter || !plain {
+            return false;
+        }
+        self.start_agent();
+        true
+    }
+
     /// Starts the dialog's agent and closes it.
     pub fn start_agent(&mut self) {
         if !self.agents.dialog.as_ref().is_some_and(|d| self.can_start(d)) {
@@ -490,6 +500,8 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
             .auto_grow(3, 8)
             .width(None)
             .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").notes)
+            .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| s.start_key(ev))
+            .on_submit(|s: &mut State, _| s.start_agent())
             .build(k)
             .key("start-notes");
         let path = current.map(|c| c.path.clone()).unwrap_or_default();
@@ -741,6 +753,18 @@ mod tests {
         assert_eq!(s.agents.live.chat.as_deref(), Some("ses_new"), "its chat opens: there's no ticket to find it under");
         assert!(s.agents.live.pane.is_open());
         assert_eq!(s.agents.sessions[0].ticket(), None);
+    }
+
+    #[test]
+    fn enter_in_the_prompt_starts_and_shift_enter_doesnt() {
+        let key = |shift| rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods { shift, ..Default::default() } };
+        let mut s = state();
+        s.open_new_session();
+        assert!(!s.start_key(&key(true)), "Shift+Enter is left to the field, a newline");
+        assert!(s.agents.dialog.is_some());
+        assert!(s.start_key(&key(false)));
+        assert!(s.agents.dialog.is_none(), "started");
+        assert_eq!(s.agents.starting, [(String::new(), "lumen".to_owned())]);
     }
 
     #[test]
