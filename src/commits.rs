@@ -54,7 +54,8 @@ pub enum GitJob {
     Branch { id: i64, dir: String },
     /// Writes the diff and opens it in `editor` (None: the system's default for `.diff`).
     Diff { id: i64, dir: String, files: Vec<String>, editor: Option<String> },
-    Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String> },
+    /// `expect`: the fingerprint the user was shown as unchanged, which the diff must still have.
+    Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String>, expect: Option<String> },
 }
 
 #[derive(Debug)]
@@ -76,7 +77,9 @@ pub fn run(job: GitJob) -> GitDone {
             });
             GitDone::Diff { id, result }
         }
-        GitJob::Commit { id, dir, files, message, branch } => GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref()) },
+        GitJob::Commit { id, dir, files, message, branch, expect } => {
+            GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref(), expect.as_deref()) }
+        }
     }
 }
 
@@ -103,8 +106,9 @@ impl State {
                 Err(e) => eprintln!("junction: saving a commit suggestion: {e}"),
             }
         }
+        // Unrecorded, it takes a negative id the database's never reaches.
         if c.id == 0 {
-            c.id = self.agents.commits.list.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+            c.id = self.agents.commits.list.iter().map(|x| x.id).min().unwrap_or(0).min(0) - 1;
         }
         self.agents.commits.fresh.insert(c.id, Ok(Freshness::Same));
         self.agents.commits.list.push(c);
@@ -180,7 +184,9 @@ impl State {
         }
         let Some(c) = self.commit(f.id) else { return };
         let branch = matches!(f.branch, Some(Ok(None))).then(|| f.new_branch.text.trim().to_owned());
-        let job = GitJob::Commit { id: c.id, dir: c.directory.clone(), files: c.files.clone(), message: f.message.text.clone(), branch };
+        // Shown as unchanged: commit only if it still is. Shown as changed, the user chose to.
+        let expect = matches!(self.agents.commits.fresh.get(&c.id), Some(Ok(Freshness::Same))).then(|| c.fingerprint.clone());
+        let job = GitJob::Commit { id: c.id, dir: c.directory.clone(), files: c.files.clone(), message: f.message.text.clone(), branch, expect };
         if let Some(f) = &mut self.agents.commits.form {
             f.committing = true;
             f.error = None;
@@ -211,7 +217,10 @@ impl State {
             }
             GitDone::Committed { id, result } => match result {
                 Ok(sha) => {
-                    let Some(c) = commits.list.iter().find(|c| c.id == id) else { return };
+                    let Some(c) = commits.list.iter().find(|c| c.id == id) else {
+                        // Dismissed while it committed: it was still committed.
+                        return self.persist(|db| db.settle_commit(id, &CommitState::Committed(sha)));
+                    };
                     let session = c.session.clone();
                     let subject = commits.form.as_ref().filter(|f| f.id == id).map_or(c.message.as_str(), |f| f.message.text.as_str());
                     let subject = self::subject(subject).to_owned();
@@ -224,6 +233,11 @@ impl State {
                     if let Some(f) = commits.form.as_mut().filter(|f| f.id == id) {
                         f.committing = false;
                         f.error = Some(e);
+                    }
+                    // A refused commit may be one whose files changed: show it.
+                    if let Some(c) = commits.list.iter().find(|c| c.id == id) {
+                        let item = (id, c.directory.clone(), c.files.clone(), c.fingerprint.clone());
+                        self.send(Command::Git(GitJob::Check(vec![item])));
                     }
                 }
             },
@@ -504,7 +518,7 @@ mod tests {
         assert_eq!(fresh, [(7, Ok(Freshness::Same))]);
         let GitDone::Branch { result, .. } = run(GitJob::Branch { id: 7, dir: dir.clone() }) else { panic!() };
         assert_eq!(result, Ok(Some("main".into())));
-        let GitDone::Committed { result, .. } = run(GitJob::Commit { id: 7, dir: dir.clone(), files: c.files.clone(), message: "Change a (edited)".into(), branch: None }) else { panic!() };
+        let GitDone::Committed { result, .. } = run(GitJob::Commit { id: 7, dir: dir.clone(), files: c.files.clone(), message: "Change a (edited)".into(), branch: None, expect: None }) else { panic!() };
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(r.git(&["log", "-1", "--format=%s"]).trim(), "Change a (edited)");
         let GitDone::Checked(fresh) = run(GitJob::Check(vec![(7, dir, c.files, c.fingerprint)])) else { panic!() };

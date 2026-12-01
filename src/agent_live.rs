@@ -80,6 +80,16 @@ pub struct AgentLive {
     /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
     /// session-view's `"{row}:{block}"` key. Kept while Junction runs.
     pub code_wrap: HashMap<String, bool>,
+    /// The last prompt sent, as drafted, until the next send: put back if it doesn't send.
+    pub unsent: Option<Unsent>,
+}
+
+/// A sent prompt's draft, under the message id it went as.
+pub struct Unsent {
+    pub id: String,
+    pub text: String,
+    pub files: Vec<opencode_kit::model::Attachment>,
+    pub paths: Vec<opencode_kit::client::PathAttachment>,
 }
 
 impl Default for AgentLive {
@@ -117,6 +127,7 @@ impl Default for AgentLive {
             menus: Default::default(),
             dismissed: HashSet::new(),
             code_wrap: HashMap::new(),
+            unsent: None,
         }
     }
 }
@@ -314,6 +325,30 @@ impl State {
                 live.answered.clear();
                 live.errors.retain(|(s, _)| *s != session);
                 live.errors.push((session, error));
+            }
+            LiveEvent::Unsent { session, id, error } => {
+                if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
+                    let before = t.messages.len();
+                    t.messages.retain(|m| m.id() != id);
+                    if t.messages.len() != before {
+                        live.transcript_version += 1;
+                    }
+                }
+                // The draft comes back unless another one was started since.
+                if let Some(u) = live.unsent.take_if(|u| u.id == id)
+                    && live.focused.as_deref() == Some(session.as_str())
+                    && live.composer.text.is_empty()
+                    && live.files.is_empty()
+                    && live.paths.is_empty()
+                {
+                    let focused = live.composer.focused;
+                    live.composer = TextEdit::new(&u.text);
+                    live.composer.focused = focused;
+                    live.files = u.files;
+                    live.paths = u.paths;
+                }
+                live.errors.retain(|(s, _)| *s != session);
+                live.errors.push((session, format!("Your message didn't send: {error}")));
             }
         }
     }

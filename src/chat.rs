@@ -328,6 +328,12 @@ impl ComposerHost for State {
         }
         // The suggestion was for the run this reply follows.
         live.suggestions.remove(&session);
+        live.unsent = Some(crate::agent_live::Unsent {
+            id: id.clone(),
+            text: live.composer.text.clone(),
+            files: files.clone(),
+            paths: paths.clone(),
+        });
         let focused = live.composer.focused;
         live.composer = TextEdit::new("");
         live.composer.focused = focused;

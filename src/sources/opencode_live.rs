@@ -87,6 +87,8 @@ pub enum LiveEvent {
     Transcript(Option<Transcript>),
     /// A request the UI made failed.
     Failed { session: String, error: String },
+    /// A prompt didn't send: its echo (message `id`) goes and its draft comes back.
+    Unsent { session: String, id: String, error: String },
     /// The prompt the user will likely send next, for the run that went idle at `idle` (Unix ms).
     Suggestion { session: String, idle: i64, text: String },
     /// An event a system notification may be posted for, as it came: a watched session's run
@@ -783,7 +785,24 @@ impl Runner {
     /// The UI's requests: answered by the stream's events, or `LiveEvent::Failed`.
     fn write(&mut self, cmd: LiveCommand) {
         let Some(server) = self.server.clone() else {
-            return (self.emit)(LiveEvent::Failed { session: String::new(), error: "OpenCode isn't connected".into() });
+            let error = "OpenCode isn't connected".to_owned();
+            return match cmd {
+                LiveCommand::Send { session, prompt, .. } => (self.emit)(LiveEvent::Unsent { session, id: prompt.id.unwrap_or_default(), error }),
+                LiveCommand::Reply { session, .. }
+                | LiveCommand::Answer { session, .. }
+                | LiveCommand::CancelForm { session, .. }
+                | LiveCommand::Stop(session) => (self.emit)(LiveEvent::Failed { session, error }),
+                LiveCommand::Write(w) => {
+                    let ticket = match w.0 {
+                        Write::Tracked { ticket, .. } => ticket,
+                        _ => return,
+                    };
+                    (self.emit)(LiveEvent::Written { ticket, result: Box::new(Err(WireError::from(error))) })
+                }
+                // Marking a run seen waits for the next connection.
+                LiveCommand::Viewed { .. } => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) => {}
+            };
         };
         let (session, result) = match cmd {
             LiveCommand::Reply { session, request, decision } => {
@@ -806,10 +825,11 @@ impl Runner {
                 let id = prompt.id.clone().unwrap_or_default();
                 self.echo(&session, &id, &text);
                 let r = if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) };
-                if r.is_err() {
+                if let Err(e) = r {
                     self.unecho(&session, &id);
+                    return (self.emit)(LiveEvent::Unsent { session, id, error: e.to_string() });
                 }
-                (session, r)
+                (session, Ok(()))
             }
             LiveCommand::Stop(session) => {
                 let r = server.stop(&session).map(|_| ());
@@ -1200,7 +1220,7 @@ mod tests {
                         println!("  suggested: {text:?}");
                         seen.suggestions.push(text);
                     }
-                    Ok(LiveEvent::Failed { error, .. }) => {
+                    Ok(LiveEvent::Failed { error, .. } | LiveEvent::Unsent { error, .. }) => {
                         println!("  failed: {error}");
                         seen.failures.push(error);
                     }

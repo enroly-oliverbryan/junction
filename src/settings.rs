@@ -11,6 +11,8 @@ use crate::theme::{Appearance, Look, Theme};
 
 /// The `settings` row this is stored under.
 pub const STORE_KEY: &str = "settings";
+/// Where the stored settings are copied when some of their fields no longer read.
+pub const BACKUP_KEY: &str = "settings.backup";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,14 +153,47 @@ impl Default for Settings {
 
 impl Settings {
     pub fn from_json(s: &str) -> Settings {
-        let mut settings: Settings = serde_json::from_str(s).unwrap_or_default();
+        Self::parse(s).0
+    }
+
+    /// The stored settings, and the fields that no longer read (their defaults are used). A field
+    /// that doesn't deserialise (an enum variant renamed, say) costs only itself, not the rest.
+    pub fn parse(s: &str) -> (Settings, Vec<String>) {
+        let (mut settings, dropped) = match serde_json::from_str::<Settings>(s) {
+            Ok(settings) => (settings, Vec::new()),
+            Err(_) => Self::field_by_field(s),
+        };
         // Before Light/Dark/Custom, a saved theme was the one in use, with three colours.
         let had_appearance = serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.get("appearance").is_some());
         if settings.theme.is_some() && !had_appearance {
             settings.appearance = Appearance::Custom;
         }
         settings.theme = settings.theme.map(Theme::filled);
-        settings
+        (settings, dropped)
+    }
+
+    /// Takes each stored field onto the defaults on its own, keeping the ones that read.
+    fn field_by_field(s: &str) -> (Settings, Vec<String>) {
+        let Ok(serde_json::Value::Object(stored)) = serde_json::from_str::<serde_json::Value>(s) else {
+            return (Settings::default(), vec!["(not a JSON object)".into()]);
+        };
+        let mut merged = match serde_json::to_value(Settings::default()) {
+            Ok(serde_json::Value::Object(m)) => m,
+            _ => return (Settings::default(), stored.keys().cloned().collect()),
+        };
+        let mut dropped = Vec::new();
+        for (key, value) in stored {
+            let previous = merged.insert(key.clone(), value);
+            if serde_json::from_value::<Settings>(serde_json::Value::Object(merged.clone())).is_err() {
+                match previous {
+                    Some(p) => merged.insert(key.clone(), p),
+                    None => merged.remove(&key),
+                };
+                dropped.push(key);
+            }
+        }
+        let settings = serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default();
+        (settings, dropped)
     }
 
     /// What the windows' kits are built from.
@@ -227,6 +262,22 @@ mod tests {
         assert_eq!(old.jira_project, "ABC");
         assert!(old.wrap_code, "a missing field takes its default");
         assert_eq!(Settings::from_json("not json"), Settings::default());
+    }
+
+    #[test]
+    fn a_field_that_no_longer_reads_costs_only_itself() {
+        let (s, dropped) = Settings::parse(
+            r#"{"jira_project":"ABC","onboarded":true,"board":"grid","columns":{"parked":"Nowhere"},"zoom":1.5}"#,
+        );
+        assert_eq!(s.jira_project, "ABC");
+        assert!(s.onboarded);
+        assert_eq!(s.zoom, 1.5);
+        assert_eq!(s.board, BoardLayout::Columns);
+        assert!(s.columns.is_empty());
+        let mut dropped = dropped;
+        dropped.sort();
+        assert_eq!(dropped, ["board", "columns"]);
+        assert!(Settings::parse(r#"{"jira_project":"ABC"}"#).1.is_empty());
     }
 
     #[test]

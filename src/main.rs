@@ -197,8 +197,8 @@ impl State {
                 self.opencode = Some(status);
                 self.refresh_menus_server();
             }
-            Event::AgentSessions(sessions) => self.got_agent_sessions(sessions),
-            Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
+            Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
+            Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
             Event::Models(models) => self.got_models(models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
@@ -305,7 +305,17 @@ fn init() -> State {
                     .filter(|e| chrono::DateTime::from_timestamp(e.end, 0).is_some_and(|t| t.with_timezone(&chrono::Local).date_naive() >= today))
                     .collect();
                 s.show_others = db.setting(SHOW_OTHERS).ok().flatten().as_deref() == Some("true");
-                s.settings = db.setting(settings::STORE_KEY).ok().flatten().map(|j| Settings::from_json(&j)).unwrap_or_default();
+                if let Some(json) = db.setting(settings::STORE_KEY).ok().flatten() {
+                    let (loaded, dropped) = Settings::parse(&json);
+                    if !dropped.is_empty() {
+                        // The next save writes defaults over these: keep what was stored.
+                        eprintln!("junction: settings fields didn't read, using defaults: {}", dropped.join(", "));
+                        if let Err(e) = db.set_setting(settings::BACKUP_KEY, &json) {
+                            eprintln!("junction: backing up settings: {e}");
+                        }
+                    }
+                    s.settings = loaded;
+                }
                 s.form = Form::new(&s.settings);
                 s.restore_pane_widths();
                 for src in [Source::Jira, Source::GitHub, Source::Calendar] {

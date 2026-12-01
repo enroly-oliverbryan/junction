@@ -62,6 +62,10 @@ pub fn save_client(id: &str, secret: &str) -> Result<bool, Error> {
     Ok(oauth::read_secret(KEYCHAIN_SERVICE)?.is_some())
 }
 
+/// The error when Google no longer takes the stored grant (revoked, or expired): only a new
+/// sign-in helps.
+pub const SIGN_IN_EXPIRED: &str = "sign-in expired, connect Google Calendar again";
+
 /// The error text when there's no OAuth client; the UI shows setup help for it.
 pub const NOT_CONFIGURED: &str = "Calendar needs a Google OAuth client: add it in Settings";
 
@@ -198,7 +202,7 @@ fn access_from(res: &Value) -> Option<(String, i64)> {
 fn token_error(res: &Value) -> Error {
     let msg = res["error_description"].as_str().or(res["error"].as_str()).unwrap_or("token request failed");
     if res["error"] == "invalid_grant" {
-        return "sign-in expired, connect Google Calendar again".into();
+        return SIGN_IN_EXPIRED.into();
     }
     msg.to_string().into()
 }

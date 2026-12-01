@@ -19,6 +19,8 @@ use crate::view::{button, red};
 pub struct Agents {
     /// Every recorded session, newest first (`store::agent_sessions`).
     pub sessions: Vec<AgentSession>,
+    /// The `seq` of the worker's last applied session list (`Event::AgentSessions`).
+    pub sessions_seq: u64,
     /// Starts in flight: ticket key and what it's starting in ("cas-shield, new worktree").
     pub starting: Vec<(String, String)>,
     /// Ticket key and why its last start failed.
@@ -186,7 +188,6 @@ impl State {
         }
     }
 
-    /// Starts the dialog's agent and closes it.
     /// Whether the dialog has what a start needs: a checkout, and a model unless the service
     /// couldn't list any (then its default).
     fn can_start(&self, d: &StartDialog) -> bool {
@@ -201,6 +202,7 @@ impl State {
         checkout && model
     }
 
+    /// Starts the dialog's agent and closes it.
     pub fn start_agent(&mut self) {
         if !self.agents.dialog.as_ref().is_some_and(|d| self.can_start(d)) {
             return;
@@ -232,9 +234,19 @@ impl State {
         }
     }
 
-    /// The worker recorded a session or a first prompt's result. A newly recorded session ends
-    /// its ticket's start in flight.
-    pub fn got_agent_sessions(&mut self, sessions: Vec<AgentSession>) {
+    /// The worker recorded a session or a first prompt's result. A read older than one already
+    /// applied is dropped: agent threads answer in any order.
+    pub fn got_agent_sessions(&mut self, seq: u64, sessions: Vec<AgentSession>) {
+        if seq <= self.agents.sessions_seq {
+            return;
+        }
+        self.agents.sessions_seq = seq;
+        self.set_agent_sessions(sessions);
+    }
+
+    /// Shows `sessions` as the recorded ones. A newly recorded session ends its ticket's start in
+    /// flight.
+    pub fn set_agent_sessions(&mut self, sessions: Vec<AgentSession>) {
         let known: Vec<&str> = self.agents.sessions.iter().map(|s| s.id.as_str()).collect();
         let added: Vec<String> = sessions.iter().filter(|s| !known.contains(&s.id.as_str())).map(|s| s.ticket_key.clone()).collect();
         for key in added {
@@ -255,15 +267,13 @@ impl State {
     /// Forgets a session's link to its ticket. The session stays in OpenCode, with its
     /// messages and worktree; Connect existing links it again.
     pub fn disconnect_agent(&mut self, id: &str) {
+        let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id).map(|s| s.ticket_key.clone()) else { return };
         let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
-        if rest.len() == self.agents.sessions.len() {
-            return;
-        }
-        self.got_agent_sessions(rest);
-        self.send(Command::DisconnectAgent(id.to_owned()));
+        self.set_agent_sessions(rest);
+        self.send(Command::DisconnectAgent { session: id.to_owned(), ticket_key });
     }
 
-    pub fn agent_start_failed(&mut self, ticket_key: String, error: String) {
+    pub fn agent_failed(&mut self, ticket_key: String, error: String) {
         if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == ticket_key) {
             self.agents.starting.remove(i);
         }
@@ -632,8 +642,10 @@ mod tests {
         assert!(s.agents.dialog.is_none());
         assert_eq!(s.agents.starting, [("LUM-268".to_owned(), "lumen".to_owned())]);
 
-        s.got_agent_sessions(vec![session("ses_1", false, None)]);
+        s.got_agent_sessions(2, vec![session("ses_1", false, None)]);
         assert!(s.agents.starting.is_empty());
+        s.got_agent_sessions(1, Vec::new());
+        assert_eq!(s.agents.sessions.len(), 1, "an older read doesn't undo a newer one");
     }
 
     #[test]
@@ -742,8 +754,8 @@ mod tests {
     fn a_failed_start_replaces_the_last_error() {
         let mut s = state();
         s.agents.starting.push(("LUM-268".into(), "lumen".into()));
-        s.agent_start_failed("LUM-268".into(), "offline".into());
-        s.agent_start_failed("LUM-268".into(), "still offline".into());
+        s.agent_failed("LUM-268".into(), "offline".into());
+        s.agent_failed("LUM-268".into(), "still offline".into());
         assert!(s.agents.starting.is_empty());
         assert_eq!(s.agents.start_errors, [("LUM-268".to_owned(), "still offline".to_owned())]);
         s.open_start_agent("LUM-268");

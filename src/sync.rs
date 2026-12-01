@@ -43,13 +43,13 @@ pub enum Command {
     /// Start the OpenCode service now, if it isn't running (answered with `Event::OpenCode`).
     StartOpenCode,
     /// Start an OpenCode session on a ticket (answered with `Event::AgentSessions`, or
-    /// `Event::AgentStartFailed`).
+    /// `Event::AgentFailed`).
     StartAgent(Box<opencode::StartRequest>),
     /// Send a recorded session's first prompt again.
     ResendFirstPrompt(String),
     /// Forget a session's link to its ticket; the session stays in OpenCode (answered with
     /// `Event::AgentSessions`).
-    DisconnectAgent(String),
+    DisconnectAgent { session: String, ticket_key: String },
     /// Record a session forked from a recorded one (Fork in the chat), under its ticket
     /// (answered with `Event::AgentSessions`).
     RecordFork(AgentSession),
@@ -59,7 +59,7 @@ pub enum Command {
     /// `Event::ServiceSessions`).
     ListSessions,
     /// Record a session made elsewhere under a ticket (answered with `Event::AgentSessions`, or
-    /// `Event::AgentStartFailed`).
+    /// `Event::AgentFailed`).
     ConnectAgent(Box<opencode::ConnectRequest>),
     /// Find the installed editors (answered with `Event::Editors`).
     DetectEditors,
@@ -114,10 +114,10 @@ pub enum Event {
     /// What the OpenCode probe found (sent on every probe while OpenCode is on).
     OpenCode(opencode::Status),
     /// Every recorded agent session, after one was added or its first prompt went (or didn't).
-    AgentSessions(Vec<AgentSession>),
-    /// Starting on this ticket failed before there was a session to record.
-    AgentStartFailed { ticket_key: String, error: String },
-    /// Deleting this session failed; it's still there.
+    /// `seq` orders the reads: one older than the last applied is stale.
+    AgentSessions { seq: u64, sessions: Vec<AgentSession> },
+    /// Starting, connecting, forking or disconnecting on this ticket failed; shown under it.
+    AgentFailed { ticket_key: String, error: String },
     Models(Result<opencode::Models, String>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
@@ -246,7 +246,7 @@ impl Worker {
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
-                    Some(Command::DisconnectAgent(id)) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &id)),
+                    Some(Command::DisconnectAgent { session, ticket_key }) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &session, &ticket_key)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
@@ -459,7 +459,15 @@ impl Worker {
                 }
                 self.send(Event::Events { events, at });
             }
-            Err(e) => self.fail(Source::Calendar, e.to_string()),
+            Err(e) => {
+                let msg = e.to_string();
+                self.fail(Source::Calendar, msg.clone());
+                if msg == crate::sources::google::SIGN_IN_EXPIRED {
+                    // The stored grant is dead: offer sign-in instead of failing every sync.
+                    self.calendar = None;
+                    self.send(Event::NeedsSignIn(Source::Calendar));
+                }
+            }
         }
     }
 
@@ -542,7 +550,7 @@ impl Worker {
 /// session to send to again.
 fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest) {
     let ticket_key = req.ticket.key.clone();
-    let failed = |error: String| emit(Event::AgentStartFailed { ticket_key: ticket_key.clone(), error });
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.clone(), error });
     let store = match store {
         Ok(s) => s,
         Err(e) => return failed(e),
@@ -581,13 +589,14 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
 
 /// Only Junction's record goes: OpenCode keeps the session. A failed write is logged, and the
 /// list sent back still has the session, so it shows again.
-fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
+fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str, ticket_key: &str) {
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.to_owned(), error: format!("disconnecting {session}: {error}") });
     let store = match store {
         Ok(s) => s,
-        Err(e) => return eprintln!("junction: disconnecting {session}: {e}"),
+        Err(e) => return failed(e),
     };
     if let Err(e) = store.delete_agent_session(session) {
-        eprintln!("junction: disconnecting {session}: {e}");
+        failed(e.to_string());
     }
     emit_sessions(&store, emit);
 }
@@ -602,19 +611,20 @@ fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent:
 
 /// A fork has no first prompt of its own to send: it's recorded as sent.
 fn record_fork(store: Result<Store, String>, emit: &dyn Fn(Event), session: &AgentSession) {
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: session.ticket_key.clone(), error: format!("recording the fork {}: {error}", session.id) });
     let store = match store {
         Ok(s) => s,
-        Err(e) => return eprintln!("junction: recording a fork: {e}"),
+        Err(e) => return failed(e),
     };
     if let Err(e) = record_sent(&store, session) {
-        eprintln!("junction: recording a fork: {e}");
+        failed(e.to_string());
     }
     emit_sessions(&store, emit);
 }
 
 /// A session made elsewhere already has its prompts: it's recorded as sent, as a fork is.
 fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &opencode::ConnectRequest) {
-    let failed = |error: String| emit(Event::AgentStartFailed { ticket_key: req.ticket_key.clone(), error: format!("connecting {}: {error}", req.session.id) });
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: req.ticket_key.clone(), error: format!("connecting {}: {error}", req.session.id) });
     let store = match store {
         Ok(s) => s,
         Err(e) => return failed(e),
@@ -636,9 +646,16 @@ fn record_sent(store: &Store, session: &AgentSession) -> rusqlite::Result<()> {
     store.first_prompt_result(&session.id, None, session.created_at)
 }
 
+/// Sends every recorded session, numbered in the order they were read: agent threads race, and
+/// the UI keeps only the latest read (`Event::AgentSessions`).
 fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {
+    static SEQ: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let mut seq = SEQ.lock().unwrap_or_else(|p| p.into_inner());
     match store.agent_sessions() {
-        Ok(all) => emit(Event::AgentSessions(all)),
+        Ok(sessions) => {
+            *seq += 1;
+            emit(Event::AgentSessions { seq: *seq, sessions });
+        }
         Err(e) => eprintln!("junction: reading agent sessions: {e}"),
     }
 }

@@ -167,10 +167,14 @@ pub async fn wait_for_callback(listener: TcpListener, service_name: &str) -> Res
         loop {
             let (mut stream, _) = listener.accept().await?;
             let mut buf = vec![0u8; 8192];
-            let n = stream.read(&mut buf).await?;
+            // A browser's speculative connection sends nothing: don't let it hold up the real one.
+            let n = match tokio::time::timeout(READ_TIMEOUT, stream.read(&mut buf)).await {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) | Err(_) => continue,
+            };
             let head = String::from_utf8_lossy(&buf[..n]);
             let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let ok = path.starts_with("/callback");
+            let ok = is_callback(&path);
             let body = if ok { format!("Junction is connected to {service_name}. You can close this tab.") } else { "Not found".into() };
             let status = if ok { "200 OK" } else { "404 Not Found" };
             let resp = format!(
@@ -184,6 +188,15 @@ pub async fn wait_for_callback(listener: TcpListener, service_name: &str) -> Res
         }
     };
     tokio::time::timeout(Duration::from_secs(300), serve).await.map_err(|_| "sign-in timed out")?
+}
+
+/// How long one loopback connection gets to send its request.
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The provider's redirect: `/callback` with a code, or an error to report.
+fn is_callback(path: &str) -> bool {
+    let Some(("/callback", query)) = path.split_once('?') else { return false };
+    query.split('&').any(|p| p.starts_with("code=") || p.starts_with("error="))
 }
 
 /// A query parameter from a callback URL, percent-decoded.
@@ -201,22 +214,25 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                match u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    Ok(b) => {
-                        out.push(b);
-                        i += 3;
-                        continue;
-                    }
-                    Err(_) => out.push(b'%'),
+            // Bytes, not a `str` slice: a multi-byte character after `%` isn't a char boundary.
+            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                (Some(hi), Some(lo)) => {
+                    out.push(hi << 4 | lo);
+                    i += 3;
+                    continue;
                 }
-            }
+                _ => out.push(b'%'),
+            },
             b'+' => out.push(b' '),
             b => out.push(b),
         }
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 #[cfg(test)]
@@ -255,5 +271,24 @@ mod tests {
         assert_eq!(query_param(url, "scope").as_deref(), Some("a b"));
         assert_eq!(query_param(url, "missing"), None);
         assert_eq!(query_param("http://x/callback", "code"), None);
+    }
+
+    #[test]
+    fn percent_decoding_survives_malformed_input() {
+        assert_eq!(percent_decode("%aé"), "%aé");
+        assert_eq!(percent_decode("%é"), "%é");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("%C3%A9"), "é");
+        assert_eq!(percent_decode("%ff"), "\u{fffd}");
+    }
+
+    #[test]
+    fn only_a_callback_with_a_code_or_error_ends_the_wait() {
+        assert!(is_callback("/callback?code=1&state=2"));
+        assert!(is_callback("/callback?error=access_denied"));
+        assert!(!is_callback("/callback"));
+        assert!(!is_callback("/callbackX?code=1"));
+        assert!(!is_callback("/favicon.ico"));
     }
 }

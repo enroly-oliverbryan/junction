@@ -93,24 +93,51 @@ pub fn branch(dir: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Commits `files` with `message`, first creating `new_branch` at HEAD when given (for a detached
-/// HEAD). Only `files` go in: what else the user staged stays staged. Returns the commit's short
-/// hash.
-pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&str>) -> Result<String, String> {
+/// Commits `files` with `message`, then puts `new_branch` on the commit when given (for a
+/// detached HEAD). Only `files` go in: what else the user staged stays staged. `expect`, when
+/// given, is the fingerprint the user saw: a diff that changed since isn't committed. A failure
+/// (a hook, say) leaves HEAD where it was and `files` unstaged, so the same commit can go again.
+/// Returns the commit's short hash.
+pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&str>, expect: Option<&str>) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("The message is empty.".into());
     }
+    let branch = new_branch.map(str::trim);
+    if let Some(b) = branch {
+        if run(dir, &["check-ref-format", "--branch", b], &[], None).is_err() {
+            return Err(format!("“{b}” isn't a valid branch name."));
+        }
+        if run(dir, &["rev-parse", "-q", "--verify", &format!("refs/heads/{b}")], &[], None).is_ok() {
+            return Err(format!("A branch named “{b}” already exists."));
+        }
+    }
     // The paths with changes: `add` fails on one git doesn't know.
-    let (_, files) = diff(dir, files)?;
+    let (text, files) = diff(dir, files)?;
     if files.is_empty() {
         return Err("These files have no changes left.".into());
     }
-    if let Some(b) = new_branch {
-        run(dir, &["switch", "-c", b.trim()], &[], None)?;
+    if expect.is_some_and(|f| f != fingerprint(&text)) {
+        return Err("These files changed since you opened this: check the diff again.".into());
     }
     run(dir, &with(&["add", "-A", "--"], &files), &[], None)?;
-    run(dir, &with(&["commit", "-q", "--only", "--cleanup=strip", "-F", "-", "--"], &files), &[], Some(message))?;
-    Ok(run(dir, &["rev-parse", "--short", "HEAD"], &[], None)?.trim().to_owned())
+    if let Err(e) = run(dir, &with(&["commit", "-q", "--only", "--cleanup=strip", "-F", "-", "--"], &files), &[], Some(message)) {
+        unstage(dir, &files);
+        return Err(e);
+    }
+    let sha = run(dir, &["rev-parse", "--short", "HEAD"], &[], None)?.trim().to_owned();
+    if let Some(b) = branch {
+        run(dir, &["switch", "-q", "-c", b], &[], None).map_err(|e| format!("Committed {sha}, but creating the branch failed: {e}"))?;
+    }
+    Ok(sha)
+}
+
+/// Takes `files` back out of the index after a commit that didn't happen.
+fn unstage(dir: &Path, files: &[String]) {
+    let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
+    let args: &[&str] = if born { &["reset", "-q", "--"] } else { &["rm", "-q", "-r", "--cached", "--ignore-unmatch", "--"] };
+    if let Err(e) = run(dir, &with(args, files), &[], None) {
+        eprintln!("junction: unstaging after a failed commit: {e}");
+    }
 }
 
 /// Writes the diff of `files` to `<temp>/junction-diffs/<name>.diff` and returns its path.
@@ -298,7 +325,7 @@ pub(crate) mod tests {
         r.write("new/c.txt", "three\n");
         r.write("staged.txt", "mine\n");
         r.git(&["add", "staged.txt"]);
-        let sha = commit(&r.0, &Repo::files(&["a.txt", "b.txt", "new/c.txt"]), "Add more\n\nWith a body.\n", None).unwrap();
+        let sha = commit(&r.0, &Repo::files(&["a.txt", "b.txt", "new/c.txt"]), "Add more\n\nWith a body.\n", None, None).unwrap();
         assert!(!sha.is_empty());
         let shown = r.git(&["show", "--name-status", "--format=%s%n%b", "HEAD"]);
         assert!(shown.starts_with("Add more\nWith a body."), "{shown}");
@@ -314,10 +341,13 @@ pub(crate) mod tests {
         r.git(&["switch", "-q", "--detach"]);
         assert_eq!(branch(&r.0), Ok(None));
         r.write("a.txt", "changed\n");
-        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("bad name")).unwrap_err();
-        assert!(e.contains("not a valid branch name"), "{e}");
+        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("bad name"), None).unwrap_err();
+        assert!(e.contains("isn't a valid branch name"), "{e}");
         assert_eq!(branch(&r.0), Ok(None), "nothing done");
-        commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("ENROLY-1")).unwrap();
+        r.git(&["branch", "taken", "HEAD"]);
+        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("taken"), None).unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        commit(&r.0, &Repo::files(&["a.txt"]), "Change a", Some("ENROLY-1"), None).unwrap();
         assert_eq!(branch(&r.0), Ok(Some("ENROLY-1".into())));
         assert_eq!(r.git(&["log", "-1", "--format=%s", "ENROLY-1"]).trim(), "Change a");
     }
@@ -330,7 +360,40 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         r.write("a.txt", "changed\n");
-        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None).unwrap_err();
+        let e = commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap_err();
         assert!(e.contains("lint failed"), "{e}");
+        assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "", "nothing left staged");
+    }
+
+    #[test]
+    fn a_failed_commit_on_a_detached_head_can_go_again() {
+        let r = Repo::new("hook-detached");
+        r.git(&["switch", "-q", "--detach"]);
+        let hook = r.0.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.write("a.txt", "changed\n");
+        r.write("new.txt", "new\n");
+        let files = Repo::files(&["a.txt", "new.txt"]);
+        commit(&r.0, &files, "Change a", Some("ENROLY-2"), None).unwrap_err();
+        assert_eq!(branch(&r.0), Ok(None), "still detached");
+        assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "", "nothing left staged");
+        std::fs::remove_file(&hook).unwrap();
+        commit(&r.0, &files, "Change a", Some("ENROLY-2"), None).unwrap();
+        assert_eq!(branch(&r.0), Ok(Some("ENROLY-2".into())));
+    }
+
+    #[test]
+    fn a_diff_that_changed_since_it_was_shown_isnt_committed() {
+        let r = Repo::new("changed");
+        r.write("a.txt", "changed\n");
+        let files = Repo::files(&["a.txt"]);
+        let (text, _) = diff(&r.0, &files).unwrap();
+        let seen = fingerprint(&text);
+        r.write("a.txt", "changed again\n");
+        let e = commit(&r.0, &files, "Change a", None, Some(&seen)).unwrap_err();
+        assert!(e.contains("changed since"), "{e}");
+        commit(&r.0, &files, "Change a", None, None).unwrap();
     }
 }
