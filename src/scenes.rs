@@ -319,7 +319,7 @@ pub(crate) fn scene_agent_standalone(s: &mut State) {
 pub(crate) fn scene_agent_pushed(s: &mut State) {
     scene_agent_standalone(s);
     let id = s.agents.sessions[0].id.clone();
-    s.agents.commits.pushed.insert(id, Ok("junction-copy-link to origin".into()));
+    s.agents.commits.pushed.insert(id, (Ok("junction-copy-link to origin".into()), std::time::Instant::now()));
 }
 
 /// The Start agent dialog with its model menu open.

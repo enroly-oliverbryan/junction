@@ -629,7 +629,7 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(e) = live.error(&a.id) {
         head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
     }
-    match s.agents.commits.pushed.get(&a.id) {
+    match s.agents.commits.pushed.get(&a.id).map(|(result, _)| result) {
         Some(Ok(what)) => head = head.child(text(format!("Pushed {what}")).font(k.ty.small).color(crate::view::green(k)).key("pushed")),
         Some(Err(e)) => head = head.child(text(format!("Push failed: {e}")).font(k.ty.small).color(red(k)).wrap().key("push-failed")),
         None => {}

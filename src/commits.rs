@@ -35,9 +35,10 @@ pub struct Commits {
     /// The last commit made here, per session: its short hash and subject, and when, for
     /// `LAST_FOR` (`expire`).
     pub last: HashMap<String, (String, String, Instant)>,
-    /// Sessions whose folder is being pushed, and each one's last push: what went, or why not.
+    /// Sessions whose folder is being pushed, and each one's last push: what went (shown for
+    /// `LAST_FOR`), or why not (shown until the next push), and when.
     pub pushing: HashSet<String>,
-    pub pushed: HashMap<String, Result<String, String>>,
+    pub pushed: HashMap<String, (Result<String, String>, Instant)>,
 }
 
 pub struct CommitForm {
@@ -237,7 +238,7 @@ impl State {
             }
             GitDone::Pushed { session, result } => {
                 commits.pushing.remove(&session);
-                commits.pushed.insert(session, result);
+                commits.pushed.insert(session, (result, Instant::now()));
             }
             GitDone::Committed { id, result } => match result {
                 Ok(sha) => {
@@ -269,19 +270,21 @@ impl State {
     }
 }
 
-/// How long "Committed <sha>" shows under the tray.
+/// How long "Committed <sha>" under the tray and "Pushed …" in the chat's header show.
 const LAST_FOR: Duration = Duration::from_secs(3);
 
-/// Drops "Committed <sha>" lines shown for `LAST_FOR`, and wakes when the next one is due. From
-/// `poll`; whether any went.
+/// Drops "Committed <sha>" and "Pushed …" lines shown for `LAST_FOR` (a failed push stays), and
+/// wakes when the next one is due. From `poll`; whether any went.
 pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
-    let last = &mut s.agents.commits.last;
-    let before = last.len();
-    last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
-    if let Some(left) = last.values().map(|(_, _, at)| LAST_FOR.saturating_sub(at.elapsed())).min() {
+    let c = &mut s.agents.commits;
+    let before = c.last.len() + c.pushed.len();
+    c.last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
+    c.pushed.retain(|_, (result, at)| result.is_err() || at.elapsed() < LAST_FOR);
+    let shown = c.last.values().map(|(_, _, at)| at).chain(c.pushed.values().filter(|(r, _)| r.is_ok()).map(|(_, at)| at));
+    if let Some(left) = shown.map(|at| LAST_FOR.saturating_sub(at.elapsed())).min() {
         tx.wake_after(left);
     }
-    last.len() != before
+    c.last.len() + c.pushed.len() != before
 }
 
 /// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
@@ -489,11 +492,18 @@ mod tests {
         assert!(s.agents.commits.pushing.contains(&id));
         s.got_git(GitDone::Pushed { session: id.clone(), result: Err("rejected".into()) });
         assert!(!s.agents.commits.pushing.contains(&id));
-        assert_eq!(s.agents.commits.pushed.get(&id), Some(&Err("rejected".into())));
+        assert_eq!(s.agents.commits.pushed.get(&id).map(|p| &p.0), Some(&Err("rejected".into())));
+        let mut tx = rune::Tx::default();
+        s.agents.commits.pushed.get_mut(&id).unwrap().1 = Instant::now() - LAST_FOR;
+        assert!(!expire(&mut s, &mut tx), "a failed push stays");
         s.push_session(&id);
         assert_eq!(s.agents.commits.pushed.get(&id), None, "a new push clears the last result");
         s.got_git(GitDone::Pushed { session: id.clone(), result: Ok("ENROLY-1 to origin".into()) });
-        assert_eq!(s.agents.commits.pushed.get(&id), Some(&Ok("ENROLY-1 to origin".into())));
+        assert_eq!(s.agents.commits.pushed.get(&id).map(|p| &p.0), Some(&Ok("ENROLY-1 to origin".into())));
+        assert!(!expire(&mut s, &mut tx), "still showing");
+        s.agents.commits.pushed.get_mut(&id).unwrap().1 = Instant::now() - LAST_FOR;
+        assert!(expire(&mut s, &mut tx), "gone after LAST_FOR");
+        assert!(s.agents.commits.pushed.is_empty());
     }
 
     #[test]
