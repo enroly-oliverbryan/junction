@@ -22,6 +22,7 @@ The ignored tests talk to the OpenCode service on this Mac:
 
 - `cargo test live_opencode live_models live_create live_stream -- --ignored`: the probe, the model list, a session created and deleted, the event stream. No model runs.
 - `cargo test live_agent_run -- --ignored --nocapture`: the whole flow on a model (`JUNCTION_LIVE_MODEL`, default the free `opencode/big-pickle`). In a scratch repository whose `opencode.json` makes bash ask: Start agent's worktree and session, the first prompt, status from Running to Finished, a reply that runs a command after a permission is approved, a question answered, Stop mid-run, and deleting the session and worktree. Along the way it checks that a finished run yields a suggested next prompt.
+- `cargo test live_menus -- --ignored --nocapture`: the composer's `@` list (skills and subagents, then `@main` finding `src/main.rs`) and `/` list (the service's commands) for a session in this repository. No model runs.
 - `live_service_start` starts a second, isolated service (its command is on the test) and stops it.
 
 The service answers prompts through `session.inbox.*` events, which `Transcript::apply` doesn't take. The live thread keeps the focused session's `Inbox` and puts a delivered prompt in the transcript, as Desktop's inbox does, so the first prompt and prompts from OpenCode's other apps show up. A service that has been idle can list no models the first time it's asked; `models()` asks again before believing it.

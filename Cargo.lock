@@ -2172,7 +2172,10 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "opencode-feature-composer-input",
+ "opencode-feature-mentions",
  "opencode-feature-open-in",
+ "opencode-kernel",
  "opencode-kit",
  "reqwest",
  "resvg",
@@ -3001,6 +3004,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "opencode-feature-composer-input"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "image",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-platform",
+ "opencode-runtime",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "serde_json",
+ "session-view",
+]
+
+[[package]]
+name = "opencode-feature-mentions"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-theme-opencode",
+ "serde_json",
+]
+
+[[package]]
 name = "opencode-feature-open-in"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
@@ -3058,6 +3096,22 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "opencode-platform"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "browser-policy",
+ "net-trust",
+ "opencode-kit",
+ "otlp-lite",
+ "rune",
+ "serde",
+ "serde_json",
+ "ureq",
+ "ureq-web",
 ]
 
 [[package]]
@@ -3184,6 +3238,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "otlp-lite"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "libc",
+ "serde_json",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 

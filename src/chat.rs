@@ -242,8 +242,15 @@ impl ComposerHost for State {
     fn composer_ghost_text(&self) -> Option<(&str, &str)> {
         self.prompt_suggestion().map(|t| (t, "suggestion"))
     }
-    fn composer_on_key(&mut self, ev: &KeyEvent, _tx: &mut Tx) -> bool {
-        self.suggestion_key(ev)
+    /// The open `@` or `/` menu takes its keys first, then the suggested next prompt.
+    fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        self.menus_key(ev, tx) || self.suggestion_key(ev)
+    }
+    fn composer_on_change(&mut self, tx: &mut Tx) {
+        self.menus_input(tx);
+    }
+    fn composer_active_option(&self) -> Option<String> {
+        self.menus_active_option()
     }
     fn composer_busy(&self) -> bool {
         self.agents.live.focused.as_deref().is_some_and(|id| self.agent_running(id))
@@ -252,14 +259,19 @@ impl ComposerHost for State {
     /// Attached files go with it: inline ones in the prompt, by-path ones as `Attached file:`
     /// lines the server reads, as OpenCode Desktop sends them.
     fn composer_send(&mut self, tx: &mut Tx) {
+        // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
+        // as the command and its arguments (`composer.rs`).
+        let (wire, command) = self.menus_wire();
+        self.close_menus(tx);
         let live = &mut self.agents.live;
-        let text = live.composer.text.trim().to_owned();
+        let text = wire.display.trim().to_owned();
         let Some(session) = live.focused.clone() else { return };
-        if text.is_empty() && live.files.is_empty() && live.paths.is_empty() {
+        if wire.text.is_empty() && live.files.is_empty() && live.paths.is_empty() {
             return;
         }
         let files = std::mem::take(&mut live.files);
-        let paths = std::mem::take(&mut live.paths);
+        // A command takes no path attachments: they wait for the next prompt.
+        let paths = if command.is_none() { std::mem::take(&mut live.paths) } else { Vec::new() };
         // Its bubble shows now, under the id the server's copy will carry (the live thread
         // echoes it into its own copy too, so its next snapshot keeps it), with its files.
         let id = opencode_kit::client::message_id();
@@ -269,6 +281,7 @@ impl ComposerHost for State {
         if !paths.is_empty() {
             opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
         }
+        opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
         if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
             t.messages.push(Message::User { id: id.clone(), text: text.clone() });
         }
@@ -277,12 +290,19 @@ impl ComposerHost for State {
         let focused = live.composer.focused;
         live.composer = TextEdit::new("");
         live.composer.focused = focused;
+        let body = match &command {
+            Some((_, args)) => args.clone(),
+            None => attach::path_lines(&wire.text, &paths),
+        };
         let prompt = Prompt {
             id: Some(id.clone()),
-            text: attach::path_lines(&text, &paths),
+            text: body,
             display_text: Some(text.clone()),
-            files: attach::inputs(&files),
+            files: wire.files.into_iter().chain(attach::inputs(&files)).collect(),
+            agents: wire.agents,
+            skills: wire.skills,
             attachments: paths,
+            command: command.map(|(name, _)| name),
             ..Prompt::default()
         };
         self.clear_agent_error(&session);
@@ -460,6 +480,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if s.agents.live.focused.is_some() {
+        changed |= s.poll_menus(tx);
         changed |= session_view::poll(s, now, tx);
     }
     changed
@@ -479,7 +500,9 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     if s.agents.live.focused.is_none() {
         return Vec::new();
     }
-    session_view::overlays(s, palette(k), cx)
+    let mut layer = session_view::overlays(s, palette(k), cx);
+    layer.extend(crate::composer::overlays(s, palette(k), cx));
+    layer
 }
 
 /// The chat pane: which session it is and its status, then the timeline and the composer (or

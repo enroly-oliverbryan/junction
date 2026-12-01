@@ -57,6 +57,8 @@ pub struct AgentLive {
     /// Each session's suggested next prompt, for the run that went idle at the time beside it
     /// (Unix ms), and the ones Escape dismissed.
     pub suggestions: HashMap<String, (i64, String)>,
+    /// The composer's `@` and `/` menus (`composer.rs`).
+    pub menus: crate::composer::Menus,
     pub dismissed: HashSet<(String, i64)>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
     pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashSet<String>>>>,
@@ -89,6 +91,7 @@ impl Default for AgentLive {
             dock_shown: None,
             code_links: Default::default(),
             suggestions: HashMap::new(),
+            menus: Default::default(),
             dismissed: HashSet::new(),
             code_wrap: HashMap::new(),
         }
@@ -133,6 +136,7 @@ impl State {
         let mut fresh = AgentLive::default();
         // The view's wakers were set up once, at launch.
         std::mem::swap(&mut fresh.view, &mut self.agents.live.view);
+        std::mem::swap(&mut fresh.menus, &mut self.agents.live.menus);
         if let Some(w) = self.settings.chat_width {
             fresh.pane.set_width(w);
         }
