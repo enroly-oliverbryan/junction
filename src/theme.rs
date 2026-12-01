@@ -236,6 +236,18 @@ fn neutral(dark: bool) -> Kit {
     k
 }
 
+/// `k` for a popover `min_width` to `max_width` points wide, with a dimmer edge. rune-kit draws
+/// a popover's border in `std_border` at half strength, which reads as a bright outline on dark
+/// grounds: here it's a small step from the popover's own fill towards the text, opaque (the
+/// border is drawn at half strength, so a faint one has to start solid). Only for the popover itself: its body
+/// mustn't hold switches or checkboxes, whose edges are `std_border` too.
+pub fn popover_kit(k: &Kit, min_width: f32, max_width: f32) -> Kit {
+    let mut k = k.clone();
+    k.metrics.popover = Some(rune_kit::PopoverMetrics { min_width, max_width });
+    k.c.std_border = mix(k.c.surface_raised, k.c.text_base, 0.1);
+    k
+}
+
 /// The kit for `look`. A custom theme whose codes don't parse draws as Dark. The view asks every
 /// frame and a custom kit takes a palette derivation and colour mixes: the last one is kept.
 pub fn kit(look: &Look) -> Kit {

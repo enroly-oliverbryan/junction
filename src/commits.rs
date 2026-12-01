@@ -460,8 +460,7 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
     let cancel = button("Cancel").disabled(f.committing).on_press(|s: &mut State| s.close_commit()).build(k).key("commit-cancel");
     body = body.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
     // Wider than a popover's default 320 points, for the message.
-    let mut wide = k.clone();
-    wide.metrics.popover = Some(rune_kit::PopoverMetrics { min_width: 420.0, max_width: 420.0 });
+    let wide = crate::theme::popover_kit(k, 420.0, 420.0);
     pop.child(body).build(&wide, layer)
 }
 

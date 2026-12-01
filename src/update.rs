@@ -311,8 +311,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         .on_press(|s: &mut State| s.updates.open = !s.updates.open)
         .build(k)
         .key("open-update");
-    let mut wide = k.clone();
-    wide.metrics.popover = Some(rune_kit::PopoverMetrics { min_width: 200.0, max_width: 460.0 });
+    let wide = crate::theme::popover_kit(k, 200.0, 460.0);
     Some(
         Popover::new("update")
             .trigger(trigger)

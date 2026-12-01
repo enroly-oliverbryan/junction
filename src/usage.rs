@@ -135,8 +135,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         .key("usage-refresh");
     body = body.child(foot.child(el().grow(1.0)).child(refresh));
     // Wider than a popover's default 320 points: a window's row is T3's three columns.
-    let mut wide = k.clone();
-    wide.metrics.popover = Some(rune_kit::PopoverMetrics { min_width: 200.0, max_width: 480.0 });
+    let wide = crate::theme::popover_kit(k, 200.0, 480.0);
     Some(
         Popover::new("usage")
             .trigger(trigger)
