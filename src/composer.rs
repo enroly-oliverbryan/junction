@@ -126,6 +126,10 @@ impl opencode_kernel::AppEnv for State {
     fn is_live(&self) -> bool {
         self.agents.live.menus.server.is_some()
     }
+    /// The session the chat shows: what the menus and the todos are about.
+    fn active_session_id(&self) -> Option<&str> {
+        self.agents.live.focused.as_deref()
+    }
 }
 impl opencode_kernel::AppFeedback for State {}
 

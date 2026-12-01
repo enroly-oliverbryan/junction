@@ -2175,6 +2175,7 @@ dependencies = [
  "opencode-feature-composer-input",
  "opencode-feature-mentions",
  "opencode-feature-open-in",
+ "opencode-feature-timeline-extras",
  "opencode-kernel",
  "opencode-kit",
  "reqwest",
@@ -3052,6 +3053,20 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "opencode-feature-timeline-extras"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "rune",
+ "rune-knobs",
+ "serde_json",
+ "session-view",
 ]
 
 [[package]]

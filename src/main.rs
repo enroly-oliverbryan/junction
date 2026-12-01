@@ -4,6 +4,7 @@
 mod agent;
 mod agent_live;
 mod chat;
+mod chat_features;
 mod composer;
 mod editor;
 mod fonts;
@@ -795,6 +796,28 @@ fn scene_agent_suggestion(s: &mut State) {
     s.agents.live.suggestions.insert("ses_2".into(), (idle, "Add a test that archived tags stay out of the bulk-apply menu".into()));
 }
 
+/// The running agent's plan: its pill over the composer, its list open.
+fn scene_agent_todos(s: &mut State) {
+    use opencode_kit::model::{Message, Part, ToolStatus};
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let plan = serde_json::json!({"todos": [
+        {"content": "Read ENROLY-6268 and the bulk-apply menu", "status": "completed"},
+        {"content": "Filter archived tags in the menu's query", "status": "completed"},
+        {"content": "Add a test that archived tags stay out of the menu", "status": "in_progress"},
+        {"content": "Check the catalog page still lists them", "status": "pending"},
+        {"content": "Open a pull request", "status": "pending"},
+    ]});
+    if let Some(t) = s.agents.live.transcript.as_mut()
+        && let Some(Message::Assistant(a)) = t.messages.last_mut()
+    {
+        a.parts.insert(0, Part::Tool { id: "todo1".into(), name: "todowrite".into(), status: ToolStatus::Completed, title: String::new(), input: plan, files: vec![], metadata: serde_json::Value::Null });
+    }
+    s.agents.live.transcript_version += 1;
+    s.agents.live.todo_open = true;
+}
+
 /// The chat's `@` list open on the folder's skills, subagents and files (fixture data in the
 /// server's shapes; a live run asks the service).
 fn scene_agent_mentions(s: &mut State) {
@@ -874,7 +897,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("detail", scene_detail), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-todos", scene_agent_todos), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

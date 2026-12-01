@@ -29,6 +29,11 @@ pub struct AgentLive {
     /// Whether the event stream is open; None before the live thread said.
     pub online: Option<Result<(), String>>,
     pub transcript: Option<Transcript>,
+    /// Goes up whenever `transcript` changes, for what caches on it (the todos' plan).
+    pub transcript_version: u64,
+    /// The todos pill's list is open, and its finishing ticks (`chat_features.rs`).
+    pub todo_open: bool,
+    pub todo_ticks: opencode_feature_timeline_extras::todos::Ticks,
     /// The session the live thread keeps a transcript of (the last focus sent).
     pub focused: Option<String>,
     /// The sessions the live thread was last told to follow.
@@ -75,6 +80,9 @@ impl Default for AgentLive {
             sessions: Vec::new(),
             online: None,
             transcript: None,
+            transcript_version: 0,
+            todo_open: false,
+            todo_ticks: Default::default(),
             focused: None,
             watched: Vec::new(),
             errors: Vec::new(),
@@ -254,6 +262,7 @@ impl State {
             LiveEvent::Transcript(t) => {
                 if t.as_ref().is_none_or(|t| Some(&t.session) == live.focused.as_ref()) {
                     live.transcript = t;
+                    live.transcript_version += 1;
                 }
             }
             LiveEvent::Suggestion { session, idle, text } => {

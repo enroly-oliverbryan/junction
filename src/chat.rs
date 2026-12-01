@@ -244,6 +244,9 @@ impl ComposerHost for State {
     }
     /// The open `@` or `/` menu takes its keys first, then the suggested next prompt.
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.key == Key::Escape && crate::chat_features::escape(self, tx) {
+            return true;
+        }
         self.menus_key(ev, tx) || self.suggestion_key(ev)
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
@@ -284,6 +287,7 @@ impl ComposerHost for State {
         opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
         if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
             t.messages.push(Message::User { id: id.clone(), text: text.clone() });
+            live.transcript_version += 1;
         }
         // The suggestion was for the run this reply follows.
         live.suggestions.remove(&session);
@@ -481,6 +485,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if s.agents.live.focused.is_some() {
         changed |= s.poll_menus(tx);
+        changed |= crate::chat_features::poll(s, now, tx);
         changed |= session_view::poll(s, now, tx);
     }
     changed
@@ -502,6 +507,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     }
     let mut layer = session_view::overlays(s, palette(k), cx);
     layer.extend(crate::composer::overlays(s, palette(k), cx));
+    layer.extend(crate::chat_features::overlays(s, palette(k)));
     layer
 }
 
@@ -535,7 +541,9 @@ pub fn chat_pane(s: &State, k: &Kit) -> El {
     let p = palette(k);
     let Some(id) = live.focused.as_deref() else { return pane.child(head) };
     let timeline = session_view::timeline_area(s, p, id, live.transcript.as_ref(), Vec::new(), None);
-    pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).child(session_view::composer::dock(s, p))
+    // The plan's pill sits over the composer, as in Desktop.
+    let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));
+    pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).children(pills).child(session_view::composer::dock(s, p))
 }
 
 #[cfg(test)]
