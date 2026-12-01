@@ -310,7 +310,16 @@ impl ComposerHost for State {
         if crate::chat_features::key(self, ev, tx) {
             return true;
         }
-        self.menus_key(ev, tx) || self.suggestion_key(ev)
+        // The pickers' shortcuts: ⌘' opens the model's list, ⇧⌘D cycles the effort.
+        self.menus_key(ev, tx) || self.suggestion_key(ev) || crate::pickers::key(self, ev, tx)
+    }
+    /// The attach button, then the model and effort pickers (`pickers.rs`).
+    fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
+        crate::pickers::toolbar(self, p)
+    }
+    /// The default effort shows while the pointer is over the composer.
+    fn composer_set_hovered(&mut self, hovered: bool) {
+        self.agents.live.pickers.composer_hovered = hovered;
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
         self.menus_input(tx);
@@ -329,6 +338,8 @@ impl ComposerHost for State {
         // as the command and its arguments (`composer.rs`).
         let (wire, command) = self.menus_wire();
         self.close_menus(tx);
+        // A model or effort picked for the session goes with it, switching the session first.
+        let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
         // A staged revert is committed by the send: the messages it hid go first (`history.rs`).
         let live = &self.agents.live;
         let sending = live.focused.clone().filter(|_| !wire.text.is_empty() || !live.files.is_empty() || !live.paths.is_empty());
@@ -383,6 +394,8 @@ impl ComposerHost for State {
             skills: wire.skills,
             attachments: paths,
             command: command.map(|(name, _)| name),
+            agent,
+            model,
             ..Prompt::default()
         };
         self.clear_agent_error(&session);
@@ -577,6 +590,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
         changed |= session_view::poll(s, now, tx);
+        changed |= crate::pickers::poll(s, now, tx);
     }
     changed
 }
@@ -602,6 +616,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     layer.extend(crate::composer::overlays(s, palette(k), cx));
     layer.extend(crate::chat_features::overlays(s, palette(k)));
     layer.extend(crate::history::overlays(s, palette(k), cx));
+    layer.extend(crate::pickers::overlays(s, palette(k)));
     layer
 }
 

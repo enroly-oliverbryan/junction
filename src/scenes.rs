@@ -54,6 +54,7 @@ pub const ALL: &[Scene] = &[
     ("agent-mentions", scene_agent_mentions),
     ("agent-commands", scene_agent_commands),
     ("agent-question", scene_agent_question),
+    ("agent-model", scene_agent_model),
 ];
 
 /// Settings that make the board show, for scenes and tests.
@@ -101,7 +102,8 @@ pub(crate) fn agent_fixtures(s: &mut State) {
             id: id.into(),
             state,
             pending: vec![],
-            model: Some("openai/gpt-6.2-sol".into()),
+            model: Some(opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() }),
+            agent: String::new(),
             updated: (view::FIXTURE_NOW - 1200) * 1000,
             idle: None,
             revert: None,
@@ -306,6 +308,33 @@ pub(crate) fn model_fixtures() -> sources::opencode::Models {
             m("opencode", "big-pickle", "Big Pickle", true),
         ],
         recent: Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() }),
+        catalog: catalog_fixture(),
+    }
+}
+
+/// The service's lists behind `model_fixtures`, for the chat's model picker.
+fn catalog_fixture() -> sources::opencode::Catalog {
+    use serde_json::json;
+    let effort = json!([{ "id": "low" }, { "id": "medium" }, { "id": "high" }]);
+    let m = |provider: &str, id: &str, name: &str, variants: &serde_json::Value| {
+        json!({ "id": id, "providerID": provider, "name": name, "type": "chat", "variants": variants, "time": { "released": 0 }, "limit": { "context": 400000 } })
+    };
+    sources::opencode::Catalog {
+        models: json!([
+            m("openai", "gpt-6.2-sol", "GPT-6.2 Sol", &effort),
+            m("openai", "gpt-6.2-astra", "GPT-6.2 Astra", &effort),
+            m("claude-agent", "opus", "Opus", &json!([])),
+            m("claude-agent", "sonnet", "Sonnet", &json!([])),
+            m("opencode", "big-pickle", "Big Pickle", &json!([])),
+        ]),
+        providers: json!([
+            { "id": "openai", "name": "OpenAI" },
+            { "id": "claude-agent", "name": "Claude Agent" },
+            { "id": "opencode", "name": "OpenCode" },
+        ]),
+        agents: json!([{ "id": "build", "mode": "primary" }, { "id": "plan", "mode": "primary" }]),
+        config: serde_json::Value::Null,
+        prefs: json!({ "recent": [{ "providerID": "openai", "modelID": "gpt-6.2-sol" }] }),
     }
 }
 
@@ -461,6 +490,7 @@ pub(crate) fn transcript_fixture(session: &str) -> opencode_kit::model::Transcri
 /// card's agent asking a question.
 pub(crate) fn scene_agent_live(s: &mut State) {
     scene_agents(s);
+    crate::pickers::load_catalog(s, &model_fixtures().catalog);
     s.agents.starting.clear();
     s.agents.sessions.retain(|a| a.sent);
     let permission = opencode_kit::model::parse_permission(&serde_json::json!({
@@ -473,7 +503,8 @@ pub(crate) fn scene_agent_live(s: &mut State) {
         id: "ses_2".into(),
         state: model::SessionState::WaitingApproval,
         pending: vec![permission],
-        model: Some("openai/gpt-6.2-sol".into()),
+        model: Some(opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() }),
+        agent: String::new(),
         updated: view::FIXTURE_NOW * 1000,
         idle: None,
         revert: None,
@@ -663,6 +694,14 @@ pub(crate) fn scene_agent_commands(s: &mut State) {
     s.agents.live.composer = rune::TextEdit::new("/");
     s.agents.live.composer.focused = true;
     s.menus_input(&mut rune::Tx::default());
+}
+
+/// The composer's model dialog open on the chat, Claude Agent's Opus picked earlier.
+pub(crate) fn scene_agent_model(s: &mut State) {
+    use session_view::pickers::{Kind, PickerHost};
+    scene_agent_chat(s);
+    s.agents.live.pickers.prefs.picked("claude-agent:opus");
+    s.open_picker(Kind::Model);
 }
 
 /// The chat in a light custom theme: warm paper, teal accent.

@@ -82,6 +82,10 @@ pub struct AgentLive {
     pub code_wrap: HashMap<String, bool>,
     /// The last prompt sent, as drafted, until the next send: put back if it doesn't send.
     pub unsent: Option<Unsent>,
+    /// The composer's model and effort pickers, and their picks by session (`pickers.rs`).
+    pub pickers: session_view::pickers::Pickers,
+    /// Whether OpenCode's own model prefs were read into `pickers` (once).
+    pub prefs_loaded: bool,
 }
 
 /// A sent prompt's draft, under the message id it went as.
@@ -128,6 +132,8 @@ impl Default for AgentLive {
             dismissed: HashSet::new(),
             code_wrap: HashMap::new(),
             unsent: None,
+            pickers: Default::default(),
+            prefs_loaded: false,
         }
     }
 }
@@ -213,6 +219,10 @@ impl State {
         self.agents.live.chat = Some(session.to_owned());
         self.agents.live.pane.set_open(true);
         self.sync_agent_focus();
+        // The composer's model picker lists the service's models.
+        if self.agents.live.pickers.models.is_empty() {
+            self.send(crate::sync::Command::ListModels);
+        }
     }
 
     /// The focused session's suggested next prompt, while the box is empty and the run it was
@@ -310,6 +320,7 @@ impl State {
                 live.answered.retain(|id| v.iter().any(|s| s.pending.iter().any(|p| p.id() == id)));
                 crate::history::sessions(self, &v);
                 self.agents.live.sessions = v;
+                crate::pickers::settle(self);
                 self.mark_viewed();
             }
             LiveEvent::Online(r) => live.online = Some(r),
@@ -447,7 +458,7 @@ pub(crate) fn status_line(s: &State, id: &str, k: &Kit) -> El {
             let label = row().gap(6.0).center_y().child(state_dot(l.state, k)).child(text(l.state.label()).font(k.ty.small).color(session_color(l.state, k)));
             let mut line = row().w_full().center_y().gap(8.0).child(label);
             if let Some(m) = &l.model {
-                line = line.child(text(m.clone()).font(k.ty.small).color(c.text_faint).truncate().grow(1.0).shrink().w(0.0));
+                line = line.child(text(format!("{}/{}", m.provider, m.id)).font(k.ty.small).color(c.text_faint).truncate().grow(1.0).shrink().w(0.0));
             }
             line
         }
@@ -542,7 +553,7 @@ mod tests {
     fn a_finished_run_in_the_chat_is_marked_seen_once() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let finished = LiveSession { id: "ses_2".into(), state: SessionState::Finished, pending: vec![], model: None, updated: 0, idle: Some(5), revert: None };
+        let finished = LiveSession { id: "ses_2".into(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), revert: None };
         s.got_live(LiveEvent::Sessions(vec![finished.clone()]));
         assert_eq!(s.agents.live.viewed.get("ses_2"), None, "not until it's shown");
         s.open_chat("ses_2");

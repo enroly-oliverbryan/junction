@@ -63,8 +63,10 @@ pub struct LiveSession {
     pub state: SessionState,
     /// What its family waits on, oldest first.
     pub pending: Vec<Pending>,
-    /// `provider/id`, when known.
-    pub model: Option<String>,
+    /// The model and effort it runs with, when known.
+    pub model: Option<opencode_kit::model::ModelRef>,
+    /// The agent it runs as; empty for the service's default.
+    pub agent: String,
     /// Unix ms of its last change.
     pub updated: i64,
     /// Unix ms it last went idle, for marking that seen (`LiveCommand::Viewed`).

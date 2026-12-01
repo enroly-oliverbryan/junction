@@ -14,6 +14,7 @@ mod log;
 mod login;
 mod model;
 mod notifications;
+mod pickers;
 mod scenes;
 mod settings;
 mod setup;
@@ -208,7 +209,7 @@ impl State {
             }
             Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
-            Event::Models(models) => self.got_models(models),
+            Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
             Event::Usage(p, result) => self.got_usage(p, result),

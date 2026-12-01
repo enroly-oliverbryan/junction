@@ -1,8 +1,6 @@
 # todo.md
 
-- model selector in opencode view
 - make "Show others' tickets" a checkbox instead (less text too)
-- dark mode should be darker
 
 Known gaps, from the code review of December 2026. The rest of that review is done.
 

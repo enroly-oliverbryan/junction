@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{Pending, SessionInfo, parse_form, parse_permission};
+use opencode_kit::model::{ModelRef, Pending, SessionInfo, parse_form, parse_permission};
 use serde_json::Value;
 
 use super::LiveSession;
@@ -73,6 +73,23 @@ impl Live {
                 let info = self.info.entry(sid.to_owned()).or_default();
                 let changed = info.revert != revert;
                 info.revert = revert;
+                (changed, None)
+            }
+            // A prompt switched the session's model or agent (the chat's picker sends them with it).
+            "session.model.selected" if self.roots.iter().any(|r| r == sid) => {
+                let m = &d["model"];
+                let s = |v: &Value| v.as_str().unwrap_or("").to_owned();
+                let model = ModelRef { id: s(&m["id"]), provider: s(&m["providerID"]), variant: s(&m["variant"]) };
+                let info = self.info.entry(sid.to_owned()).or_default();
+                let changed = info.model != model;
+                info.model = model;
+                (changed, None)
+            }
+            "session.agent.selected" if self.roots.iter().any(|r| r == sid) => {
+                let agent = d["agent"].as_str().unwrap_or("").to_owned();
+                let info = self.info.entry(sid.to_owned()).or_default();
+                let changed = info.agent != agent;
+                info.agent = agent;
                 (changed, None)
             }
             "permission.asked" => self.add_pending(parse_permission(d)),
@@ -179,7 +196,8 @@ impl Live {
                     id: root.clone(),
                     state: self.state(root),
                     pending: self.pending.iter().filter(|p| family.contains(&p.session())).cloned().collect(),
-                    model: info.filter(|i| !i.model.id.is_empty()).map(|i| format!("{}/{}", i.model.provider, i.model.id)),
+                    model: info.filter(|i| !i.model.id.is_empty()).map(|i| i.model.clone()),
+                    agent: info.map(|i| i.agent.clone()).unwrap_or_default(),
                     updated: info.map(|i| i.updated).unwrap_or(0),
                     idle: info.and_then(|i| i.idle),
                     revert: info.and_then(|i| i.revert.clone()),

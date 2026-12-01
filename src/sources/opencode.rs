@@ -114,6 +114,20 @@ impl ModelOption {
 pub struct Models {
     pub list: Vec<ModelOption>,
     pub recent: Option<ModelChoice>,
+    /// What the chat's model picker loads (`chat::load_catalog`).
+    pub catalog: Catalog,
+}
+
+/// The service's lists as it sent them, for session-view's model picker: `/api/model` (chat
+/// models only), `/api/provider`, `/api/agent`, `/api/config`, and OpenCode's own apps' model
+/// prefs (`model.json`: favourites, recent picks, efforts).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Catalog {
+    pub models: Value,
+    pub providers: Value,
+    pub agents: Value,
+    pub config: Value,
+    pub prefs: Value,
 }
 
 impl Models {
@@ -123,7 +137,7 @@ impl Models {
 
     /// Only the models Settings › Models shows.
     pub fn shown(&self, visibility: &std::collections::BTreeMap<String, bool>) -> Models {
-        Models { list: self.list.iter().filter(|m| m.shown(visibility)).cloned().collect(), recent: self.recent.clone() }
+        Models { list: self.list.iter().filter(|m| m.shown(visibility)).cloned().collect(), recent: self.recent.clone(), catalog: Catalog::default() }
     }
 
     /// What a new start preselects: the model Junction last started with, else the one
@@ -141,6 +155,7 @@ impl Models {
 pub fn models() -> Result<Models, String> {
     let (server, _) = connect()?;
     let mut list = Vec::new();
+    let mut catalog = Catalog::default();
     for attempt in 0..4 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(750));
@@ -149,12 +164,33 @@ pub fn models() -> Result<Models, String> {
         // Only for the providers' names: without them the groups go by id.
         let providers = server.get("/api/provider").unwrap_or_default();
         list = parse_models(&v, &providers);
+        catalog.models = Value::Array(chat_models(&v));
+        catalog.providers = data(providers);
         if !list.is_empty() {
             break;
         }
     }
-    let recent = std::fs::read_to_string(state_dir().join("opencode/model.json")).ok().and_then(|t| recent_model(&t));
-    Ok(Models { list, recent })
+    // The chat's picker only: without them it goes by the session's model and Desktop's order.
+    catalog.agents = server.get("/api/agent").map(data).unwrap_or_default();
+    catalog.config = server.get("/api/config").unwrap_or_default();
+    let prefs = std::fs::read_to_string(state_dir().join("opencode/model.json")).ok();
+    let recent = prefs.as_deref().and_then(recent_model);
+    catalog.prefs = prefs.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    Ok(Models { list, recent, catalog })
+}
+
+/// A list response's items: its `data`, or the whole of it.
+fn data(v: Value) -> Value {
+    match v {
+        Value::Object(mut o) if o.contains_key("data") => o.remove("data").unwrap_or_default(),
+        v => v,
+    }
+}
+
+/// `/api/model`'s chat models (an image or embedding model can't run a session).
+fn chat_models(v: &Value) -> Vec<Value> {
+    let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
+    items.into_iter().filter(|m| m["type"].as_str().is_none_or(|t| t == "chat")).collect()
 }
 
 /// The enabled chat models, by provider in the service's order (so the menu's groups don't
@@ -162,8 +198,7 @@ pub fn models() -> Result<Models, String> {
 /// picker, as OpenCode Desktop's: its names, its provider names, and which it lists by default;
 /// deprecated models are left out.
 fn parse_models(v: &Value, providers: &Value) -> Vec<ModelOption> {
-    let items = v.get("data").unwrap_or(v).as_array().cloned().unwrap_or_default();
-    let chat: Vec<Value> = items.into_iter().filter(|m| m["type"].as_str().is_none_or(|t| t == "chat")).collect();
+    let chat = chat_models(v);
     let mut picker = session_view::pickers::Pickers::default();
     picker.load_providers(providers.get("data").unwrap_or(providers));
     picker.load_models(&Value::Array(chat));
@@ -488,7 +523,7 @@ mod tests {
     #[test]
     fn the_default_is_the_remembered_model_then_the_recent_one_when_offered() {
         let option = |c: ModelChoice| ModelOption { name: c.id.clone(), group: c.provider.clone(), shown_by_default: true, choice: c };
-        let models = Models { list: vec![option(choice("openai", "sol")), option(choice("claude-agent", "opus"))], recent: Some(choice("openai", "sol")) };
+        let models = Models { list: vec![option(choice("openai", "sol")), option(choice("claude-agent", "opus"))], recent: Some(choice("openai", "sol")), catalog: Catalog::default() };
         assert_eq!(models.default_for(Some(&choice("claude-agent", "opus"))), Some(choice("claude-agent", "opus")));
         assert_eq!(models.default_for(Some(&choice("openai", "gone"))), Some(choice("openai", "sol")), "a remembered model no longer offered");
         assert_eq!(models.default_for(None), Some(choice("openai", "sol")));

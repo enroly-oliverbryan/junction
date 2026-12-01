@@ -205,6 +205,9 @@ impl State {
     /// The service listed its models: an open dialog keeps its pick if still offered, else
     /// takes the default.
     pub fn got_models(&mut self, models: Result<Models, String>) {
+        if let Ok(m) = &models {
+            crate::pickers::load_catalog(self, &m.catalog);
+        }
         self.agents.models = Some(models);
         let fallback = self.default_model();
         let Some(Ok(models)) = self.offered_models() else { return };

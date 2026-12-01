@@ -129,7 +129,7 @@ pub enum Event {
     AgentSessions { seq: u64, sessions: Vec<AgentSession> },
     /// Starting, connecting, forking or disconnecting on this ticket failed; shown under it.
     AgentFailed { ticket_key: String, error: String },
-    Models(Result<opencode::Models, String>),
+    Models(Box<Result<opencode::Models, String>>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
     Editors(Vec<&'static str>),
@@ -391,7 +391,7 @@ impl Worker {
                     }
                     Some(Command::ListModels) => {
                         let emit = self.emit.clone();
-                        tokio::task::spawn_blocking(move || emit.send(Event::Models(opencode::models())));
+                        tokio::task::spawn_blocking(move || emit.send(Event::Models(Box::new(opencode::models()))));
                     }
                     Some(Command::ListSessions) => {
                         let emit = self.emit.clone();
