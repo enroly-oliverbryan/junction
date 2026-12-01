@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::sources::google;
 use crate::sync::{Command, Source};
-use crate::{SourceStatus, State};
+use crate::State;
 
 /// Arrow out of a box: opens something outside Junction.
 static OPEN_EXTERNAL: Icon = Icon {
@@ -521,14 +521,10 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         let label = if s.jira.needs_sign_in { "Connect Jira" } else { "Reconnect Jira" };
         status = status.child(button(label).on_press(|s: &mut State| s.send(Command::SignIn(Source::Jira))).build(k).key("jira-sign-in"));
     }
-    let synced = [("Jira", &s.jira), ("GitHub", &s.github)]
-        .iter()
-        .filter_map(|(name, st): &(&str, &SourceStatus)| st.last_ok.map(|at| format!("{name} {}", clock(at))))
-        .collect::<Vec<_>>();
-    if !synced.is_empty() {
-        status = status.child(
-            text(format!("Synced {}", synced.join(" · "))).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0),
-        );
+    // The older of the two, so the time never claims a source is fresher than it is.
+    if let Some(at) = [s.jira.last_ok, s.github.last_ok].into_iter().flatten().min() {
+        status = status
+            .child(text(format!("Synced {}", clock_of(at))).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
     }
     if busy {
         status = status.child(Spinner::new().size(14.0).build(k));
@@ -925,12 +921,6 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         );
     }
     pane
-}
-
-/// "14:05" today, "27 Nov 14:05" otherwise.
-fn clock(unix: i64) -> String {
-    let Some(t) = Local.timestamp_opt(unix, 0).single() else { return "-".into() };
-    if t.date_naive() == Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%-d %b %H:%M").to_string() }
 }
 
 fn relative(rfc3339: &str) -> String {
