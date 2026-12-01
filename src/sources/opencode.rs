@@ -319,7 +319,9 @@ pub fn resend_first(session: &str, prompt: &FirstPrompt) -> Result<(), String> {
 }
 
 /// Deletes a session on the service, with its messages. One the service no longer has counts as
-/// deleted. Its worktree, if it had one, stays.
+/// deleted. Its worktree, if it had one, stays. Only the live tests clean up with it: Junction
+/// itself only disconnects sessions.
+#[cfg(test)]
 pub fn delete_session(session: &str) -> Result<(), String> {
     let (server, _) = connect()?;
     match server.delete_session(session) {

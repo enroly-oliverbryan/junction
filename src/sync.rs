@@ -47,9 +47,9 @@ pub enum Command {
     StartAgent(Box<opencode::StartRequest>),
     /// Send a recorded session's first prompt again.
     ResendFirstPrompt(String),
-    /// Delete a session in OpenCode, then Junction's record of it (answered with
-    /// `Event::AgentSessions`, or `Event::AgentDeleteFailed`).
-    DeleteAgent(String),
+    /// Forget a session's link to its ticket; the session stays in OpenCode (answered with
+    /// `Event::AgentSessions`).
+    DisconnectAgent(String),
     /// Record a session forked from a recorded one (Fork in the chat), under its ticket
     /// (answered with `Event::AgentSessions`).
     RecordFork(AgentSession),
@@ -118,7 +118,6 @@ pub enum Event {
     /// Starting on this ticket failed before there was a session to record.
     AgentStartFailed { ticket_key: String, error: String },
     /// Deleting this session failed; it's still there.
-    AgentDeleteFailed { session: String, error: String },
     Models(Result<opencode::Models, String>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
@@ -247,7 +246,7 @@ impl Worker {
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
-                    Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
+                    Some(Command::DisconnectAgent(id)) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &id)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
@@ -580,18 +579,15 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
     first_prompt_result(&store, emit, session, sent);
 }
 
-/// OpenCode first, so a failure there leaves the session listed (and deletable again).
-fn delete_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
-    let failed = |error: String| emit(Event::AgentDeleteFailed { session: session.to_owned(), error });
+/// Only Junction's record goes: OpenCode keeps the session. A failed write is logged, and the
+/// list sent back still has the session, so it shows again.
+fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
     let store = match store {
         Ok(s) => s,
-        Err(e) => return failed(e),
+        Err(e) => return eprintln!("junction: disconnecting {session}: {e}"),
     };
-    if let Err(e) = opencode::delete_session(session) {
-        return failed(e);
-    }
     if let Err(e) = store.delete_agent_session(session) {
-        return failed(format!("cache: {e}"));
+        eprintln!("junction: disconnecting {session}: {e}");
     }
     emit_sessions(&store, emit);
 }
