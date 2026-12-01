@@ -55,8 +55,6 @@ pub struct State {
     pub inspector: PaneState,
     /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
     pub copied: Option<(String, std::time::Instant)>,
-    /// The list layout's folded sections. Release starts folded: it's what's already done.
-    pub folded: Vec<model::Column>,
     pub jira: SourceStatus,
     pub github: SourceStatus,
     /// Today's calendar events, by start.
@@ -94,12 +92,12 @@ impl State {
 
     /// Folds or unfolds a section of the list layout.
     pub fn toggle_fold(&mut self, col: model::Column) {
-        match self.folded.iter().position(|c| *c == col) {
+        self.update_settings(|s| match s.folded.iter().position(|c| *c == col) {
             Some(i) => {
-                self.folded.remove(i);
+                s.folded.remove(i);
             }
-            None => self.folded.push(col),
-        }
+            None => s.folded.push(col),
+        });
     }
 
     /// Writes through the UI's store connection, when there is one.
@@ -288,7 +286,6 @@ fn init() -> State {
         selected: None,
         copied: None,
         inspector: PaneState::new(340.0).range(280.0, 520.0).collapsed(),
-        folded: vec![model::Column::Release],
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         events: Vec::new(),
@@ -944,5 +941,15 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("agenda").is_some());
         assert!(rt.state.settings.agenda_open);
+    }
+
+    #[test]
+    fn list_sections_start_open_and_folding_is_saved() {
+        let mut rt = runtime(scene_board);
+        assert!(rt.state.settings.folded.is_empty(), "every section open at first");
+        rt.update(|s, _| s.toggle_fold(model::Column::Release));
+        assert_eq!(rt.state.settings.folded, vec![model::Column::Release]);
+        rt.update(|s, _| s.toggle_fold(model::Column::Release));
+        assert!(rt.state.settings.folded.is_empty());
     }
 }

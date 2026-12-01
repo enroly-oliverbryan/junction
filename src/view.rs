@@ -544,7 +544,7 @@ impl State {
         let keys = |cards: &[Card]| cards.iter().map(|c| c.ticket.key.clone()).collect::<Vec<_>>();
         match self.settings.board {
             BoardLayout::Columns => columns.iter().map(|(_, cards)| keys(cards)).filter(|k| !k.is_empty()).collect(),
-            BoardLayout::List => vec![columns.iter().filter(|(c, _)| !self.folded.contains(c)).flat_map(|(_, cards)| keys(cards)).collect()],
+            BoardLayout::List => vec![columns.iter().filter(|(c, _)| !self.settings.folded.contains(c)).flat_map(|(_, cards)| keys(cards)).collect()],
         }
     }
 
@@ -727,7 +727,7 @@ fn empty(msg: &str, k: &Kit) -> El {
 fn list_section(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
     let c = &k.c;
     let empty = cards.is_empty();
-    let folded = s.folded.contains(&col_);
+    let folded = s.settings.folded.contains(&col_);
     let caret = if folded || empty { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN };
     let mut header = row()
         .key(format!("{}-header", col_.key()))
