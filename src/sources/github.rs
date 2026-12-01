@@ -242,7 +242,7 @@ impl GitHub {
 /// can read the repo can read them).
 async fn branch_required_approvals(http: &reqwest::Client, token: &str, repo: &str, branch: &str) -> Result<u32, Error> {
     let res = http
-        .get(format!("https://api.github.com/repos/{repo}/rules/branches/{}", path_encode(branch)))
+        .get(format!("https://api.github.com/repos/{repo}/rules/branches/{}", super::url_path(branch)))
         .bearer_auth(token)
         .header("user-agent", "junction")
         .header("accept", "application/vnd.github+json")
@@ -252,17 +252,6 @@ async fn branch_required_approvals(http: &reqwest::Client, token: &str, repo: &s
         return Err(format!("HTTP {}", res.status()).into());
     }
     Ok(required_from_rules(&res.json().await?))
-}
-
-/// A branch name for a URL path: `/` stays (GitHub reads the rest of the path as the branch),
-/// anything else outside the unreserved set is percent-encoded.
-fn path_encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 pub fn required_from_rules(rules: &Value) -> u32 {
@@ -431,9 +420,9 @@ mod tests {
 
     #[test]
     fn branch_names_are_encoded_for_the_path() {
-        assert_eq!(path_encode("feature/ENROLY-1_x.y"), "feature/ENROLY-1_x.y");
-        assert_eq!(path_encode("a#b?c d%"), "a%23b%3Fc%20d%25");
-        assert_eq!(path_encode("é"), "%C3%A9");
+        assert_eq!(crate::sources::url_path("feature/ENROLY-1_x.y"), "feature/ENROLY-1_x.y");
+        assert_eq!(crate::sources::url_path("a#b?c d%"), "a%23b%3Fc%20d%25");
+        assert_eq!(crate::sources::url_path("é"), "%C3%A9");
     }
 
     #[test]

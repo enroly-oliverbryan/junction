@@ -41,6 +41,9 @@ impl SettingsTab {
 }
 
 /// Setup's form state: text being typed, open menus, and what the sources reported.
+/// How long the theme maker's colours rest before they're saved.
+const THEME_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct Form {
     pub project: TextEdit,
     pub google_id: TextEdit,
@@ -68,6 +71,9 @@ pub struct Form {
     pub editors: Option<Vec<&'static str>>,
     /// Settings › Models' filter.
     pub model_filter: TextEdit,
+    /// When the theme maker last changed a colour not saved yet: a drag changes it every
+    /// frame, so it's saved once the pickers rest (`save_theme_if_rested`).
+    pub theme_unsaved: Option<std::time::Instant>,
 }
 
 impl Form {
@@ -89,6 +95,7 @@ impl Form {
             checkout_error: None,
             editors: None,
             model_filter: TextEdit::new(""),
+            theme_unsaved: None,
         }
         .with_theme(settings.theme.as_ref())
     }
@@ -157,10 +164,26 @@ impl State {
         if self.settings == before {
             return;
         }
+        self.save_settings();
+    }
+
+    /// Saves the settings as they are and tells the sync worker.
+    fn save_settings(&mut self) {
+        self.form.theme_unsaved = None;
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
         let next = self.settings.clone();
         self.send(Command::Settings(Box::new(next)));
+    }
+
+    /// Saves the theme maker's colours once it hasn't changed them for `THEME_SAVE_AFTER`; else
+    /// wakes when it will have. From `poll`.
+    pub fn save_theme_if_rested(&mut self, tx: &mut rune::Tx) {
+        let Some(at) = self.form.theme_unsaved else { return };
+        match THEME_SAVE_AFTER.checked_sub(at.elapsed()) {
+            Some(left) if !left.is_zero() => tx.wake_after(left),
+            _ => self.save_settings(),
+        }
     }
 
     /// Light, Dark or Custom. The first time Custom is picked, it starts from the colours on
@@ -179,15 +202,15 @@ impl State {
         });
     }
 
-    /// One colour from the theme maker's pickers.
-    pub(crate) fn set_theme_color(&mut self, role: Role, hsv: Hsv) {
+    /// One colour from the theme maker's pickers: shown at once, saved once the pickers rest.
+    pub(crate) fn set_theme_color(&mut self, role: Role, hsv: Hsv, tx: &mut rune::Tx) {
         self.form.theme_hsv[role.index()] = hsv;
         let mut theme = self.settings.theme.clone().unwrap_or_else(|| Theme::from_kit(&theme::kit(&self.settings.look())));
         theme.set(role, hsv.hex());
-        self.update_settings(|s| {
-            s.appearance = Appearance::Custom;
-            s.theme = Some(theme);
-        });
+        self.settings.appearance = Appearance::Custom;
+        self.settings.theme = Some(theme);
+        self.form.theme_unsaved = Some(std::time::Instant::now());
+        tx.wake_after(THEME_SAVE_AFTER);
     }
 
     /// Takes the project key field's text when it's a valid key.
@@ -402,7 +425,7 @@ fn theme_section(s: &State, k: &Kit) -> El {
         let picker = ColorPicker::new(s.form.theme_hsv[i])
             .label(role.label())
             .size(184.0, 110.0)
-            .on_change(move |s: &mut State, hsv, _| s.set_theme_color(role, hsv))
+            .on_change(move |s: &mut State, hsv, tx| s.set_theme_color(role, hsv, tx))
             .hex_field(&s.form.theme_hex[i], move |s: &mut State| &mut s.form.theme_hex[i])
             .build(k)
             .key(format!("theme-{}", role.key()));
@@ -420,7 +443,7 @@ fn theme_section(s: &State, k: &Kit) -> El {
 /// One integration: a title with its state on the right, then its controls.
 pub(crate) fn section(key: &str, title: &str, state: Option<(String, rune::Color)>, k: &Kit) -> El {
     let c = &k.c;
-    let mut head = row().w_full().center_y().justify_between().child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base));
+    let mut head = row().w_full().center_y().justify_between().child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base).role("heading"));
     if let Some((label, color)) = state {
         head = head.child(text(label).font(k.ty.small_medium).color(color));
     }
@@ -461,10 +484,13 @@ fn connected(k: &Kit) -> Option<(String, rune::Color)> {
 
 fn jira_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let st: &SourceStatus = &s.jira;
-    let state = if !s.form.sites.is_empty() || st.last_ok.is_some() {
-        connected(k)
-    } else if st.signing_in {
+    let state = if st.signing_in {
         Some(("Signing in".into(), k.c.text_muted))
+    } else if st.error.is_some() {
+        // Not "Connected" over an error: the error shows under it.
+        Some(("Not syncing".into(), crate::view::red(k)))
+    } else if !s.form.sites.is_empty() || st.last_ok.is_some() {
+        connected(k)
     } else {
         Some(("Not connected".into(), k.c.text_faint))
     };

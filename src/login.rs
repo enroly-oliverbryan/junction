@@ -42,7 +42,7 @@ mod imp {
         unsafe {
             let service = SMAppService::mainAppService();
             let result = if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() };
-            if service.status() == SMAppServiceStatus::RequiresApproval {
+            if on && service.status() == SMAppServiceStatus::RequiresApproval {
                 // Turned off in System Settings: only the user can turn it back on there.
                 SMAppService::openSystemSettingsLoginItems();
             }

@@ -356,6 +356,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     s.save_pane_widths();
+    s.save_theme_if_rested(tx);
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
     let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx);
@@ -390,6 +391,26 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('r') {
         s.send(Command::Sync);
         return true;
+    }
+    // The board's keys: arrows walk the cards, Escape closes the detail. A text field has
+    // taken its own keys before these arrive; a dialog or Settings keeps them.
+    let on_board = !s.settings_open && s.agents.dialog.is_none() && ev.mods == rune::Mods::default();
+    if on_board {
+        let step = match ev.key {
+            rune::Key::Up => Some((0, -1)),
+            rune::Key::Down => Some((0, 1)),
+            rune::Key::Left => Some((-1, 0)),
+            rune::Key::Right => Some((1, 0)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = step {
+            return s.step_selection(dx, dy);
+        }
+        if ev.key == rune::Key::Escape && s.inspector.is_open() {
+            s.inspector.set_open(false);
+            s.sync_agent_focus();
+            return true;
+        }
     }
     // ⌘+ arrives as '=' (or '+' with Shift held).
     if ev.is_command('=') || ev.is_command('+') {
@@ -472,6 +493,15 @@ fn scene_board(s: &mut State) {
     s.now = view::FIXTURE_NOW;
     s.events = view::event_fixtures();
     s.calendar.last_ok = Some(1_795_780_040);
+}
+
+/// The first run's board: nothing from Jira yet, the first sync under way.
+fn scene_board_loading(s: &mut State) {
+    scene_board(s);
+    s.tickets.clear();
+    s.prs.clear();
+    s.jira = SourceStatus { syncing: true, ..SourceStatus::default() };
+    s.github = SourceStatus { syncing: true, ..SourceStatus::default() };
 }
 
 /// The board as one list, a section per column.
@@ -983,7 +1013,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("board-list", scene_board_list), ("detail", scene_detail), ("detail-list", scene_detail_list), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("start-agent-existing", scene_start_agent_existing), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question)],
+        scenes: &[("board", scene_board), ("board-list", scene_board_list), ("board-loading", scene_board_loading), ("detail", scene_detail), ("detail-list", scene_detail_list), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("start-agent-existing", scene_start_agent_existing), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1030,6 +1060,29 @@ mod tests {
         let mut rt = Runtime::new(s, view::view, (1480.0, 880.0), env);
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn arrows_walk_the_board_and_escape_closes_the_detail() {
+        let mut s = init();
+        scene_board(&mut s);
+        let order = s.walk_order();
+        assert!(order.len() > 1, "cards in more than one column");
+        assert!(s.step_selection(0, 1));
+        assert_eq!(s.selected.as_deref(), Some(order[0][0].as_str()), "the first card");
+        assert!(s.inspector.is_open());
+        s.step_selection(1, 0);
+        assert_eq!(s.selected.as_deref(), Some(order[1][0].as_str()), "the next column");
+        s.step_selection(-1, 0);
+        s.step_selection(-1, 0);
+        assert_eq!(s.selected.as_deref(), Some(order[0][0].as_str()), "clamped at the first column");
+        if order[0].len() > 1 {
+            s.step_selection(0, 1);
+            assert_eq!(s.selected.as_deref(), Some(order[0][1].as_str()));
+        }
+        let mut tx = rune::Tx::default();
+        assert!(on_key(&mut s, &rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() }, &mut tx));
+        assert!(!s.inspector.is_open());
     }
 
     #[test]
@@ -1225,8 +1278,13 @@ mod tests {
         assert_eq!(s.settings.theme.as_ref(), Some(&light), "Custom opens on the Light colours");
         assert_eq!(s.form.theme_hex[Role::Card.index()].text, light.card);
 
-        s.set_theme_color(Role::Accent, rune_kit::Hsv::from_hex("#ff0000").unwrap());
+        let mut tx = rune::Tx::default();
+        s.set_theme_color(Role::Accent, rune_kit::Hsv::from_hex("#ff0000").unwrap(), &mut tx);
         assert_eq!(s.settings.theme.as_ref().unwrap().accent, "#ff0000");
+        assert!(s.form.theme_unsaved.is_some(), "saved once the pickers rest");
+        s.form.theme_unsaved = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        s.save_theme_if_rested(&mut tx);
+        assert!(s.form.theme_unsaved.is_none());
 
         s.set_appearance(Appearance::Dark);
         assert_eq!(s.settings.look(), theme::Look::Dark);
@@ -1297,12 +1355,12 @@ mod tests {
     }
 
     #[test]
-    fn a_ticket_detail_pr_has_a_one_click_open_button() {
+    fn a_ticket_detail_pr_opens_in_one_click() {
         let mut rt = runtime(scene_detail);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        let (x, y) = rt.find("open-pr-lumen-labs/lumen#8985").expect("open button on the PR row");
+        let (x, y) = rt.find("detail-pr-lumen-labs/lumen#8985").expect("the PR's row, which opens it");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..10 {

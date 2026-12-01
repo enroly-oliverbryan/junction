@@ -33,3 +33,14 @@ pub fn http() -> reqwest::Client {
 pub fn http_streaming() -> reqwest::Client {
     reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).read_timeout(READ_TIMEOUT).build().unwrap_or_default()
 }
+
+/// A path (a branch name, a file path) for a URL: `/` stays, anything outside the unreserved set
+/// (a space, `#`, `?`, `%`, non-ASCII) is percent-encoded.
+pub fn url_path(path: &str) -> String {
+    path.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

@@ -76,7 +76,7 @@ fn open_now(t: &Target, editor: Option<&str>) -> Result<(), String> {
     let path = t.path.to_string_lossy();
     // VS Code and Cursor take a line in their URL scheme (`vscode://file/<path>:<line>:<col>`).
     if let (Some(scheme @ ("vscode" | "cursor")), Some(line)) = (editor, t.line) {
-        let url = format!("{scheme}://file{path}:{line}:{}", t.column.unwrap_or(1));
+        let url = format!("{scheme}://file{}:{line}:{}", crate::sources::url_path(&path), t.column.unwrap_or(1));
         return run("/usr/bin/open", &[&url]);
     }
     match editor.and_then(|id| APPS.iter().find(|a| a.id == id)) {
@@ -113,6 +113,12 @@ mod tests {
     fn live_editors() {
         let found = installed();
         println!("{:?}", found.iter().map(|id| (*id, label(id))).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn paths_are_encoded_for_editor_urls() {
+        assert_eq!(crate::sources::url_path("/Users/sam/work/lumen/src/a_b-c.rs"), "/Users/sam/work/lumen/src/a_b-c.rs");
+        assert_eq!(crate::sources::url_path("/Users/sam/My Repo/#1?.rs"), "/Users/sam/My%20Repo/%231%3F.rs");
     }
 
     #[test]

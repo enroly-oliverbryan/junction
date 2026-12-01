@@ -127,7 +127,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.settings.ready() || s.settings_open {
         return crate::setup::view(s, cx);
     }
-    // Dark mode only (PLAN.md).
     let look = s.settings.look();
     let k = crate::theme::kit(&look);
     crate::chat::sync_theme(&look, &k);
@@ -142,10 +141,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
                 r.child(column(s, col_, &cards, &k))
             }),
-        BoardLayout::List => columns.into_iter().fold(
-            col().key("board").w_full().h_full().gap(14.0).padding(16.0).scroll(ScrollSpec { stick_bottom: false }),
-            |l, (col_, cards)| l.child(list_section(s, col_, &cards, &k)),
-        ),
+        BoardLayout::List => {
+            let mut list = col().key("board").w_full().h_full().gap(14.0).padding(16.0).scroll(ScrollSpec { stick_bottom: false });
+            if first_sync(s) {
+                list = list.child(loading("Loading", &k));
+            }
+            columns.into_iter().fold(list, |l, (col_, cards)| l.child(list_section(s, col_, &cards, &k)))
+        }
     };
     let mut layer = Vec::new();
     // The widget floats over the board's bottom-left corner; the board scrolls under it.
@@ -483,6 +485,56 @@ fn clock_of(unix: i64) -> String {
     Local.timestamp_opt(unix, 0).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
 }
 
+impl State {
+    /// The board's tickets as the arrow keys walk them: a list of keys per column (columns
+    /// layout), or one list in order with folded sections left out (list layout).
+    pub(crate) fn walk_order(&self) -> Vec<Vec<String>> {
+        let sessions = self.board_sessions();
+        let columns = board(&self.tickets, &self.prs, &sessions, self.show_others, &self.settings.columns);
+        let keys = |cards: &[Card]| cards.iter().map(|c| c.ticket.key.clone()).collect::<Vec<_>>();
+        match self.settings.board {
+            BoardLayout::Columns => columns.iter().map(|(_, cards)| keys(cards)).filter(|k| !k.is_empty()).collect(),
+            BoardLayout::List => vec![columns.iter().filter(|(c, _)| !self.folded.contains(c)).flat_map(|(_, cards)| keys(cards)).collect()],
+        }
+    }
+
+    /// Moves the selection a card along (`dy`) or a column across (`dx`), opening its detail.
+    /// With nothing shown, any arrow shows the first card.
+    pub fn step_selection(&mut self, dx: i32, dy: i32) -> bool {
+        let order = self.walk_order();
+        let current = self.selected.as_deref().filter(|_| self.inspector.is_open());
+        let at = current.and_then(|key| order.iter().enumerate().find_map(|(c, keys)| keys.iter().position(|k| k == key).map(|r| (c, r))));
+        let next = match at {
+            None => order.first().and_then(|keys| keys.first()),
+            Some((c, r)) => {
+                let c = (c as i32 + dx).clamp(0, order.len() as i32 - 1) as usize;
+                let keys = &order[c];
+                let r = if dx != 0 { r.min(keys.len() - 1) } else { (r as i32 + dy).clamp(0, keys.len() as i32 - 1) as usize };
+                keys.get(r)
+            }
+        };
+        let Some(key) = next.cloned() else { return false };
+        if current != Some(key.as_str()) {
+            self.select(&key);
+        }
+        true
+    }
+}
+
+/// A sync this many seconds old shows as stale.
+const STALE_AFTER: i64 = 60 * 60;
+
+/// When a sync was: "14:05" today, "Mon 14:05" this week, "3 Nov 14:05" before.
+fn synced_at(unix: i64, now: i64) -> String {
+    let (Some(at), Some(today)) = (Local.timestamp_opt(unix, 0).single(), Local.timestamp_opt(now, 0).single()) else { return String::new() };
+    let days = (today.date_naive() - at.date_naive()).num_days();
+    match days {
+        0 => at.format("%H:%M").to_string(),
+        1..=6 => at.format("%a %H:%M").to_string(),
+        _ => at.format("%-d %b %H:%M").to_string(),
+    }
+}
+
 /// "14:00–14:30".
 fn time_range(e: &CalEvent) -> String {
     format!("{}–{}", clock_of(e.start), clock_of(e.end))
@@ -497,7 +549,9 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     for (src, st) in [(Source::GitHub, &s.github), (Source::Jira, &s.jira)] {
         if let Some(err) = &st.error {
             let red = red(k);
-            status = status.child(text(format!("{}: {err}", src.name())).font(k.ty.small).color(red).truncate().max_w(360.0));
+            let line = format!("{}: {err}", src.name());
+            // Truncated here; the whole of it on hover.
+            status = status.child(text(line.clone()).font(k.ty.small).color(red).truncate().max_w(360.0).key(format!("{}-error", src.store_key())).help(line));
         }
     }
     if s.jira.signing_in {
@@ -508,8 +562,26 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     }
     // The older of the two, so the time never claims a source is fresher than it is.
     if let Some(at) = [s.jira.last_ok, s.github.last_ok].into_iter().flatten().min() {
-        status = status
-            .child(text(format!("Synced {}", clock_of(at))).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+        // A day or more old, it says so: the board is showing the cache.
+        let stale = s.now - at >= STALE_AFTER;
+        let color = if stale { amber(k) } else { c.text_faint };
+        let mut each: Vec<String> = Vec::new();
+        for (src, st) in [(Source::Jira, &s.jira), (Source::GitHub, &s.github), (Source::Calendar, &s.calendar)] {
+            if src != Source::Calendar || s.settings.calendar {
+                let when = st.last_ok.map_or_else(|| "not yet".to_owned(), |t| synced_at(t, s.now));
+                each.push(format!("{}: {when}", src.name()));
+            }
+        }
+        status = status.child(
+            text(format!("Synced {}", synced_at(at, s.now)))
+                .font(k.ty.small)
+                .color(color)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .key("synced-at")
+                .help(each.join("\n")),
+        );
     }
     if busy {
         status = status.child(Spinner::new().size(14.0).build(k));
@@ -559,13 +631,13 @@ fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
         .center_y()
         .justify_between()
         .px(4.0)
-        .child(text(col_.title()).font(k.ty.ui_medium).color(c.text_base))
+        .child(text(col_.title()).font(k.ty.ui_medium).color(c.text_base).role("heading"))
         .child(text(cards.len().to_string()).font(k.ty.small).color(c.text_faint));
 
     let mut list =
         col().key(format!("{}-list", col_.key())).w_full().grow(1.0).shrink().gap(8.0).scroll(ScrollSpec { stick_bottom: false });
     if cards.is_empty() {
-        list = list.child(empty(empty_text(col_), k));
+        list = list.child(if first_sync(s) { loading("Loading", k) } else { empty(empty_text(col_), k) });
     }
     for card in cards {
         let selected = s.shows_selected(&card.ticket.key);
@@ -580,6 +652,18 @@ fn empty_text(col_: Column) -> &'static str {
         Column::Release => "Nothing awaiting release",
         _ => "Nothing here",
     }
+}
+
+/// Nothing has come from Jira yet and nothing's wrong: the board is loading, not empty.
+fn first_sync(s: &State) -> bool {
+    s.tickets.is_empty() && s.jira.last_ok.is_none() && s.jira.error.is_none() && !s.jira.needs_sign_in
+}
+
+/// A spinner and what's under way, in an empty column's place.
+pub(crate) fn loading(msg: &str, k: &Kit) -> El {
+    row().w_full().py(18.0).gap(8.0).center().radius(k.radius.md).border(1.0, k.c.border_muted).child(Spinner::new().size(14.0).build(k)).child(
+        text(msg.to_owned()).font(k.ty.small).color(k.c.text_faint),
+    )
 }
 
 fn empty(msg: &str, k: &Kit) -> El {
@@ -973,60 +1057,21 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k))
         .child(type_field(t.issue_type.as_deref(), k))
         .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
-        .child(field("Updated", t.updated.as_deref().map(relative).unwrap_or_else(|| "-".into()), k));
+        .child(field("Updated", t.updated.as_deref().map(|u| relative(u, s.now)).unwrap_or_else(|| "-".into()), k));
     let mut actions = row().gap(8.0).child(open_button("Open in Jira", &t.url, "open-in-jira", k));
     if s.settings.opencode {
         actions = actions.child(crate::agent::start_button(&t.key, k));
     }
     pane = pane.child(actions);
-    if let Some(envs) = feature_env_links(&feature_envs(s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key))), k) {
+    let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
+    if let Some(envs) = feature_env_links(&feature_envs(prs.iter().copied()), k) {
         pane = pane.child(envs);
     }
     if let Some(agents) = crate::agent::sessions(s, &t.key, k) {
         pane = pane.child(agents);
     }
-
-
-    let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
     if !prs.is_empty() {
-        let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint));
-        for pr in prs {
-            let url = pr.url.clone();
-            let row_url = pr.url.clone();
-            let open = IconButton::new(&OPEN_EXTERNAL)
-                .variant(IconButtonVariant::GhostMuted)
-                .label(format!("Open #{} on GitHub", pr.number))
-                .help("Open on GitHub")
-                .on_press_tx(move |_: &mut State, tx| {
-                    let _ = tx.open_url(&url);
-                })
-                .build(k)
-                .key(format!("open-pr-{}", pr.id));
-            let info = col()
-                .grow(1.0)
-                .shrink()
-                .w(0.0)
-                .gap(4.0)
-                .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                .child(env_and_state(pr, k));
-            let row_ = row()
-                .key(format!("detail-pr-{}", pr.id))
-                .role("button")
-                .label(format!("#{} {}", pr.number, pr.title))
-                .w_full()
-                .items_start()
-                .padding(8.0)
-                .gap(6.0)
-                .radius(k.radius.sm)
-                .border(1.0, c.border_muted)
-                .child(info)
-                .child(open)
-                .on_press_tx(move |_: &mut State, tx| {
-                    let _ = tx.open_url(&row_url);
-                });
-            list = list.child(k.interactive(row_));
-        }
-        pane = pane.child(list);
+        pane = pane.child(detail_prs(&prs, k));
     }
     if let Some(md) = &t.description {
         let body = Markdown::new(md.as_str())
@@ -1042,9 +1087,45 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     pane
 }
 
-fn relative(rfc3339: &str) -> String {
+/// The ticket's pull requests in its detail: a row each that opens it on GitHub.
+fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
+    let c = &k.c;
+    let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint).role("heading"));
+    for pr in prs {
+        let url = pr.url.clone();
+        let info = col()
+            .grow(1.0)
+            .shrink()
+            .w(0.0)
+            .gap(4.0)
+            .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+            .child(env_and_state(pr, k));
+        // The row is the one control: an icon says where it goes.
+        let row_ = row()
+            .key(format!("detail-pr-{}", pr.id))
+            .role("link")
+            .label(format!("Open #{} {} on GitHub", pr.number, pr.title))
+            .help("Open on GitHub")
+            .w_full()
+            .items_start()
+            .padding(8.0)
+            .gap(6.0)
+            .radius(k.radius.sm)
+            .border(1.0, c.border_muted)
+            .child(info)
+            .child(icon(&OPEN_EXTERNAL, 14.0).color(c.text_faint).a11y_hidden())
+            .on_press_tx(move |_: &mut State, tx| {
+                let _ = tx.open_url(&url);
+            });
+        list = list.child(k.interactive(row_));
+    }
+    list
+}
+
+/// How long ago `rfc3339` was, from `now` (Unix seconds).
+fn relative(rfc3339: &str, now: i64) -> String {
     let Ok(t) = DateTime::parse_from_rfc3339(rfc3339) else { return rfc3339.to_string() };
-    let mins = (Utc::now() - t.with_timezone(&Utc)).num_minutes();
+    let mins = (now - t.with_timezone(&Utc).timestamp()) / 60;
     match mins {
         m if m < 1 => "just now".into(),
         m if m < 60 => format!("{m}m ago"),
