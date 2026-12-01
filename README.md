@@ -35,8 +35,12 @@ On first launch Junction shows setup:
 Everything can be changed later in Settings (⌘,), which also has the theme and which column each
 Jira status goes in.
 
-Run `scripts/install-app` again after pulling to rebuild; it replaces the installed app and
-relaunches it if it's running. Turn on launch at login from the app menu: Junction > Open at Login.
+After that, Junction updates itself: it checks your checkout's `origin/master` every 30 minutes,
+builds new commits in the background, and the toolbar offers **Restart to update** once the build
+is ready. Restarting reopens the ticket and chat you had open, draft included. Agents working on
+Junction itself offer their changes the same way (see [Updates](#updates)). `scripts/install-app`
+still builds and installs by hand, relaunching a running copy. Turn on launch at login from the
+app menu: Junction > Open at Login.
 
 Without the signing identity the app is signed ad hoc, and macOS sees every rebuild as a new app.
 Sign-ins are kept in your Keychain through Apple's `security` tool (as `gh` keeps its tokens), so
@@ -109,6 +113,25 @@ resets.
 
 ![Usage limits](docs/screenshots/usage.png)
 
+### Updates
+
+Junction builds its own updates while you work and installs one when you press Restart. Two
+sources:
+
+- **master**: a check (every 30 minutes, or Junction > Check for Updates…) fetches
+  `origin/master` and lists the commits the running build doesn't have. Junction builds them in a
+  worktree of its own, so your checkouts are never touched.
+- **An agent's changes**: an agent working in a Junction checkout calls the `junction` MCP's
+  `install_build` when a change is done, and Junction builds that folder as it is, uncommitted
+  changes included.
+
+Builds share one target directory in `~/Library/Caches/Junction`, so after the first they're
+incremental. Restart hands the build to `scripts/install-app --staged`, which swaps the app
+bundle, opens the new build, and puts the old one back if the new one doesn't start. Agents keep
+running through it: they run in the OpenCode service, not in Junction.
+
+![An agent's build ready to restart onto](docs/screenshots/update-ready.png)
+
 ### Settings and themes
 
 Connections for Jira, GitHub, Google Calendar, OpenCode and usage limits; which models agents can
@@ -145,7 +168,7 @@ The screenshots in `docs/screenshots` are Junction's headless scenes, rendered f
 
 ```sh
 cargo build
-for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits usage connections light agent-custom; do
+for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits usage update-ready connections light agent-custom; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
 ```

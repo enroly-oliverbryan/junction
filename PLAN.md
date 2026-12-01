@@ -129,7 +129,7 @@ A global hotkey opened a note box at the cursor, and notes were listed in the si
 Make Junction usable by other Enroly engineers. Decisions:
 
 - **Audience:** Enroly colleagues first (same Jira site, GitHub org, Google Workspace). Enroly values stay as defaults; account-specific values become settings. Other companies are out of scope.
-- **Distribution:** build from source (`scripts/create-signing-identity` + `scripts/install-app`). No notarized DMG, no Apple Developer account.
+- **Distribution:** build from source (`scripts/create-signing-identity` + `scripts/install-app`). No notarized DMG, no Apple Developer account. After that, Junction updates itself from the checkout's `origin/master`, and agents working on Junction offer their changes as updates (`install_build`); see `update.rs`.
 - **Configuration:** in-app onboarding plus a Settings window. No `.env`, no config file.
 - **Required integrations:** Jira and GitHub. Calendar and OpenCode are optional and the UI hides them when not connected.
 - **Google OAuth:** each user brings their own Desktop OAuth client, set up through in-app instructions.
