@@ -72,7 +72,9 @@ Start agent.
 ### Start an agent on a ticket
 
 Pick a checkout, a model and optionally a fresh worktree, add notes, and Junction starts an
-OpenCode session that reads the ticket and the codebase and comes up with a plan.
+OpenCode session that reads the ticket and the codebase and comes up with a plan. Or connect a
+session you already started elsewhere: Connect existing lists OpenCode's sessions, the ones
+naming the ticket first, and the one you pick shows under the ticket from then on.
 
 ![The Start agent dialog](docs/screenshots/start-agent.png)
 

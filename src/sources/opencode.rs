@@ -10,7 +10,7 @@ use opencode_kit::client::{Prompt, Server, default_server, message_id, session_i
 use opencode_kit::local_service::read_local_service;
 use opencode_kit::servers::probe::{self, HttpBase, RequestError};
 
-use opencode_kit::model::ModelRef;
+use opencode_kit::model::{ModelRef, SessionInfo, parse_sessions};
 use serde_json::Value;
 
 use crate::model::{AgentSession, Ticket};
@@ -251,6 +251,61 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
     Ok(Created { server, session, prompt })
 }
 
+/// The service's sessions someone could connect to a ticket: top-level and not archived, most
+/// recently updated first. Blocking.
+pub fn sessions() -> Result<Vec<SessionInfo>, String> {
+    let (server, _) = connect()?;
+    let v = server.get("/api/session?limit=200&order=desc").map_err(|e| format!("listing sessions: {e}"))?;
+    let mut list: Vec<SessionInfo> = parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && s.archived.is_none()).collect();
+    list.sort_by(|a, b| b.updated.cmp(&a.updated));
+    Ok(list)
+}
+
+/// What "Connect existing session" asks for.
+#[derive(Clone, Debug)]
+pub struct ConnectRequest {
+    pub ticket_key: String,
+    pub session: SessionInfo,
+    /// Settings' checkouts, to name the one the session works in.
+    pub checkouts: Vec<Checkout>,
+}
+
+/// A session made elsewhere, as Junction records it under a ticket: on this service, in the
+/// checkout (or a worktree of it) its folder belongs to. Blocking.
+pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> {
+    let (_, service) = connect()?;
+    let s = &req.session;
+    let (checkout, worktree) = checkout_of(&s.directory, &req.checkouts);
+    let title = if s.title.trim().is_empty() { format!("{}: session {}", req.ticket_key, s.id) } else { s.title.clone() };
+    Ok(AgentSession {
+        id: s.id.clone(),
+        ticket_key: req.ticket_key.clone(),
+        service,
+        checkout,
+        directory: s.directory.clone(),
+        worktree,
+        title,
+        created_at: now,
+        sent: true,
+        error: None,
+    })
+}
+
+/// The checkout a folder is, is in, or is a worktree of (a worktree's `.git` is a file naming
+/// its main repository's `.git/worktrees/<name>`), and whether it's a worktree. A folder no
+/// checkout claims goes by its own name.
+fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
+    use std::path::Path;
+    let gitdir = std::fs::read_to_string(Path::new(directory).join(".git")).ok();
+    let main = gitdir.as_deref().and_then(|t| t.trim().strip_prefix("gitdir:")).and_then(|g| g.trim().split("/.git/worktrees/").next()).map(str::to_owned);
+    let worktree = main.is_some();
+    let root = main.unwrap_or_else(|| directory.to_owned());
+    let root = Path::new(&root);
+    let found = checkouts.iter().find(|c| Path::new(&c.path) == root).or_else(|| checkouts.iter().find(|c| root.starts_with(&c.path)));
+    let name = found.map(|c| c.name.clone()).unwrap_or_else(|| root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| directory.to_owned()));
+    (name, worktree)
+}
+
 /// Sends a session's first prompt. Sending it again uses the same message id.
 pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Result<(), String> {
     let p = Prompt { id: Some(prompt.message_id.clone()), text: prompt.text.clone(), ..Prompt::default() };
@@ -383,6 +438,23 @@ mod tests {
         assert!(p.contains("You're in the cas-shield checkout at /w/cas-shield."));
         assert!(p.contains("(No description.)"));
         assert!(!p.contains("My notes"));
+    }
+
+    #[test]
+    fn an_existing_sessions_folder_names_its_checkout() {
+        let root = std::env::temp_dir().join(format!("junction-checkout-of-{}", std::process::id()));
+        let (main, wt, other) = (root.join("lumen"), root.join("wt/brave-otter"), root.join("elsewhere"));
+        for d in [&main, &wt, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(wt.join(".git"), format!("gitdir: {}/.git/worktrees/brave-otter\n", main.display())).unwrap();
+        let checkouts = [Checkout { name: "lumen".into(), path: main.display().to_string() }];
+        let of = |p: &std::path::Path| checkout_of(&p.display().to_string(), &checkouts);
+        assert_eq!(of(&main), ("lumen".into(), false));
+        assert_eq!(of(&main.join("packages/tags")), ("lumen".into(), false), "a folder inside a checkout");
+        assert_eq!(of(&wt), ("lumen".into(), true), "a worktree of a checkout");
+        assert_eq!(of(&other), ("elsewhere".into(), false), "no checkout: the folder's own name");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

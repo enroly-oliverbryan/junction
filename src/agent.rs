@@ -1,15 +1,16 @@
-//! Starting OpenCode agents from a ticket: the Start agent dialog (checkout, worktree, notes),
-//! and the ticket's agent sessions in its detail pane. The sync worker does the work
+//! Starting OpenCode agents from a ticket: the Start agent dialog (checkout, worktree, notes, or
+//! an existing session to connect instead), and the ticket's agent sessions in its detail pane. The sync worker does the work
 //! (`sync::Command::StartAgent`); see `sources::opencode`.
 
-use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Dialog, Field, Kit, Select, Spinner, Switch, TextArea};
+use opencode_kit::model::SessionInfo;
+use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune_kit::{Dialog, Field, Kit, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
 
 use crate::State;
 use crate::model::AgentSession;
 use crate::setup::SettingsTab;
 use crate::settings::ModelChoice;
-use crate::sources::opencode::{Models, StartRequest};
+use crate::sources::opencode::{ConnectRequest, Models, StartRequest};
 use crate::sync::Command;
 use crate::view::{button, red};
 
@@ -25,6 +26,9 @@ pub struct Agents {
     pub dialog: Option<StartDialog>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
+    /// The service's sessions, as last listed for Connect existing (each switch to it asks
+    /// again). None until it answered.
+    pub service_sessions: Option<Result<Vec<SessionInfo>, String>>,
     /// Live status, requests, the focused transcript and their controls (`agent_live`).
     pub live: crate::agent_live::AgentLive,
     /// The session the delete confirmation asks about.
@@ -54,9 +58,31 @@ impl Agents {
     }
 }
 
+/// Whether the dialog starts a new session or connects one made elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartMode {
+    New,
+    Existing,
+}
+
+impl StartMode {
+    pub const ALL: [StartMode; 2] = [StartMode::New, StartMode::Existing];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StartMode::New => "New session",
+            StartMode::Existing => "Connect existing",
+        }
+    }
+}
+
 /// The Start agent dialog's choices.
 pub struct StartDialog {
     pub ticket_key: String,
+    pub mode: StartMode,
+    /// Connect existing: the filter over the service's sessions, and the session picked.
+    pub search: TextEdit,
+    pub picked: Option<String>,
     /// The chosen checkout's path.
     pub checkout: Option<String>,
     pub worktree: bool,
@@ -81,8 +107,64 @@ impl State {
         let checkout = self.settings.checkouts.first().map(|c| c.path.clone());
         let worktree = self.settings.agent_worktree;
         let model = self.default_model();
-        self.agents.dialog = Some(StartDialog { ticket_key: ticket_key.to_owned(), checkout, worktree, model, notes: TextEdit::new(""), open_menu: None });
+        self.agents.dialog = Some(StartDialog {
+            ticket_key: ticket_key.to_owned(),
+            mode: StartMode::New,
+            search: TextEdit::new(""),
+            picked: None,
+            checkout,
+            worktree,
+            model,
+            notes: TextEdit::new(""),
+            open_menu: None,
+        });
         self.send(Command::ListModels);
+    }
+
+    /// Switches the dialog between a new session and connecting one; Connect existing lists the
+    /// service's sessions afresh.
+    fn set_start_mode(&mut self, mode: StartMode) {
+        let Some(d) = &mut self.agents.dialog else { return };
+        if d.mode == mode {
+            return;
+        }
+        d.mode = mode;
+        d.open_menu = None;
+        if mode == StartMode::Existing {
+            self.agents.service_sessions = None;
+            self.send(Command::ListSessions);
+        }
+    }
+
+    /// The sessions Connect existing offers for `d`: the service's, less those Junction already
+    /// records (under any ticket), ones naming the ticket first, then by last update, filtered by
+    /// the search's words over title and folder.
+    pub(crate) fn connectable(&self, d: &StartDialog) -> Vec<&SessionInfo> {
+        let Some(Ok(all)) = &self.agents.service_sessions else { return Vec::new() };
+        let words: Vec<String> = d.search.text.split_whitespace().map(str::to_lowercase).collect();
+        let key = d.ticket_key.to_lowercase();
+        let mut list: Vec<&SessionInfo> = all
+            .iter()
+            .filter(|x| !self.agents.sessions.iter().any(|a| a.id == x.id))
+            .filter(|x| {
+                let hay = format!("{} {}", x.title, x.directory).to_lowercase();
+                words.iter().all(|w| hay.contains(w))
+            })
+            .collect();
+        // Stable: within each group the service's order (last updated first) holds.
+        list.sort_by_key(|x| !x.title.to_lowercase().contains(&key));
+        list
+    }
+
+    /// Records the picked session under the dialog's ticket and closes it.
+    pub fn connect_agent(&mut self) {
+        let Some(d) = &self.agents.dialog else { return };
+        let Some(session) = d.picked.as_deref().and_then(|id| self.connectable(d).into_iter().find(|x| x.id == id)).cloned() else { return };
+        let ticket_key = d.ticket_key.clone();
+        self.agents.dialog = None;
+        self.agents.start_errors.retain(|(k, _)| *k != ticket_key);
+        let req = ConnectRequest { ticket_key, session, checkouts: self.settings.checkouts.clone() };
+        self.send(Command::ConnectAgent(Box::new(req)));
     }
 
     fn default_model(&self) -> Option<ModelChoice> {
@@ -322,12 +404,28 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let dialog = Dialog::new("start-agent", format!("Start an agent on {}", d.ticket_key)).description(summary).width(520.0).fit().open(true).on_close(close);
     let mut menus = Vec::new();
 
-    let body = if s.settings.checkouts.is_empty() {
+    let mode = SegmentedControl::new(&StartMode::ALL.map(StartMode::label), StartMode::ALL.iter().position(|m| *m == d.mode))
+        .label("Session")
+        .fit()
+        .on_pick(|s: &mut State, i, _| s.set_start_mode(StartMode::ALL[i]))
+        .build(k)
+        .key("start-mode");
+    let fields = match d.mode {
+        StartMode::New => new_fields(s, d, k, &mut menus),
+        StartMode::Existing => existing_fields(s, d, k),
+    };
+    let body = col().w_full().gap(14.0).padding(16.0).pt(0.0).child(mode).child(fields);
+    dialog.child(body).build(k, layer);
+    layer.extend(menus);
+}
+
+/// New session: checkout, model, worktree and notes, or where to add checkouts when there are none.
+fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
+    let close = |s: &mut State| s.agents.dialog = None;
+    if s.settings.checkouts.is_empty() {
         col()
             .w_full()
             .gap(14.0)
-            .padding(16.0)
-            .pt(0.0)
             .child(text("Agents work in a local checkout. Add the ones you use in Settings, under OpenCode.").font(k.ty.ui).color(k.c.text_muted).wrap())
             .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), button("Add checkouts").on_press(|s: &mut State| s.checkouts_in_settings()).build(k).key("start-add-checkouts")]))
     } else {
@@ -348,8 +446,8 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     d.checkout = path;
                 }
             })
-            .build(k, &mut menus);
-        let model = model_field(s, d, k, &mut menus);
+            .build(k, menus);
+        let model = model_field(s, d, k, menus);
         let worktree = Switch::new(d.worktree)
             .label("Work in a new worktree")
             .on_toggle(|s: &mut State| {
@@ -372,16 +470,102 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
         col()
             .w_full()
             .gap(14.0)
-            .padding(16.0)
-            .pt(0.0)
             .child(Field::new().label("Checkout").control(picker).suffix(path).build(k))
             .child(model)
             .child(Field::new().label("Worktree").control(worktree).suffix("A fresh worktree of the checkout, so the checkout itself is left as it is.").build(k))
             .child(Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way.").build(k))
             .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
+    }
+}
+
+/// Connect existing: the service's sessions to pick from, filtered by a search.
+fn existing_fields(s: &State, d: &StartDialog, k: &Kit) -> El {
+    let c = &k.c;
+    let close = |s: &mut State| s.agents.dialog = None;
+    let search = TextInput::new(&d.search)
+        .label("Search sessions")
+        .placeholder("Search by title or folder")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").search)
+        .on_submit(|s: &mut State, _| s.connect_agent())
+        .build(k)
+        .key("connect-search");
+    let message = |m: String, color: Color| el_msg(m, color, k);
+    let list: El = match &s.agents.service_sessions {
+        None => row().gap(8.0).center_y().py(12.0).child(Spinner::new().size(14.0).build(k)).child(text("Listing sessions").font(k.ty.ui).color(c.text_muted)),
+        Some(Err(e)) => message(format!("Couldn't list sessions: {e}"), red(k)),
+        Some(Ok(_)) => {
+            let found = s.connectable(d);
+            if found.is_empty() {
+                let why = if d.search.text.trim().is_empty() { "No sessions to connect: Junction already has every one" } else { "No sessions match" };
+                message(why.to_owned(), c.text_faint)
+            } else {
+                found.into_iter().fold(
+                    col().key("connect-sessions").w_full().max_h(280.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false }),
+                    |l, x| l.child(connect_row(x, d.picked.as_deref() == Some(x.id.as_str()), &d.ticket_key, s.now, k)),
+                )
+            }
+        }
     };
-    dialog.child(body).build(k, layer);
-    layer.extend(menus);
+    let picked = d.picked.is_some() && s.connectable(d).iter().any(|x| Some(&x.id) == d.picked.as_ref());
+    let connect = button("Connect").disabled(!picked).on_press(|s: &mut State| s.connect_agent()).build(k).key("connect-go");
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(
+            Field::new()
+                .label("Session")
+                .control(col().w_full().gap(8.0).child(search).child(list))
+                .suffix(format!("Shows under {} from now on. Nothing is sent to it.", d.ticket_key))
+                .build(k),
+        )
+        .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), connect]))
+}
+
+fn el_msg(m: String, color: Color, k: &Kit) -> El {
+    row().w_full().py(12.0).child(text(m).font(k.ty.ui).color(color).wrap())
+}
+
+/// One of the service's sessions: its title, then its folder and when it was last updated.
+fn connect_row(x: &SessionInfo, picked: bool, ticket_key: &str, now: i64, k: &Kit) -> El {
+    let c = &k.c;
+    let title = if x.title.trim().is_empty() { "Untitled session".to_owned() } else { x.title.clone() };
+    let mut meta = folder_name(&x.directory);
+    if x.updated > 0 {
+        meta.push_str(&format!(" · {}", ago(now - x.updated / 1000)));
+    }
+    let names_ticket = x.title.to_lowercase().contains(&ticket_key.to_lowercase());
+    let id = x.id.clone();
+    let row_ = col()
+        .key(format!("connect-{}", x.id))
+        .role("radio")
+        .label(title.clone())
+        .checked(picked)
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(2.0)
+        .radius(k.radius.sm)
+        .fill(if picked { c.layer_02 } else { Color::TRANSPARENT })
+        .border(1.0, if picked { c.border_focus } else { Color::TRANSPARENT })
+        .child(text(title).font(k.ty.ui).color(if names_ticket || picked { c.text_base } else { c.text_muted }).truncate())
+        .child(text(meta).font(k.ty.small).color(c.text_faint).truncate())
+        .on_press(move |s: &mut State| {
+            if let Some(d) = &mut s.agents.dialog {
+                d.picked = Some(id.clone());
+            }
+        });
+    k.interactive(row_)
+}
+
+/// "3m ago", "5h ago", "2d ago".
+fn ago(secs: i64) -> String {
+    match secs / 60 {
+        m if m < 1 => "just now".into(),
+        m if m < 60 => format!("{m}m ago"),
+        m if m < 60 * 24 => format!("{}h ago", m / 60),
+        m => format!("{}d ago", m / (60 * 24)),
+    }
 }
 
 fn toggle_menu(s: &mut State, menu: &'static str) {
@@ -617,6 +801,35 @@ mod tests {
         s.open_start_agent("LUM-268");
         s.start_agent();
         assert!(s.agents.start_errors.is_empty(), "starting again clears it");
+    }
+
+    #[test]
+    fn connect_existing_lists_unrecorded_sessions_ticket_first_and_records_the_pick() {
+        let mut s = crate::init();
+        crate::scene_start_agent_existing(&mut s);
+        let d = s.agents.dialog.as_ref().unwrap();
+        let ids: Vec<&str> = s.connectable(d).iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["ses_s2", "ses_s1", "ses_s3", "ses_s4"], "the ticket's first, ses_t2 already recorded");
+
+        s.agents.dialog.as_mut().unwrap().search = TextEdit::new("lumen-docs");
+        let d = s.agents.dialog.as_ref().unwrap();
+        assert_eq!(s.connectable(d).iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["ses_s3"], "the search matches folders too");
+        s.connect_agent();
+        assert!(s.agents.dialog.is_some(), "the pick (ses_s2) is filtered out: nothing to connect");
+
+        s.agents.dialog.as_mut().unwrap().search = TextEdit::new("");
+        s.connect_agent();
+        assert!(s.agents.dialog.is_none());
+    }
+
+    #[test]
+    fn switching_to_connect_existing_lists_the_sessions_afresh() {
+        let mut s = state();
+        s.open_start_agent("LUM-268");
+        s.agents.service_sessions = Some(Ok(vec![]));
+        s.set_start_mode(StartMode::Existing);
+        assert!(s.agents.service_sessions.is_none(), "listing again");
+        assert_eq!(s.agents.dialog.as_ref().unwrap().mode, StartMode::Existing);
     }
 
     #[test]

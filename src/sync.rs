@@ -55,6 +55,12 @@ pub enum Command {
     RecordFork(AgentSession),
     /// List the service's models (answered with `Event::Models`).
     ListModels,
+    /// List the service's sessions to connect one to a ticket (answered with
+    /// `Event::ServiceSessions`).
+    ListSessions,
+    /// Record a session made elsewhere under a ticket (answered with `Event::AgentSessions`, or
+    /// `Event::AgentStartFailed`).
+    ConnectAgent(Box<opencode::ConnectRequest>),
     /// Find the installed editors (answered with `Event::Editors`).
     DetectEditors,
     /// Read these providers' plan limits now (answered with `Event::Usage`, one each).
@@ -114,6 +120,7 @@ pub enum Event {
     /// Deleting this session failed; it's still there.
     AgentDeleteFailed { session: String, error: String },
     Models(Result<opencode::Models, String>),
+    ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
     Editors(Vec<&'static str>),
     /// A provider's plan limits, or why they couldn't be read.
@@ -242,6 +249,7 @@ impl Worker {
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DeleteAgent(id)) => self.agent_thread(move |store, emit| delete_agent(store, emit, &id)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
+                    Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
                         let (out, wake) = (self.out.clone(), self.wake.clone());
@@ -261,6 +269,10 @@ impl Worker {
                     Some(Command::ListModels) => {
                         let models = tokio::task::spawn_blocking(opencode::models).await.unwrap_or_else(|e| Err(format!("listing models: {e}")));
                         self.send(Event::Models(models));
+                    }
+                    Some(Command::ListSessions) => {
+                        let list = tokio::task::spawn_blocking(opencode::sessions).await.unwrap_or_else(|e| Err(format!("listing sessions: {e}")));
+                        self.send(Event::ServiceSessions(list));
                     }
                     Some(Command::Settings(next)) => {
                         let prev = std::mem::replace(&mut self.settings, next);
@@ -598,12 +610,34 @@ fn record_fork(store: Result<Store, String>, emit: &dyn Fn(Event), session: &Age
         Ok(s) => s,
         Err(e) => return eprintln!("junction: recording a fork: {e}"),
     };
-    let none = crate::store::FirstPrompt { text: String::new(), message_id: String::new() };
-    let recorded = store.add_agent_session(session, &none).and_then(|()| store.first_prompt_result(&session.id, None, session.created_at));
-    if let Err(e) = recorded {
+    if let Err(e) = record_sent(&store, session) {
         eprintln!("junction: recording a fork: {e}");
     }
     emit_sessions(&store, emit);
+}
+
+/// A session made elsewhere already has its prompts: it's recorded as sent, as a fork is.
+fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &opencode::ConnectRequest) {
+    let failed = |error: String| emit(Event::AgentStartFailed { ticket_key: req.ticket_key.clone(), error: format!("connecting {}: {error}", req.session.id) });
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    let session = match opencode::existing(req, chrono::Utc::now().timestamp()) {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    if let Err(e) = record_sent(&store, &session) {
+        return failed(format!("recording it: {e}"));
+    }
+    emit_sessions(&store, emit);
+}
+
+/// Records a session whose prompts don't come from Junction.
+fn record_sent(store: &Store, session: &AgentSession) -> rusqlite::Result<()> {
+    let none = crate::store::FirstPrompt { text: String::new(), message_id: String::new() };
+    store.add_agent_session(session, &none)?;
+    store.first_prompt_result(&session.id, None, session.created_at)
 }
 
 fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {

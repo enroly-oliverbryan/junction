@@ -201,6 +201,7 @@ impl State {
             Event::AgentStartFailed { ticket_key, error } => self.agent_start_failed(ticket_key, error),
             Event::AgentDeleteFailed { session, error } => self.agent_delete_failed(session, error),
             Event::Models(models) => self.got_models(models),
+            Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
@@ -628,6 +629,37 @@ fn scene_start_agent_models(s: &mut State) {
     }
 }
 
+/// The service's sessions for Connect existing: one naming LUM-268, a worktree's, one in
+/// another folder, and one Junction already records (ses_t2, on LUM-268).
+fn service_session_fixtures() -> Vec<opencode_kit::model::SessionInfo> {
+    let x = |id: &str, title: &str, dir: &str, mins: i64| opencode_kit::model::SessionInfo {
+        id: id.into(),
+        title: title.into(),
+        directory: dir.into(),
+        updated: (view::FIXTURE_NOW - mins * 60) * 1000,
+        ..Default::default()
+    };
+    vec![
+        x("ses_s1", "Why does bulk-apply ignore the archived flag?", "/Users/sam/work/lumen", 12),
+        x("ses_s2", "LUM-268 spike: archived tags in the tag query", "/Users/sam/work/worktrees/lumen/quiet-heron", 95),
+        x("ses_s3", "Draft the release notes for 4.12", "/Users/sam/work/lumen-docs", 300),
+        x("ses_t2", "LUM-268: Tag catalog: hide archived tags from the bulk-apply menu", "/Users/sam/work/lumen", 20),
+        x("ses_s4", "Tidy the storybook stories for tag chips", "/Users/sam/work/lumen", 60 * 26),
+    ]
+}
+
+/// The Start agent dialog's Connect existing mode, with a session picked.
+fn scene_start_agent_existing(s: &mut State) {
+    scene_opencode_detail(s);
+    agent_fixtures(s);
+    s.open_start_agent("LUM-268");
+    s.agents.service_sessions = Some(Ok(service_session_fixtures()));
+    if let Some(d) = &mut s.agents.dialog {
+        d.mode = agent::StartMode::Existing;
+        d.picked = Some("ses_s2".into());
+    }
+}
+
 /// The Start agent dialog with no checkouts yet.
 fn scene_start_agent_empty(s: &mut State) {
     scene_opencode_detail(s);
@@ -947,7 +979,7 @@ fn main() {
     let size = if live() { rune_mac::saved_size(WINDOW_NAME).unwrap_or(DEFAULT_SIZE) } else { DEFAULT_SIZE };
     let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let main_spec = AppSpec {
-        scenes: &[("board", scene_board), ("board-list", scene_board_list), ("detail", scene_detail), ("detail-list", scene_detail_list), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
+        scenes: &[("board", scene_board), ("board-list", scene_board_list), ("detail", scene_detail), ("detail-list", scene_detail_list), ("light", scene_light), ("custom", scene_custom), ("others", scene_others), ("meeting-now", scene_meeting_now), ("calendar-sign-in", scene_calendar_sign_in), ("sign-in", scene_sign_in), ("setup", scene_setup), ("settings", scene_settings), ("settings-models", scene_settings_models), ("usage", scene_usage), ("connections", scene_connections), ("opencode-down", scene_opencode_down), ("start-agent", scene_start_agent), ("start-agent-models", scene_start_agent_models), ("start-agent-empty", scene_start_agent_empty), ("start-agent-existing", scene_start_agent_existing), ("agents", scene_agents), ("agent-live", scene_agent_live), ("agent-chat", scene_agent_chat), ("agent-custom", scene_agent_custom), ("agent-suggestion", scene_agent_suggestion), ("agent-commits", scene_agent_commits), ("agent-commit", scene_agent_commit), ("agent-todos", scene_agent_todos), ("agent-find", scene_agent_find), ("agent-reverted", scene_agent_reverted), ("agent-jump", scene_agent_jump), ("agent-mentions", scene_agent_mentions), ("agent-commands", scene_agent_commands), ("agent-question", scene_agent_question), ("delete-agent", scene_delete_agent)],
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
