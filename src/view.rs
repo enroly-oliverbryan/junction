@@ -6,7 +6,7 @@
 use chrono::{DateTime, Local, TimeZone, Utc};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, Spinner, Switch, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, SegmentedMetrics, Spinner, Switch, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -673,7 +673,9 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
     // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
     // takes its content's width, so the row asks for more than any window and shrinks to fit.
-    // Icon-only segments: the layout's name is each one's tooltip and accessible name.
+    // Icon-only segments, kept tight: the layout's name is each one's tooltip and accessible name.
+    let mut tight = k.clone();
+    tight.metrics.segmented = Some(SegmentedMetrics { padding_x: 7.0, ..SegmentedMetrics::kit(k) });
     let mut layout = SegmentedControl::new(&BoardLayout::ALL.map(|_| ""), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
         .label("Board layout")
         .icons(&BoardLayout::ALL.map(|l| Some(layout_icon(l))));
@@ -683,10 +685,11 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     let layout = layout
         .fit()
         .on_pick(|s: &mut State, i, _| s.update_settings(|st| st.board = BoardLayout::ALL[i]))
-        .build(k)
+        .build(&tight)
         .key("board-layout");
+    // `pl` keeps the switch clear of the traffic lights.
     let leading =
-        row().w(10_000.0).shrink().min_w(0.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
+        row().w(10_000.0).shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
     let mut trailing = row().center_y().gap(10.0);
     if let Some(update) = crate::update::toolbar_button(s, k, layer) {
         trailing = trailing.child(update);
