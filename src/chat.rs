@@ -32,24 +32,54 @@ pub fn palette(k: &Kit) -> &'static Pal {
 /// The OpenCode theme a custom look registers as.
 const THEME_ID: &str = "junction";
 
-/// Paints the session view in Junction's look: Light and Dark are OpenCode's own theme, a custom
-/// theme is registered as an OpenCode theme made from Junction's kit (`theme_tokens`). Cheap to
-/// call every frame: it re-registers only when the look changes.
+/// The OpenCode theme Dark registers as: OpenCode's own with Junction's darker grounds.
+const DARK_THEME_ID: &str = "junction-dark";
+
+/// Paints the session view in Junction's look: Light is OpenCode's own theme, Dark is OpenCode's
+/// with Junction's darker grounds (`dark_tokens`), a custom theme is registered as an OpenCode
+/// theme made from Junction's kit (`theme_tokens`). Cheap to call every frame: it re-registers
+/// only when the look changes.
 pub fn sync_theme(look: &crate::theme::Look, k: &Kit) {
+    use crate::theme::Look;
     use std::sync::Mutex;
-    static LAST: Mutex<Option<crate::theme::Look>> = Mutex::new(None);
+    static LAST: Mutex<Option<Look>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_ref() != Some(look) {
-        if matches!(look, crate::theme::Look::Custom(_)) {
-            let tokens = theme_tokens(k);
-            session_view::themes::register(THEME_ID, "Junction", [tokens.clone(), tokens]);
+        match look {
+            Look::Custom(_) => {
+                let tokens = theme_tokens(k);
+                session_view::themes::register(THEME_ID, "Junction", [tokens.clone(), tokens]);
+            }
+            Look::Dark => session_view::themes::register(DARK_THEME_ID, "Junction Dark", [Default::default(), dark_tokens()]),
+            Look::Light => {}
         }
         *last = Some(look.clone());
     }
     drop(last);
     // Per thread in `opencode-ui`: set on the thread that draws, every time.
-    let id = if matches!(look, crate::theme::Look::Custom(_)) { THEME_ID } else { session_view::themes::DEFAULT };
+    let id = match look {
+        Look::Custom(_) => THEME_ID,
+        Look::Dark => DARK_THEME_ID,
+        Look::Light => session_view::themes::DEFAULT,
+    };
     session_view::themes::set_active(id);
+}
+
+/// OpenCode's dark grounds (deep #080808, base #161616, layers #242424 and #2e2e2e) moved onto
+/// Junction's Dark shades, so the chat sits in the pane as the board does. The higher layers and
+/// everything else stay OpenCode's.
+fn dark_tokens() -> serde_json::Map<String, serde_json::Value> {
+    use crate::theme::{dark_panel, dark_window};
+    let lift = |l: f32| rune::oklch(l, 0.0, 0.0);
+    [
+        ("background-bg-deep", dark_window()),
+        ("background-bg-base", dark_panel()),
+        ("background-bg-layer-01", lift(0.215)),
+        ("background-bg-layer-02", lift(0.25)),
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.to_owned(), serde_json::Value::String(color.hex())))
+    .collect()
 }
 
 /// OpenCode theme tokens from Junction's kit, whose palette names the same roles. What it leaves

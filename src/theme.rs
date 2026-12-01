@@ -1,10 +1,11 @@
-//! Themes: the kit the window builds from. Dark and Light are rune-kit's neutral kits; Custom is
+//! Themes: the kit the window builds from. Dark and Light are rune-kit's neutral kits, Dark with
+//! darker, untinted grounds (`dark_window`, `dark_panel`); Custom is
 //! five colours from the theme maker in Settings: three background shades (window, panel, card),
 //! text and accent. `Kit::from_palette` derives the rest from the panel, text and accent, then
 //! the window and card shades replace the ones it would derive. Focus rings are the accent in
 //! every theme.
 
-use rune::Color;
+use rune::{Color, oklch};
 use rune_kit::{Hsv, Kit, PaletteFocus, PaletteSeed};
 use serde::{Deserialize, Serialize};
 
@@ -188,10 +189,45 @@ impl Look {
     }
 }
 
+/// Dark's window, cards and detail pane: darker than rune-kit's neutral dark (`tok::theme`'s
+/// `bg`, L 0.185) and without its blue tint.
+pub fn dark_window() -> Color {
+    oklch(0.135, 0.0, 0.0)
+}
+
+/// Dark's board pane and raised surfaces: darker than rune-kit's neutral dark (`tok::theme`'s
+/// `card`, L 0.232) and without its blue tint.
+pub fn dark_panel() -> Color {
+    oklch(0.175, 0.0, 0.0)
+}
+
 fn neutral(dark: bool) -> Kit {
     let mut k = Kit::neutral(dark);
     k.c.border_focus = k.c.bg_accent;
-    if !dark {
+    if dark {
+        // rune-kit's neutral dark draws every ground from two shades; swap both for darker ones.
+        let (window, panel) = (dark_window(), dark_panel());
+        let c = &mut k.c;
+        for shade in [&mut c.page, &mut c.bg_deep, &mut c.layer_01] {
+            *shade = window;
+        }
+        for shade in [
+            &mut c.bg_base,
+            &mut c.bg_button_neutral,
+            &mut c.submit_fg,
+            &mut c.submit_icon,
+            &mut c.text_inverse,
+            &mut c.text_contrast,
+            &mut c.icon_inverse,
+            &mut c.icon_contrast,
+            &mut c.surface_raised,
+            &mut c.surface_raised_base,
+            &mut c.text_invert_strong,
+            &mut c.std_icon_invert,
+        ] {
+            *shade = panel;
+        }
+    } else {
         // The light kit's `layer_04` (an off switch's track, rune-kit's only use of it) is near
         // white with no border or shadow, so an off switch vanishes on a white pane. Step it
         // towards the text as a custom theme does.
@@ -240,6 +276,14 @@ mod tests {
     }
 
     #[test]
+    fn dark_is_darker_than_the_neutral_kit() {
+        let (ours, neutral) = (kit(&Look::Dark).c, Kit::neutral(true).c);
+        assert!(ours.bg_deep.luminance() < neutral.bg_deep.luminance());
+        assert!(ours.bg_base.luminance() < neutral.bg_base.luminance());
+        assert!(ours.bg_deep.luminance() < ours.bg_base.luminance(), "the window stays below the panel");
+    }
+
+    #[test]
     fn an_off_switch_shows_on_a_light_card() {
         let c = kit(&Look::Light).c;
         let (track, card) = (c.layer_04.luminance(), c.layer_01.luminance());
@@ -260,7 +304,7 @@ mod tests {
     #[test]
     fn a_bad_code_falls_back_to_dark() {
         let bad = theme("#000000", "#zzz", "#202020", "#ffffff", "#ff0000");
-        assert_eq!(kit(&Look::Custom(bad.clone())).c.bg_base, Kit::neutral(true).c.bg_base);
+        assert_eq!(kit(&Look::Custom(bad.clone())).c.bg_base, kit(&Look::Dark).c.bg_base);
         assert_eq!(bad.contrast(), None);
     }
 
