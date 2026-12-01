@@ -78,6 +78,13 @@ pub enum LiveEvent {
     Failed { session: String, error: String },
     /// The prompt the user will likely send next, for the run that went idle at `idle` (Unix ms).
     Suggestion { session: String, idle: i64, text: String },
+    /// An event a system notification may be posted for, as it came: a watched session's run
+    /// ended, or one of its family asked for permission or a question (`notifications.rs`).
+    /// `root` is the watched session it belongs to; `running_child` whether a subagent of the
+    /// ended run is still going.
+    Notice { ty: String, data: Value, session: String, root: String, running_child: bool },
+    /// A request was answered or cancelled, here or elsewhere: its notification goes.
+    Settled(String),
 }
 
 enum Msg {
@@ -101,6 +108,15 @@ fn suggestion(text: &str) -> Option<String> {
     let line = quotes.iter().find_map(|(open, close)| line.strip_prefix(*open)?.strip_suffix(*close)).unwrap_or(line).trim();
     let bare: String = line.chars().filter(|c| c.is_alphanumeric()).collect();
     (!line.is_empty() && !bare.eq_ignore_ascii_case("none")).then(|| line.to_owned())
+}
+
+/// The request an event says was answered or cancelled.
+fn settled<'a>(ty: &str, d: &'a Value) -> Option<&'a str> {
+    match ty {
+        "permission.replied" => d["requestID"].as_str(),
+        "form.replied" | "form.cancelled" => d["id"].as_str(),
+        _ => None,
+    }
 }
 
 /// The live thread. Dropping it stops the thread.
@@ -195,6 +211,24 @@ impl Live {
             "form.replied" | "form.cancelled" => self.remove_pending(d["id"].as_str().unwrap_or("")),
             _ => (false, None),
         }
+    }
+
+    /// For an event a notification may be posted for: the session it's about, its watched root,
+    /// and whether a subagent of the root is still running. Run endings count for roots only;
+    /// requests for anyone in a watched family.
+    pub fn notice(&self, ty: &str, d: &Value) -> Option<(String, String, bool)> {
+        let form = if d["form"].is_object() { &d["form"] } else { d };
+        let sid = match ty {
+            "session.execution.succeeded" | "session.execution.failed" => d["sessionID"].as_str()?,
+            "permission.asked" | "form.created" => form["sessionID"].as_str().or(d["sessionID"].as_str())?,
+            _ => return None,
+        };
+        let root = self.root(sid)?;
+        if ty.starts_with("session.") && sid != root {
+            return None;
+        }
+        let running_child = self.running.iter().any(|s| s != root && self.root(s) == Some(root));
+        Some((sid.to_owned(), root.to_owned(), running_child))
     }
 
     fn add_pending(&mut self, p: Option<Pending>) -> (bool, Option<String>) {
@@ -423,6 +457,7 @@ impl Runner {
     fn event(&mut self, ty: &str, data: &Value) {
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
+        self.notice(ty, data);
         if let Some(root) = ended {
             self.refresh(&root);
             self.suggest_next(&root);
@@ -433,6 +468,16 @@ impl Runner {
             self.transcript_dirty = true;
         }
         self.inbox_event(ty, data);
+    }
+
+    /// Passes on what a system notification may be posted for (`LiveEvent::Notice`), for watched
+    /// families only, and the requests that settled.
+    fn notice(&mut self, ty: &str, data: &Value) {
+        if let Some(id) = settled(ty, data) {
+            return (self.emit)(LiveEvent::Settled(id.to_owned()));
+        }
+        let Some((session, root, running_child)) = self.live.notice(ty, data) else { return };
+        (self.emit)(LiveEvent::Notice { ty: ty.to_owned(), data: data.clone(), session, root, running_child });
     }
 
     /// The transcript doesn't take `session.inbox.*`, the only events that carry a prompt: a
@@ -879,7 +924,8 @@ mod tests {
                         seen.failures.push(error);
                     }
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
-                    Err(_) => {}
+                    Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
+                    Ok(LiveEvent::Settled(_)) | Err(_) => {}
                 }
             }
         };

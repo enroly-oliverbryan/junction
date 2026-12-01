@@ -10,6 +10,7 @@ mod editor;
 mod fonts;
 mod login;
 mod model;
+mod notifications;
 mod quick_note;
 mod settings;
 mod setup;
@@ -393,6 +394,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     s.agents.live.view.setup(wake.clone(), !live());
     s.agents.live.menus.set_waker(wake.clone());
     s.agents.live.find.set_waker(wake.clone());
+    s.agents.live.waker = Some(wake.clone());
     if !live() {
         return;
     }
@@ -414,7 +416,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.save_pane_widths();
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx);
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -970,6 +972,13 @@ fn main() {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    /// The live agents scene's state, without a runtime: for tests of host glue.
+    pub(crate) fn agent_state() -> State {
+        let mut s = init();
+        scene_agent_live(&mut s);
+        s
+    }
 
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();

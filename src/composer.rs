@@ -126,6 +126,13 @@ impl opencode_kernel::AppEnv for State {
     fn is_live(&self) -> bool {
         self.agents.live.menus.server.is_some()
     }
+    /// A windowed run with a person at it: what posts system notifications.
+    fn persists(&self) -> bool {
+        crate::live()
+    }
+    fn waker(&self) -> Option<rune::Waker> {
+        self.agents.live.waker.clone()
+    }
     /// The session the chat shows: what the menus, the todos and Find are about.
     fn active_session_id(&self) -> Option<&str> {
         self.agents.live.focused.as_deref()

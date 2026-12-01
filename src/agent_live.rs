@@ -36,6 +36,10 @@ pub struct AgentLive {
     pub todo_ticks: opencode_feature_timeline_extras::todos::Ticks,
     /// Find in the transcript (⌘F).
     pub find: opencode_feature_find::Find,
+    /// System notifications (`notifications.rs`).
+    pub notices: crate::notifications::Notices,
+    /// The window's waker, for what wakes it from other threads (notification clicks).
+    pub waker: Option<rune::Waker>,
     /// The session the live thread keeps a transcript of (the last focus sent).
     pub focused: Option<String>,
     /// The sessions the live thread was last told to follow.
@@ -86,6 +90,8 @@ impl Default for AgentLive {
             todo_open: false,
             todo_ticks: Default::default(),
             find: Default::default(),
+            notices: Default::default(),
+            waker: None,
             focused: None,
             watched: Vec::new(),
             errors: Vec::new(),
@@ -149,6 +155,8 @@ impl State {
         std::mem::swap(&mut fresh.view, &mut self.agents.live.view);
         std::mem::swap(&mut fresh.menus, &mut self.agents.live.menus);
         std::mem::swap(&mut fresh.find, &mut self.agents.live.find);
+        std::mem::swap(&mut fresh.notices, &mut self.agents.live.notices);
+        fresh.waker = self.agents.live.waker.take();
         if let Some(w) = self.settings.chat_width {
             fresh.pane.set_width(w);
         }
@@ -238,7 +246,10 @@ impl State {
             live.paths.clear();
             live.dock = session_view::dock::Dock::default();
             live.view.expanded.clear();
-            self.live(LiveCommand::Focus(want));
+            self.live(LiveCommand::Focus(want.clone()));
+            if let Some(id) = want {
+                crate::notifications::seen(self, &id);
+            }
         }
         self.mark_viewed();
     }
@@ -272,6 +283,10 @@ impl State {
             LiveEvent::Suggestion { session, idle, text } => {
                 live.suggestions.insert(session, (idle, text));
             }
+            LiveEvent::Notice { ty, data, session, root, running_child } => {
+                crate::notifications::event(self, &ty, &data, &session, &root, running_child);
+            }
+            LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Failed { session, error } => {
                 live.answered.clear();
                 live.errors.retain(|(s, _)| *s != session);

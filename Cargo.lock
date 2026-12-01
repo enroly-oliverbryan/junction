@@ -2175,6 +2175,7 @@ dependencies = [
  "opencode-feature-composer-input",
  "opencode-feature-find",
  "opencode-feature-mentions",
+ "opencode-feature-notifications",
  "opencode-feature-open-in",
  "opencode-feature-timeline-extras",
  "opencode-kernel",
@@ -3055,6 +3056,21 @@ dependencies = [
  "rune",
  "rune-theme-opencode",
  "serde_json",
+]
+
+[[package]]
+name = "opencode-feature-notifications"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-runtime",
+ "rune",
+ "rune-notify",
+ "serde_json",
+ "win-install",
 ]
 
 [[package]]
@@ -6146,6 +6162,16 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
+]
+
+[[package]]
+name = "win-install"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a#ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a"
+dependencies = [
+ "serde_json",
+ "windows",
+ "windows-registry",
 ]
 
 [[package]]

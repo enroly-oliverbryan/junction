@@ -35,10 +35,11 @@ opencode-feature-open-in = { git = "https://github.com/anomalyco/opencode-rune",
 opencode-feature-mentions = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
 opencode-feature-composer-input = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
 opencode-kernel = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
-# OpenCode Desktop's session features for the chat: the todos pill (timeline-extras) and Find in
-# the transcript.
+# OpenCode Desktop's session features for the chat: the todos pill (timeline-extras), Find in the
+# transcript, and system notifications.
 opencode-feature-timeline-extras = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
 opencode-feature-find = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
+opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
 session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "ac73dc657f6f018a89ea6cf82cf0af2f63f2b19a" }
 

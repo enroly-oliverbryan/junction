@@ -46,6 +46,8 @@ pub struct Settings {
     /// Suggest each OpenCode session's next prompt as its run finishes, as the composer's
     /// placeholder (Tab or → takes it). Costs a short generation on the session's model.
     pub prompt_suggestions: bool,
+    /// Which OpenCode events post a system notification while Junction isn't focused.
+    pub notify: opencode_feature_notifications::Kinds,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// The quick note's global shortcut, in Rune's accelerator syntax.
@@ -111,6 +113,8 @@ impl Default for Settings {
             model_visibility: BTreeMap::new(),
             wrap_code: true,
             prompt_suggestions: true,
+            // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
+            notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             hotkey: "ctrl+n".into(),
             columns: BTreeMap::new(),
             onboarded: false,

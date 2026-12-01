@@ -348,7 +348,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
         SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
+            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(notify_section(s, &k)).child(hotkey_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
         SettingsTab::Models => panel.children(models_sections(s, &k)),
         SettingsTab::Connections => panel
@@ -950,6 +950,28 @@ fn set_model_shown(x: &mut crate::settings::Settings, m: &crate::sources::openco
     } else {
         x.model_visibility.insert(m.key(), shown);
     }
+}
+
+/// Which OpenCode events post a system notification (`notifications.rs`).
+fn notify_section(s: &State, k: &Kit) -> El {
+    use opencode_feature_notifications::Kind;
+    let kinds = [
+        (Kind::Permission, "A permission is asked", "notify-permissions"),
+        (Kind::Question, "A question is asked", "notify-questions"),
+        (Kind::Agent, "A run finishes", "notify-agent"),
+        (Kind::Error, "A run fails", "notify-errors"),
+    ];
+    let mut sec = section("setup-notify", "Notifications", None, k);
+    for (kind, label, key) in kinds {
+        sec = sec.child(
+            Switch::new(s.settings.notify.get(kind))
+                .label(label)
+                .on_toggle(move |s: &mut State| s.update_settings(|st| st.notify.set(kind, !st.notify.get(kind))))
+                .build(k)
+                .key(key),
+        );
+    }
+    sec.child(note("For Junction's OpenCode sessions, while Junction isn't the app in front. A click opens the session's chat; a permission's or question's buttons answer it from the notification.", k))
 }
 
 fn hotkey_section(s: &State, k: &Kit) -> El {
