@@ -43,6 +43,7 @@ pub const ALL: &[Scene] = &[
     ("agent-chat", scene_agent_chat),
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
+    ("agent-disconnect", scene_agent_disconnect),
     ("agent-custom", scene_agent_custom),
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-commits", scene_agent_commits),
@@ -390,6 +391,13 @@ pub(crate) fn scene_agent_pushed(s: &mut State) {
     s.agents.commits.pushed.insert(id, (Ok("junction-copy-link to origin".into()), std::time::Instant::now()));
     // An editor with a mark, so the header's Open in shows it.
     s.settings.editor = Some("vscode".into());
+}
+
+/// A standalone session's Disconnect, asking first.
+pub(crate) fn scene_agent_disconnect(s: &mut State) {
+    scene_agent_standalone(s);
+    let id = s.agents.sessions[0].id.clone();
+    s.ask_disconnect(&id);
 }
 
 /// The Start agent dialog with its model menu open.

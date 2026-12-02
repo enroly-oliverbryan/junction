@@ -24,6 +24,13 @@ static PUSH: rune::Icon = rune::Icon {
     body: r#"<path d="M8 13V3M3.5 7.5L8 3L12.5 7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+/// A chain link broken in two: the chat header's Disconnect.
+static UNLINK: rune::Icon = rune::Icon {
+    name: "junction-unlink",
+    view: 16.0,
+    body: r#"<path d="M7.4 4.6L8.4 3.6C9.5 2.5 11.3 2.5 12.4 3.6C13.5 4.7 13.5 6.5 12.4 7.6L11.4 8.6M4.6 7.4L3.6 8.4C2.5 9.5 2.5 11.3 3.6 12.4C4.7 13.5 6.5 13.5 7.6 12.4L8.6 11.4M2.5 5.5H4M5.5 2.5V4M13.5 10.5H12M10.5 13.5V12" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// What a path in inline code links to (`session-view` builds these from `code_links`).
 const CODE_LINK: &str = "opencode-code-path:";
 
@@ -732,9 +739,10 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     if a.ticket().is_none() {
         let id = a.id.clone();
         top = top.child(
-            crate::view::button("Disconnect")
+            IconButton::new(&UNLINK)
+                .label("Disconnect")
                 .help("Disconnect from Junction. The session stays in OpenCode.")
-                .on_press(move |s: &mut State| s.disconnect_agent(&id))
+                .on_press(move |s: &mut State| s.ask_disconnect(&id))
                 .build(k)
                 .key("disconnect-chat"),
         );

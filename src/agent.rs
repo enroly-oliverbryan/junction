@@ -32,6 +32,8 @@ pub struct Agents {
     /// Ticket key and why its last start failed.
     pub start_errors: Vec<(String, String)>,
     pub dialog: Option<StartDialog>,
+    /// The session whose Disconnect is asking "are you sure" (`disconnect_dialog`).
+    pub confirm_disconnect: Option<String>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
     /// The service's sessions, as last listed for Connect existing (each switch to it asks
@@ -331,9 +333,15 @@ impl State {
         }
     }
 
+    /// Asks whether to disconnect `id` (`disconnect_dialog`) before `disconnect_agent`.
+    pub fn ask_disconnect(&mut self, id: &str) {
+        self.agents.confirm_disconnect = Some(id.to_owned());
+    }
+
     /// Forgets a session's link to its ticket. The session stays in OpenCode, with its
     /// messages and worktree; Connect existing links it again.
     pub fn disconnect_agent(&mut self, id: &str) {
+        self.agents.confirm_disconnect = None;
         let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id).map(|s| s.ticket_key.clone()) else { return };
         let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
         self.set_agent_sessions(rest);
@@ -411,7 +419,7 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
             Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
             None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
         })
-        .on_press(move |s: &mut State| s.disconnect_agent(&id))
+        .on_press(move |s: &mut State| s.ask_disconnect(&id))
         .build(k)
         .key(format!("disconnect-{}", sess.id));
     let head = row()
@@ -464,6 +472,26 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let body = col().w_full().gap(14.0).padding(16.0).pt(0.0).child(mode).child(fields);
     dialog.child(body).build(k, layer);
     layer.extend(menus);
+}
+
+/// "Are you sure" for a session's Disconnect (the chat's header, a ticket's session card).
+pub fn disconnect_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(sess) = s.agents.confirm_disconnect.as_deref().and_then(|id| s.agents.sessions.iter().find(|x| x.id == id)) else { return };
+    let about = match sess.ticket() {
+        Some(key) => format!("\"{}\" is no longer linked to {key}. It stays in OpenCode, and Connect existing links it again.", sess.title),
+        None => format!("\"{}\" leaves Junction's Sessions. It stays in OpenCode.", sess.title),
+    };
+    let close = |s: &mut State| s.agents.confirm_disconnect = None;
+    let id = sess.id.clone();
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .padding(16.0)
+        .pt(0.0)
+        .child(el().grow(1.0))
+        .child(button("Cancel").on_press(close).build(k).key("disconnect-cancel"))
+        .child(button("Disconnect").on_press(move |s: &mut State| s.disconnect_agent(&id)).build(k).key("disconnect-confirm"));
+    Dialog::new("disconnect", "Disconnect this session?").description(about).width(420.0).fit().open(true).on_close(close).child(actions).build(k, layer);
 }
 
 /// New session: checkout, model, worktree and notes, or where to add checkouts when there are none.
@@ -998,7 +1026,10 @@ mod tests {
         let mut s = state();
         s.agents.sessions = vec![session("ses_1", true, None), session("ses_2", true, None)];
         s.open_chat("ses_1");
+        s.ask_disconnect("ses_1");
+        assert_eq!(s.agents.sessions.len(), 2, "asking disconnects nothing");
         s.disconnect_agent("ses_1");
+        assert_eq!(s.agents.confirm_disconnect, None, "the question closes");
         assert_eq!(s.agents.sessions.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["ses_2"]);
         assert_eq!(s.agents.live.chat, None, "its chat closes");
         assert!(!s.agents.live.pane.is_open());
