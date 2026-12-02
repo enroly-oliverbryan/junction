@@ -544,7 +544,7 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
             .child(if standalone {
                 Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat. Paste or drop images and files to attach them.").build(k)
             } else {
-                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way. Paste or drop images and files to attach them.").build(k)
+                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets /ticket with the ticket's link either way. Paste or drop images and files to attach them.").build(k)
             })
             .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
             // Files dropped anywhere on the dialog attach to the prompt.

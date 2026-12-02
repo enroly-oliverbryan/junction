@@ -20,8 +20,10 @@ use crate::store::FirstPrompt;
 /// One probe's budget. The service is local: anything slower is as good as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The first prompt for a ticket: the `/ticket` skill's steps around the ticket.
-const TICKET_PROMPT: &str = include_str!("opencode_ticket.md");
+/// Junction's `ticket` skill, what a ticket's first prompt (`/ticket <url>`) runs. Installed in
+/// OpenCode's skills folder when the service has no `ticket` skill of its own (`ensure_ticket_skill`).
+const TICKET_SKILL: &str = include_str!("../../skills/ticket/SKILL.md");
+const TICKET_SKILL_NAME: &str = "ticket";
 
 /// What the last `/api/info` probe found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,7 +325,10 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         error: None,
     };
     let text = match &req.ticket {
-        Some(t) => ticket_prompt(t, &req.checkout, &directory, req.worktree, &req.instructions),
+        Some(t) => {
+            ensure_ticket_skill(&server, &directory);
+            ticket_prompt(t, &req.instructions)
+        }
         None => req.instructions.trim().to_owned(),
     };
     let prompt = FirstPrompt { text, message_id: message_id(), files: req.files.clone(), paths: req.paths.clone() };
@@ -400,6 +405,7 @@ pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Resul
         display_text: Some(prompt.text.clone()),
         files: opencode_kit::prompt::attachment_inputs(&prompt.files),
         attachments: prompt.paths.clone(),
+        skills: ticket_skill_input(server, &prompt.text).into_iter().collect(),
         ..Prompt::default()
     };
     server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
@@ -437,27 +443,69 @@ pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
 /// A standalone session's title at most.
 const TITLE_CHARS: usize = 60;
 
-pub fn ticket_prompt(ticket: &Ticket, checkout: &Checkout, directory: &str, worktree: bool, instructions: &str) -> String {
-    let location = if worktree {
-        format!(
-            "You're in a new git worktree of {} at {directory}, on a detached HEAD. Create a branch for {} before you suggest commits.",
-            checkout.name, ticket.key
-        )
-    } else {
-        format!("You're in the {} checkout at {directory}.", checkout.name)
-    };
-    // The ticket's own text goes in last, so braces in it are never taken for placeholders.
-    let mut text = TICKET_PROMPT
-        .replace("{key}", &ticket.key)
-        .replace("{url}", &ticket.url)
-        .replace("{location}", &location)
-        .replace("{summary}", &ticket.summary)
-        .replace("{description}", ticket.description.as_deref().unwrap_or("(No description.)"));
+/// A ticket's first prompt: `/ticket <url>` (the key when the ticket has no URL), then the
+/// user's notes, which the skill takes as their own understanding.
+pub fn ticket_prompt(ticket: &Ticket, instructions: &str) -> String {
+    let target = if ticket.url.is_empty() { &ticket.key } else { &ticket.url };
+    let mut text = format!("/{TICKET_SKILL_NAME} {target}");
     let notes = instructions.trim();
     if !notes.is_empty() {
-        text.push_str(&format!("\n## My notes\n\nTake these into consideration:\n\n{notes}\n"));
+        text.push_str("\n\n");
+        text.push_str(notes);
     }
     text
+}
+
+/// The `ticket` skill the service has for `directory`, if any.
+fn ticket_skill(server: &Server, directory: Option<&str>) -> Option<opencode_kit::model::SkillInfo> {
+    match server.list_skills(directory) {
+        Ok(opencode_kit::client::PluginEndpoint::Supported(list)) => list.into_iter().find(|s| s.name == TICKET_SKILL_NAME),
+        _ => None,
+    }
+}
+
+/// Makes sure the service has a `ticket` skill for `directory`: the user's own when they have
+/// one, else Junction's, written to OpenCode's skills folder (never over a file there). The
+/// service watches that folder; this waits a few seconds for it to list the skill.
+fn ensure_ticket_skill(server: &Server, directory: &str) {
+    if ticket_skill(server, Some(directory)).is_some() {
+        return;
+    }
+    let path = config_dir().join("skills").join(TICKET_SKILL_NAME).join("SKILL.md");
+    if !path.exists() {
+        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, TICKET_SKILL));
+        if let Err(e) = written {
+            return crate::log::error(format_args!("installing the ticket skill at {}: {e}", path.display()));
+        }
+    }
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        if ticket_skill(server, Some(directory)).is_some() {
+            return;
+        }
+    }
+    crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", path.display()));
+}
+
+/// The `ticket` skill, attached to a first prompt that runs it (as an `@ticket` mention would),
+/// so the agent gets its steps without looking for them. None when the service has no such skill:
+/// the server would refuse the prompt.
+fn ticket_skill_input(server: &Server, text: &str) -> Option<opencode_kit::prompt::SkillInput> {
+    let command = format!("/{TICKET_SKILL_NAME}");
+    if text.split_whitespace().next() != Some(command.as_str()) {
+        return None;
+    }
+    let skill = ticket_skill(server, None)?;
+    Some(opencode_kit::prompt::SkillInput { id: skill.id, name: skill.name, mention: None })
+}
+
+/// OpenCode's config folder: `XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`.
+fn config_dir() -> std::path::PathBuf {
+    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => dir.into(),
+        None => std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".config"),
+    };
+    base.join("opencode")
 }
 
 #[cfg(test)]
@@ -538,25 +586,19 @@ mod tests {
     }
 
     #[test]
-    fn the_ticket_prompt_carries_the_ticket_location_and_notes() {
+    fn the_ticket_prompt_runs_the_ticket_skill_with_the_notes() {
         let mut t = crate::model::ticket("ENROLY-7", "In Progress", "In Progress");
-        t.summary = "Hide archived tags".into();
-        t.description = Some("### Functional requirements\n\n1. Hide them".into());
-        let checkout = Checkout::at("/w/cas-shield");
-        let p = ticket_prompt(&t, &checkout, "/w/wt/brave-otter", true, "  start with the tag service  ");
-        assert!(p.starts_with("Read the Jira ticket ENROLY-7 ("));
-        assert!(p.contains("new git worktree of cas-shield at /w/wt/brave-otter"));
-        assert!(p.contains("Create a branch for ENROLY-7"));
-        assert!(p.contains("**ENROLY-7: Hide archived tags**"));
-        assert!(p.contains("1. Hide them"));
-        assert!(p.ends_with("start with the tag service\n"));
-        assert!(!p.contains('{'), "every placeholder filled: {p}");
+        t.url = "https://enroly.atlassian.net/browse/ENROLY-7".into();
+        let p = ticket_prompt(&t, "  start with the tag service  ");
+        assert_eq!(p, "/ticket https://enroly.atlassian.net/browse/ENROLY-7\n\nstart with the tag service");
+        assert_eq!(ticket_prompt(&t, " "), "/ticket https://enroly.atlassian.net/browse/ENROLY-7");
+        t.url = String::new();
+        assert_eq!(ticket_prompt(&t, ""), "/ticket ENROLY-7", "no URL: the key");
+    }
 
-        t.description = None;
-        let p = ticket_prompt(&t, &checkout, "/w/cas-shield", false, " ");
-        assert!(p.contains("You're in the cas-shield checkout at /w/cas-shield."));
-        assert!(p.contains("(No description.)"));
-        assert!(!p.contains("My notes"));
+    #[test]
+    fn junctions_ticket_skill_is_named_ticket() {
+        assert!(TICKET_SKILL.starts_with(&format!("---\nname: {TICKET_SKILL_NAME}\n")), "{TICKET_SKILL}");
     }
 
     #[test]
