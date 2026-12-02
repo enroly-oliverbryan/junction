@@ -700,6 +700,22 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_standalone_session_closes_the_detail() {
+        let mut rt = runtime(scene_agent_standalone);
+        rt.state.select("LUM-268");
+        settle(&mut rt);
+        assert!(rt.state.inspector.is_open() && !rt.state.agents.live.pane.is_open());
+        let id = rt.state.agents.sessions[0].id.clone();
+        let (x, y) = rt.find(&format!("session-{id}")).expect("the standalone session under Sessions");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(!rt.state.inspector.is_open(), "no ticket, so no detail");
+        assert!(rt.state.agents.live.pane.is_open());
+        assert_eq!(rt.state.agents.live.focused.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
     fn closing_the_detail_deselects_the_card() {
         let mut rt = runtime(scene_board);
         let (x, y) = rt.find("LUM-268").expect("card is on screen");
