@@ -20,7 +20,7 @@ use crate::store::FirstPrompt;
 /// One probe's budget. The service is local: anything slower is as good as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Junction's `ticket` skill, what a ticket's first prompt (`/ticket <url>`) runs. Installed in
+/// Junction's `ticket` skill, what a ticket's first prompt (`@ticket <url>`) runs. Installed in
 /// OpenCode's skills folder when the service has no `ticket` skill of its own (`ensure_ticket_skill`).
 const TICKET_SKILL: &str = include_str!("../../skills/ticket/SKILL.md");
 const TICKET_SKILL_NAME: &str = "ticket";
@@ -400,13 +400,14 @@ fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
 /// id. Its files go as the chat's do: inline ones in the prompt, by-path ones as `Attached file:`
 /// lines the server reads.
 pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
+    let dir = std::path::Path::new(dir);
     let p = Prompt {
         id: Some(prompt.message_id.clone()),
-        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths), std::path::Path::new(dir)),
+        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths), dir),
         display_text: Some(prompt.text.clone()),
         files: opencode_kit::prompt::attachment_inputs(&prompt.files),
         attachments: prompt.paths.clone(),
-        skills: ticket_skill_input(server, &prompt.text).into_iter().collect(),
+        skills: ticket_skill_input(server, &prompt.text, super::commit_tool::briefing_len(dir)).into_iter().collect(),
         ..Prompt::default()
     };
     server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
@@ -450,11 +451,12 @@ pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
 /// A standalone session's title at most.
 const TITLE_CHARS: usize = 60;
 
-/// A ticket's first prompt: `/ticket <url>` (the key when the ticket has no URL), then the
-/// user's notes, which the skill takes as their own understanding.
+/// A ticket's first prompt: `@ticket <url>` (the key when the ticket has no URL), then the
+/// user's notes, which the skill takes as their own understanding. `@` mentions a skill in
+/// OpenCode; `/` would name a command, which `ticket` isn't.
 pub fn ticket_prompt(ticket: &Ticket, instructions: &str) -> String {
     let target = if ticket.url.is_empty() { &ticket.key } else { &ticket.url };
-    let mut text = format!("/{TICKET_SKILL_NAME} {target}");
+    let mut text = format!("@{TICKET_SKILL_NAME} {target}");
     let notes = instructions.trim();
     if !notes.is_empty() {
         text.push_str("\n\n");
@@ -494,16 +496,27 @@ fn ensure_ticket_skill(server: &Server, directory: &str) {
     crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", path.display()));
 }
 
-/// The `ticket` skill, attached to a first prompt that runs it (as an `@ticket` mention would),
-/// so the agent gets its steps without looking for them. None when the service has no such skill:
-/// the server would refuse the prompt.
-fn ticket_skill_input(server: &Server, text: &str) -> Option<opencode_kit::prompt::SkillInput> {
-    let command = format!("/{TICKET_SKILL_NAME}");
-    if text.split_whitespace().next() != Some(command.as_str()) {
-        return None;
-    }
+/// The `ticket` skill, attached to a first prompt that runs it, so the agent gets its steps
+/// without looking for them. None when the service has no such skill: the server would refuse
+/// the prompt.
+fn ticket_skill_input(server: &Server, text: &str, offset: usize) -> Option<opencode_kit::prompt::SkillInput> {
+    let mention = ticket_mention(text, offset)?;
     let skill = ticket_skill(server, None)?;
-    Some(opencode_kit::prompt::SkillInput { id: skill.id, name: skill.name, mention: None })
+    Some(opencode_kit::prompt::SkillInput { id: skill.id, name: skill.name, mention })
+}
+
+/// Whether `text` runs the `ticket` skill, and its `@ticket` mention, `offset` UTF-16 units into
+/// the sent text (the briefing's length). A prompt recorded by an older Junction, led by
+/// `/ticket`, still runs it, with no mention.
+fn ticket_mention(text: &str, offset: usize) -> Option<Option<opencode_kit::prompt::Mention>> {
+    let mention = format!("@{TICKET_SKILL_NAME}");
+    match text.split_whitespace().next() {
+        Some(first) if first == mention && text.starts_with(&mention) => {
+            Some(Some(opencode_kit::prompt::Mention { start: offset, end: offset + mention.encode_utf16().count(), text: mention }))
+        }
+        Some(first) if first == format!("/{TICKET_SKILL_NAME}") => Some(None),
+        _ => None,
+    }
 }
 
 /// OpenCode's config folder: `XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`.
@@ -597,10 +610,23 @@ mod tests {
         let mut t = crate::model::ticket("ENROLY-7", "In Progress", "In Progress");
         t.url = "https://enroly.atlassian.net/browse/ENROLY-7".into();
         let p = ticket_prompt(&t, "  start with the tag service  ");
-        assert_eq!(p, "/ticket https://enroly.atlassian.net/browse/ENROLY-7\n\nstart with the tag service");
-        assert_eq!(ticket_prompt(&t, " "), "/ticket https://enroly.atlassian.net/browse/ENROLY-7");
+        assert_eq!(p, "@ticket https://enroly.atlassian.net/browse/ENROLY-7\n\nstart with the tag service");
+        assert_eq!(ticket_prompt(&t, " "), "@ticket https://enroly.atlassian.net/browse/ENROLY-7");
         t.url = String::new();
-        assert_eq!(ticket_prompt(&t, ""), "/ticket ENROLY-7", "no URL: the key");
+        assert_eq!(ticket_prompt(&t, ""), "@ticket ENROLY-7", "no URL: the key");
+    }
+
+    #[test]
+    fn the_ticket_prompts_mention_sits_after_the_briefing() {
+        let m = ticket_mention("@ticket ENROLY-7", 100).expect("runs the skill").expect("a mention");
+        assert_eq!((m.start, m.end, m.text.as_str()), (100, 107, "@ticket"));
+        assert_eq!(ticket_mention("/ticket ENROLY-7", 100), Some(None), "an older Junction's prompt runs it, unmentioned");
+        assert_eq!(ticket_mention("@tickets ENROLY-7", 0), None);
+        assert_eq!(ticket_mention("look at ENROLY-7", 0), None);
+        let dir = std::path::Path::new("/nowhere");
+        let sent = crate::sources::commit_tool::briefed("@ticket ENROLY-7", dir);
+        let at = crate::sources::commit_tool::briefing_len(dir);
+        assert_eq!(sent.encode_utf16().skip(at).take(7).collect::<Vec<_>>(), "@ticket".encode_utf16().collect::<Vec<_>>());
     }
 
     #[test]
