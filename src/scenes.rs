@@ -289,6 +289,7 @@ pub(crate) fn scene_settings(s: &mut State) {
     s.form.google_client = Some("1234567890-abcdefghijklmnop.apps.googleusercontent.com".into());
     s.form.editors = Some(vec!["vscode", "cursor", "zed"]);
     s.settings.editor = Some("zed".into());
+    s.form.mono_fonts = Some(vec!["Menlo".into(), "Monaco".into(), "Courier New".into()]);
 }
 
 /// Settings' Connections tab, OpenCode connected.

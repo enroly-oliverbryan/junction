@@ -76,6 +76,8 @@ pub enum Command {
     ConnectAgent(Box<opencode::ConnectRequest>),
     /// Find the installed editors (answered with `Event::Editors`).
     DetectEditors,
+    /// List the installed monospace fonts (`Event::MonoFonts`).
+    DetectMonoFonts,
     /// Read these providers' plan limits now (answered with `Event::Usage`, one each).
     ReadUsage(Vec<usage::Provider>),
     /// For the OpenCode live thread (started on the first one while OpenCode is on).
@@ -140,6 +142,8 @@ pub enum Event {
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
     Editors(Vec<&'static str>),
+    /// The installed monospace families, by name (`fonts::installed_mono`).
+    MonoFonts(Vec<String>),
     /// A provider's plan limits, or why they couldn't be read.
     Usage(usage::Provider, Result<usage::Limits, String>),
     Live(opencode_live::LiveEvent),
@@ -397,6 +401,10 @@ impl Worker {
                     Some(Command::DetectEditors) => {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::Editors(crate::editor::installed())));
+                    }
+                    Some(Command::DetectMonoFonts) => {
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::MonoFonts(crate::fonts::installed_mono())));
                     }
                     Some(Command::ListModels) => {
                         let emit = self.emit.clone();

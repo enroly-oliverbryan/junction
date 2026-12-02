@@ -70,6 +70,8 @@ pub struct Form {
     pub checkout_error: Option<String>,
     /// The installed editors, by `open-in` id; None until looked for.
     pub editors: Option<Vec<&'static str>>,
+    /// The installed monospace families, by name; None until looked for.
+    pub mono_fonts: Option<Vec<String>>,
     /// Settings › Models' filter.
     pub model_filter: TextEdit,
     /// When the theme maker last changed a colour not saved yet: a drag changes it every
@@ -95,6 +97,7 @@ impl Form {
             checkout_names: checkout_names(settings),
             checkout_error: None,
             editors: None,
+            mono_fonts: None,
             model_filter: TextEdit::new(""),
             theme_unsaved: None,
         }
@@ -249,6 +252,9 @@ impl State {
     pub fn refresh_setup(&mut self) {
         self.send(Command::GhAccounts);
         self.send(Command::DetectEditors);
+        if self.form.mono_fonts.is_none() {
+            self.send(Command::DetectMonoFonts);
+        }
         if self.settings.opencode && self.agents.models.is_none() {
             self.send(Command::ListModels);
         }
@@ -932,12 +938,68 @@ fn editor_picker(s: &State, k: &Kit) -> El {
         })
 }
 
+/// The code font picker's menu, and its row for the bundled OpenMono.
+const MONO_MENU: &str = "mono-font-menu";
+const BUNDLED_MONO: &str = "bundled";
+
+/// The code fonts Settings offers: the installed monospace families, and the saved one if it
+/// isn't installed any more, so the choice reads as it is.
+fn mono_fonts(s: &State) -> Vec<String> {
+    let mut fonts = s.form.mono_fonts.clone().unwrap_or_default();
+    if let Some(saved) = &s.settings.mono_font
+        && !fonts.contains(saved)
+    {
+        fonts.push(saved.clone());
+    }
+    fonts
+}
+
+fn mono_label(font: Option<&str>) -> String {
+    font.map_or_else(|| format!("{} (built in)", crate::fonts::FAMILIES.1), str::to_owned)
+}
+
+/// "Code font": the family code is set in across the app, from the installed monospace ones.
+fn mono_picker(s: &State, k: &Kit) -> El {
+    let label = mono_label(s.settings.mono_font.as_deref());
+    let ink = k.c.icon_muted;
+    let shown = label.clone();
+    crate::view::button(&label)
+        .label_with(move |font, color| {
+            row().gap(6.0).center_y().child(text(shown.clone()).font(font).color(color)).child(rune::icon(&glyphs::CHEVRON_DOWN, 12.0).color(ink))
+        })
+        .expanded(s.popup().open_at(MONO_MENU))
+        .build(k)
+        .key(MONO_MENU)
+        .label(format!("Code font: {label}"))
+        .menu_button(MONO_MENU, |s: &mut State, tx: &mut Tx| {
+            let current = s.settings.mono_font.clone();
+            let rows = std::iter::once(None).chain(mono_fonts(s).into_iter().map(Some)).map(|font| {
+                let checked = font == current;
+                Item::new(font.as_deref().unwrap_or(BUNDLED_MONO), mono_label(font.as_deref())).checked(checked)
+            });
+            let menu = Menu::new("Code font").min_width(220.0).items(rows);
+            popup::open_drawn(s, menu, MONO_MENU, tx, |s: &mut State, picked: Option<&str>, _: &mut Tx| {
+                let Some(id) = picked else { return };
+                let font = (id != BUNDLED_MONO).then(|| id.to_owned());
+                s.update_settings(|st| st.mono_font = font);
+            });
+        })
+}
+
+/// A line of code in the code font, as the chat sets it.
+const MONO_PREVIEW: &str = "const tags = await TagService.list({ archived: false }); // 0O 1lI {}[]";
+
 fn editor_section(s: &State, k: &Kit) -> El {
     let picker = editor_picker(s, k);
     let mut field = Field::new().label("Open files in").control(picker);
     if s.form.editors.is_none() {
         field = field.suffix("Looking for installed editors.");
     }
+    let mut mono = Field::new().label("Code font").control(mono_picker(s, k));
+    if s.form.mono_fonts.is_none() {
+        mono = mono.suffix("Looking for installed fonts.");
+    }
+    let preview = text(MONO_PREVIEW).font(k.ty.mono).color(k.c.text_muted).wrap().key("mono-font-preview");
     let wrap = Switch::new(s.settings.wrap_code)
         .label("Wrap long lines in code blocks")
         .on_toggle(|s: &mut State| {
@@ -948,6 +1010,8 @@ fn editor_section(s: &State, k: &Kit) -> El {
         .key("wrap-code");
     section("setup-editor", "Chat", None, k)
         .child(field.build(k))
+        .child(mono.build(k))
+        .child(preview)
         .child(wrap)
         .child(
             Switch::new(s.settings.prompt_suggestions)

@@ -42,6 +42,9 @@ pub struct Settings {
     /// The editor file links in the chat open in, by `open-in` app id (`vscode`, `zed`, ...).
     /// None: the system's default app for the file.
     pub editor: Option<String>,
+    /// The family code is set in, app-wide: an installed monospace family by name (Settings ›
+    /// Customisation › Code font). None: OpenMono, which Junction bundles.
+    pub mono_font: Option<String>,
     /// Settings › Models' switches, by `provider/id`: shown (true) or hidden in the Start agent
     /// dialog. A model not here follows OpenCode Desktop's default list (`ModelOption::shown`).
     pub model_visibility: BTreeMap<String, bool>,
@@ -145,6 +148,7 @@ impl Default for Settings {
             agent_worktree: false,
             agent_model: None,
             editor: None,
+            mono_font: None,
             model_visibility: BTreeMap::new(),
             wrap_code: true,
             prompt_suggestions: true,

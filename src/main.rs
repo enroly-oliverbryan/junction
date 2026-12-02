@@ -216,6 +216,7 @@ impl State {
             Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
+            Event::MonoFonts(found) => self.form.mono_fonts = Some(found),
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
             Event::Git(done) => self.got_git(done),
@@ -397,6 +398,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     s.save_pane_widths();
     s.save_theme_if_rested(tx);
+    fonts::apply(s.settings.mono_font.as_deref(), tx);
     let mut copied_changed = false;
     if let Some((_, at)) = &s.copied {
         match COPIED_FOR.checked_sub(at.elapsed()) {
