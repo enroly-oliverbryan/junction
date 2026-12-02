@@ -1065,7 +1065,7 @@ mod tests {
         // 1. The first prompt, as Start agent sends it (here a short one, not the ticket's).
         println!("1. first prompt");
         let first = crate::store::FirstPrompt { text: "Reply with exactly the word PONG and nothing else. Don't use any tools.".into(), message_id: created.prompt.message_id.clone(), ..Default::default() };
-        opencode::send_first(&created.server, &id, &first).expect("the first prompt sends");
+        opencode::send_first(&created.server, &id, &created.session.directory, &first).expect("the first prompt sends");
         follow(&mut seen, &|s| running_then_idle(s, 0) && replies(s).contains("PONG"));
         assert!(replies(&seen).contains("PONG"), "the transcript has the reply: {:?}", replies(&seen));
         assert!(seen.transcript.as_ref().unwrap().messages.iter().any(|m| matches!(m, Message::User { text, .. } if text.contains("PONG"))), "and the prompt");

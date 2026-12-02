@@ -786,7 +786,7 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
         return first_prompt_result(&store, emit, &created.session.id, Ok(()));
     }
     emit_sessions(&store, emit);
-    let sent = opencode::send_first(&created.server, &created.session.id, &created.prompt);
+    let sent = opencode::send_first(&created.server, &created.session.id, &created.session.directory, &created.prompt);
     first_prompt_result(&store, emit, &created.session.id, sent);
 }
 
@@ -798,8 +798,9 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
     if let Err(e) = store.clear_first_prompt_error(session) {
         crate::log::error(format_args!("store write failed: {e}"));
     }
+    let dir = store.agent_sessions().ok().and_then(|all| all.into_iter().find(|a| a.id == session)).map(|a| a.directory).unwrap_or_default();
     let sent = match store.first_prompt(session) {
-        Ok(Some(prompt)) => opencode::resend_first(session, &prompt),
+        Ok(Some(prompt)) => opencode::resend_first(session, &dir, &prompt),
         Ok(None) => Err("Junction has no record of this session".into()),
         Err(e) => Err(format!("cache: {e}")),
     };

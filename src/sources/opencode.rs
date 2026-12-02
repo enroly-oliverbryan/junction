@@ -395,13 +395,14 @@ fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
     (name, worktree)
 }
 
-/// Sends a session's first prompt, led by Junction's briefing (`commit_tool::briefed`), which
-/// the chat doesn't show. Sending it again uses the same message id. Its files go as the chat's
-/// do: inline ones in the prompt, by-path ones as `Attached file:` lines the server reads.
-pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Result<(), String> {
+/// Sends a session's first prompt, led by Junction's briefing (`commit_tool::briefed`, for the
+/// session's folder `dir`), which the chat doesn't show. Sending it again uses the same message
+/// id. Its files go as the chat's do: inline ones in the prompt, by-path ones as `Attached file:`
+/// lines the server reads.
+pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
     let p = Prompt {
         id: Some(prompt.message_id.clone()),
-        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths)),
+        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths), std::path::Path::new(dir)),
         display_text: Some(prompt.text.clone()),
         files: opencode_kit::prompt::attachment_inputs(&prompt.files),
         attachments: prompt.paths.clone(),
@@ -412,9 +413,9 @@ pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Resul
 }
 
 /// `send_first` to a recorded session, connecting first.
-pub fn resend_first(session: &str, prompt: &FirstPrompt) -> Result<(), String> {
+pub fn resend_first(session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
     let (server, _) = connect()?;
-    send_first(&server, session, prompt)
+    send_first(&server, session, dir, prompt)
 }
 
 /// Deletes a session on the service, with its messages. One the service no longer has counts as
