@@ -388,6 +388,8 @@ pub(crate) fn scene_agent_pushed(s: &mut State) {
     scene_agent_standalone(s);
     let id = s.agents.sessions[0].id.clone();
     s.agents.commits.pushed.insert(id, (Ok("junction-copy-link to origin".into()), std::time::Instant::now()));
+    // An editor with a mark, so the header's Open in shows it.
+    s.settings.editor = Some("vscode".into());
 }
 
 /// The Start agent dialog with its model menu open.

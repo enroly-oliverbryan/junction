@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use opencode_feature_open_in::{APPS, Launcher, Mac, label_of};
+use opencode_feature_open_in::{APPS, Launcher, Mac, icon_of, label_of};
 
 /// Desktop's apps that aren't editors (they open a folder, not a file).
 const NOT_EDITORS: [&str; 4] = ["terminal", "iterm2", "ghostty", "warp"];
@@ -61,6 +61,12 @@ pub fn target(url: &str, dir: Option<&Path>) -> Option<Target> {
 /// What "Open in …" names: the editor, or Finder for the system default (a folder opens there).
 pub fn open_in_label(editor: Option<&str>) -> String {
     format!("Open in {}", editor.map_or("Finder", label))
+}
+
+/// OpenCode Desktop's mark for `editor` in a dark or light appearance. None for Finder and the
+/// editors Desktop draws from PNGs (TextMate, Xcode): those keep "Open in …" as text.
+pub fn mark(editor: Option<&str>, dark: bool) -> Option<&'static rune::Icon> {
+    rune_theme_opencode::app_icons::named(icon_of(editor?), dark)
 }
 
 /// Opens the folder `dir` in `editor` (None: Finder), then each of `files` (None: the system
