@@ -804,6 +804,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_opens_on_its_first_tab() {
+        let mut s = init();
+        s.open_settings_at(setup::SettingsTab::Models);
+        s.open_settings();
+        assert_eq!(s.form.tab, setup::SettingsTab::Models, "already open, it stays on its tab");
+        s.close_settings();
+        s.open_settings();
+        assert_eq!(s.form.tab, setup::SettingsTab::default());
+    }
+
+    #[test]
     fn sync_failure_keeps_tickets_and_shows_the_error() {
         let mut rt = runtime(scene_board);
         let n = rt.state.tickets.len();

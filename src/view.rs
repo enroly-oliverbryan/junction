@@ -477,7 +477,7 @@ fn today(s: &State, k: &Kit) -> El {
     }
     if st.error.as_deref() == Some(google::NOT_CONFIGURED) {
         return section.child(text("Calendar needs a Google OAuth client.").font(k.ty.small).color(c.text_faint).wrap()).child(
-            button("Open Settings").on_press(|s: &mut State| s.open_settings()).build(k).key("calendar-settings"),
+            button("Open Settings").on_press(|s: &mut State| s.open_settings_at(crate::setup::SettingsTab::Connections)).build(k).key("calendar-settings"),
         );
     }
     if let Some(err) = &st.error {

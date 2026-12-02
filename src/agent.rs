@@ -362,15 +362,13 @@ impl State {
     /// From the dialog with no checkouts: Settings, on Connections where checkouts are added.
     fn checkouts_in_settings(&mut self) {
         self.agents.dialog = None;
-        self.form.tab = SettingsTab::Connections;
-        self.open_settings();
+        self.open_settings_at(SettingsTab::Connections);
     }
 
     /// From the dialog with every model hidden: Settings › Models.
     fn models_in_settings(&mut self) {
         self.agents.dialog = None;
-        self.form.tab = SettingsTab::Models;
-        self.open_settings();
+        self.open_settings_at(SettingsTab::Models);
     }
 }
 

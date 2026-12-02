@@ -231,8 +231,16 @@ impl State {
         self.settings_open = false;
     }
 
-    /// Opens Settings (or brings setup up to date), asking `gh` for its accounts again.
+    /// Opens Settings on its first tab (or brings setup up to date), asking `gh` for its accounts
+    /// again. Already open, it stays on its tab.
     pub fn open_settings(&mut self) {
+        let tab = if self.settings_open { self.form.tab } else { SettingsTab::default() };
+        self.open_settings_at(tab);
+    }
+
+    /// Opens Settings on `tab`.
+    pub fn open_settings_at(&mut self, tab: SettingsTab) {
+        self.form.tab = tab;
         self.settings_open = true;
         self.refresh_setup();
     }
@@ -925,10 +933,10 @@ fn editor_picker(s: &State, k: &Kit) -> El {
 
 fn editor_section(s: &State, k: &Kit) -> El {
     let picker = editor_picker(s, k);
-    let help = match &s.form.editors {
-        None => "Looking for installed editors.",
-        Some(_) => "File links and paths in the OpenCode chat open here. VS Code and Cursor open at the line.",
-    };
+    let mut field = Field::new().label("Open files in").control(picker);
+    if s.form.editors.is_none() {
+        field = field.suffix("Looking for installed editors.");
+    }
     let wrap = Switch::new(s.settings.wrap_code)
         .label("Wrap long lines in code blocks")
         .on_toggle(|s: &mut State| {
@@ -938,9 +946,8 @@ fn editor_section(s: &State, k: &Kit) -> El {
         .build(k)
         .key("wrap-code");
     section("setup-editor", "Chat", None, k)
-        .child(Field::new().label("Open files in").control(picker).suffix(help).build(k))
+        .child(field.build(k))
         .child(wrap)
-        .child(note("Each code block's wrap button switches it on its own.", k))
         .child(
             Switch::new(s.settings.prompt_suggestions)
                 .label("Suggest the next prompt")
@@ -948,7 +955,6 @@ fn editor_section(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key("prompt-suggestions"),
         )
-        .child(note("When a session's run finishes, its model guesses what you'll send next. It shows in the empty box; Tab or → takes it, Escape dismisses it. Each guess is a short generation on that session's model.", k))
 }
 
 /// Settings › Models: which of the service's models the Start agent dialog offers. One section
@@ -1059,7 +1065,7 @@ fn notify_section(s: &State, k: &Kit) -> El {
                 .key(key),
         );
     }
-    sec.child(note("For Junction's OpenCode sessions, while Junction isn't the app in front. A click opens the session's chat; a permission's or question's buttons answer it from the notification.", k))
+    sec
 }
 
 /// The statuses to map: every status on the board, plus any with an override.
