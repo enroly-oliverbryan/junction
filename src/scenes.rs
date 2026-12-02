@@ -219,9 +219,10 @@ pub(crate) fn scene_setup(s: &mut State) {
     ]));
 }
 
-/// The toolbar's usage popover open on Claude Code's and Codex's limits.
+/// The usage popover open over the chat composer's context indicator, on Claude Code's and
+/// Codex's limits.
 pub(crate) fn scene_usage(s: &mut State) {
-    scene_board(s);
+    scene_agent_chat(s);
     s.settings.usage = vec![sources::usage::Provider::Claude, sources::usage::Provider::Codex];
     s.usage.reads = usage::fixture(s.now * 1000);
     s.usage.open = true;

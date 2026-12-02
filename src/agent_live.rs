@@ -282,6 +282,8 @@ impl State {
 
     pub fn close_chat(&mut self) {
         self.agents.live.pane.set_open(false);
+        // The plan limits' popover hangs off the chat's composer.
+        self.usage.open = false;
         self.sync_agent_focus();
     }
 

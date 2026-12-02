@@ -708,10 +708,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // `pl` keeps the switch clear of the traffic lights.
     let leading =
         row().w(10_000.0).shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
-    let mut trailing = row().center_y().gap(10.0).child(sync);
-    if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
-        trailing = trailing.child(usage);
-    }
+    let trailing = row().center_y().gap(10.0).child(sync);
     let mut bar = Toolbar::new().leading(leading).trailing(trailing.child(settings));
     // The update button sits in the middle of the window. The toolbar spans the board's panel
     // only, so the button moves right by half the detail pane's width, springing as it does.

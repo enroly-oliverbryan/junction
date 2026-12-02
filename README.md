@@ -108,8 +108,9 @@ Open diff and Commit, and is marked when its files changed since it was suggeste
 
 ### Usage limits
 
-A toolbar gauge for Claude Code's and Codex's plan limits: what's left in each window and when it
-resets.
+The chat composer shows the session's context usage beside the send button: tokens in the context
+window and their share of it. A click opens Claude Code's and Codex's plan limits: what's left in
+each window and when it resets.
 
 ![Usage limits](docs/screenshots/usage.png)
 

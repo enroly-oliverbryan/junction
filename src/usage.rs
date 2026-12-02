@@ -1,12 +1,12 @@
 //! The usage popover: the Claude and ChatGPT plan limits behind Claude Code and Codex, from the
-//! toolbar's gauge, drawn as T3 Code draws them (`apps/web/src/components/usage/UsageLimits.tsx`):
+//! chat composer's context indicator (`chat_features::context_indicator`), drawn as T3 Code draws them (`apps/web/src/components/usage/UsageLimits.tsx`):
 //! a row per window with the share left, a bar of what's left, and when it resets. Which providers are read is a setting
 //! (`Settings::usage`, Connections › Usage limits); `sources::usage` reads them.
 
 use std::collections::BTreeMap;
 
-use rune::{Color, El, Icon, col, el, row, text};
-use rune_kit::{IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, Switch};
+use rune::{Color, El, col, el, row, text};
+use rune_kit::{Kit, Placement, Popover, Spinner, Switch};
 
 use crate::sources::usage::{Limits, Provider, Window, duration};
 use crate::sync::Command;
@@ -17,12 +17,6 @@ use crate::State;
 const STALE_MS: i64 = 60_000;
 const BAR_W: f32 = 150.0;
 
-/// A gauge: the toolbar's usage button.
-static GAUGE: Icon = Icon {
-    name: "junction-gauge",
-    view: 24.0,
-    body: r#"<path d="m12 14 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/><path d="M3.34 19a10 10 0 1 1 17.32 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/>"#,
-};
 /// One provider's last read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Read {
@@ -100,18 +94,19 @@ fn color(p: Provider, k: &Kit) -> Color {
     }
 }
 
-/// The toolbar's gauge, with the popover when it's open. Nothing when no provider is on.
-pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    if s.settings.usage.is_empty() {
-        return None;
+/// The popover's anchor: the chat composer's context indicator (`chat_features`) keys itself so.
+pub const ANCHOR: &str = "usage-trigger";
+
+/// Whether the context indicator opens the popover: some provider is on.
+pub fn available(s: &State) -> bool {
+    !s.settings.usage.is_empty()
+}
+
+/// The popover, above the chat composer's context indicator, while it's open.
+pub fn popover(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    if !available(s) || !s.usage.open {
+        return;
     }
-    let trigger = IconButton::new(&GAUGE)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Usage limits")
-        .help("Usage limits")
-        .on_press(|s: &mut State| s.toggle_usage())
-        .build(k)
-        .key("open-usage");
     let now = s.now * 1000;
     let mut body = col().w(440.0).gap(16.0);
     for p in &s.settings.usage {
@@ -136,18 +131,16 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     body = body.child(foot.child(el().grow(1.0)).child(refresh));
     // Wider than a popover's default 320 points: a window's row is T3's three columns.
     let wide = crate::theme::popover_kit(k, 200.0, 480.0);
-    Some(
-        Popover::new("usage")
-            .trigger(trigger)
-            .title("Usage limits")
-            .label("Usage limits")
-            .placement(Placement::BottomEnd)
-            .padding(12.0)
-            .child(body)
-            .open(s.usage.open)
-            .on_close(|s: &mut State| s.usage.open = false)
-            .build(&wide, layer),
-    )
+    // Its trigger is the indicator, drawn in the composer's toolbar under `ANCHOR`.
+    Popover::new("usage")
+        .title("Usage limits")
+        .label("Usage limits")
+        .placement(Placement::TopEnd)
+        .padding(12.0)
+        .child(body)
+        .open(true)
+        .on_close(|s: &mut State| s.usage.open = false)
+        .build(&wide, layer);
 }
 
 /// "just now", "4m ago", "2h 10m ago".

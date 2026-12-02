@@ -79,14 +79,15 @@ fn sync_visibility(s: &mut State) {
 }
 
 /// The model and effort triggers, after the attach button, as Desktop's toolbar; just the attach
-/// button until the service has listed its models. The session's context usage follows them.
+/// button until the service has listed its models. The session's context usage sits at the far
+/// end, left of the send button.
 pub fn toolbar(s: &State, p: &Pal) -> Vec<El> {
     let mut items = vec![session_view::composer::attach_button::<State>(p)];
     if !s.agents.live.pickers.models.is_empty() {
         items.extend(session_view::pickers::view::triggers(s, p));
     }
-    items.extend(crate::chat_features::context_indicator(s, p));
     items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
+    items.extend(crate::chat_features::context_indicator(s, p));
     items
 }
 
@@ -178,7 +179,9 @@ mod tests {
         if let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) {
             a.tokens = None;
         }
-        assert_eq!(context_usage(&s), None, "nothing before a step reports its tokens");
+        assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 0, limit: Some(400_000) }), "none yet: the session's model's window, empty");
+        s.agents.live.focused = None;
+        assert_eq!(context_usage(&s), None, "no session in the chat");
     }
 
     #[test]

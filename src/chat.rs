@@ -862,6 +862,8 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));
     let revert = crate::history::revert_bar(s, k, id);
     let commits = crate::commits::tray(s, k, id, layer);
+    // Plan limits, over the composer's context indicator.
+    crate::usage::popover(s, k, layer);
     pane.child(head)
         .child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline))
         .children(commits)

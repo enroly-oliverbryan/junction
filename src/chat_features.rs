@@ -135,25 +135,29 @@ impl ContextUsage {
     }
 }
 
-/// The chat's session's [`ContextUsage`]; none before a step has reported its tokens.
+/// The chat's session's [`ContextUsage`]: zero tokens before a step has reported any, as in
+/// Desktop. None without a session in the chat.
 pub fn context_usage(s: &State) -> Option<ContextUsage> {
     let live = &s.agents.live;
     let session = live.focused.as_deref()?;
-    let t = live.transcript_of(session)?;
-    let (step, t) = session_view::usage::last_with_usage(t, crate::history::session_revert(s, session), |_| true)?;
-    let tokens = t.input + t.output + t.reasoning + t.cache_read + t.cache_write;
-    // The step's own model, as its tokens filled that model's window.
-    let model = step.model.clone().or_else(|| live.get(session).and_then(|l| l.model.clone()));
+    let running = live.get(session).and_then(|l| l.model.clone());
+    let step = live.transcript_of(session).and_then(|t| session_view::usage::last_with_usage(t, crate::history::session_revert(s, session), |_| true));
+    let (tokens, model) = match step {
+        // The step's own model, as its tokens filled that model's window.
+        Some((step, t)) => (t.input + t.output + t.reasoning + t.cache_read + t.cache_write, step.model.clone().or(running)),
+        None => (0, running),
+    };
     let limit = model.and_then(|m| live.pickers.limits.get(&m.key()).copied());
     Some(ContextUsage { tokens, limit })
 }
 
-/// The composer toolbar's context usage, after the model and effort pickers: Desktop's ring of
-/// the window used, then the tokens and that share; its tooltip has the exact count and window.
+/// The composer toolbar's context usage, left of the send button: Desktop's ring of the window
+/// used, then the tokens and that share; its tooltip has the exact count and window. A press
+/// opens the plan limits' popover (`usage.rs`) above it, while a provider's limits are read.
 pub fn context_indicator(s: &State, p: &Pal) -> Option<El> {
     use session_view::compaction::compact;
     let u = context_usage(s)?;
-    let (words, help) = match (u.percent(), u.limit) {
+    let (words, mut help) = match (u.percent(), u.limit) {
         (Some(pct), Some(limit)) => (
             format!("{} · {pct}%", compact(u.tokens)),
             format!("{} tokens, {pct}% of the {} context window", grouped(u.tokens), compact(limit)),
@@ -161,19 +165,20 @@ pub fn context_indicator(s: &State, p: &Pal) -> Option<El> {
         _ => (compact(u.tokens), format!("{} tokens", grouped(u.tokens))),
     };
     let ring = u.percent().map(|pct| session_view::composer::attachments::progress_circle(p, pct));
-    Some(
-        rune::row()
-            .key("context-usage")
-            .role("status")
-            .label(help.clone())
-            .help(help)
-            .h(28.0)
-            .px(6.0)
-            .gap(6.0)
-            .center_y()
-            .children(ring)
-            .child(rune::text(words).font(opencode_ui::style::UI.features("\"tnum\"")).color(p.faint).a11y_hidden()),
-    )
+    let label = rune::row().gap(6.0).center_y().children(ring).child(rune::text(words).font(opencode_ui::style::UI.features("\"tnum\"")).color(p.faint));
+    if !crate::usage::available(s) {
+        return Some(rune::row().key("context-usage").role("status").label(help.clone()).help(help).h(28.0).px(6.0).center_y().child(label.a11y_hidden()));
+    }
+    let open = s.usage.open;
+    help.push_str(" · Usage limits");
+    let mut button = session_view::composer::ghost_with(p, "context-usage", label.a11y_hidden(), false, open)
+        .px(6.0)
+        .label(help.clone())
+        .expanded(open)
+        .on_press(|s: &mut State| s.toggle_usage());
+    button = if open { button.fill(p.pressed) } else { button.help(help).help_above() };
+    // The popover anchors to this key (`usage::ANCHOR`).
+    Some(rune::row().key(crate::usage::ANCHOR).child(button))
 }
 
 /// 45213 → "45,213".
