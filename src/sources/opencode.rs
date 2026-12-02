@@ -418,6 +418,12 @@ pub fn resend_first(session: &str, dir: &str, prompt: &FirstPrompt) -> Result<()
     send_first(&server, session, dir, prompt)
 }
 
+/// Renames a session on the service, connecting first. Blocking.
+pub fn rename(session: &str, title: &str) -> Result<(), String> {
+    let (server, _) = connect()?;
+    server.rename_session(session, title).map_err(|e| e.to_string())
+}
+
 /// Deletes a session on the service, with its messages. One the service no longer has counts as
 /// deleted. Its worktree, if it had one, stays. Only the live tests clean up with it: Junction
 /// itself only disconnects sessions.

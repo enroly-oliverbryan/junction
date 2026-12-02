@@ -54,6 +54,9 @@ pub struct AgentLive {
     pub composer: TextEdit,
     pub files: Vec<opencode_kit::model::Attachment>,
     pub paths: Vec<opencode_kit::client::PathAttachment>,
+    /// The session whose title the chat header is renaming (a press on it), and the name typed.
+    pub rename: Option<String>,
+    pub rename_edit: TextEdit,
     /// Requests answered here whose answer the stream hasn't confirmed yet.
     pub answered: HashSet<String>,
     /// The idle time each session was last marked seen at, so it's sent once.
@@ -118,6 +121,8 @@ impl Default for AgentLive {
             composer: TextEdit::new(""),
             files: Vec::new(),
             paths: Vec::new(),
+            rename: None,
+            rename_edit: TextEdit::new(""),
             answered: HashSet::new(),
             viewed: HashMap::new(),
             view: session_view::ViewState::default(),
@@ -290,6 +295,7 @@ impl State {
             live.composer = TextEdit::new("");
             live.files.clear();
             live.paths.clear();
+            live.rename = None;
             live.dock = session_view::dock::Dock::default();
             live.view.expanded.clear();
             self.live(LiveCommand::Focus(want.clone()));

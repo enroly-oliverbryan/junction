@@ -57,6 +57,9 @@ pub enum Command {
     /// Forget a session's link to its ticket; the session stays in OpenCode (answered with
     /// `Event::AgentSessions`).
     DisconnectAgent { session: String, ticket_key: String },
+    /// Rename a recorded session in OpenCode, then in Junction's record (answered with
+    /// `Event::AgentSessions`; a failure as the live thread's `Failed`, in its chat).
+    RenameAgent { session: String, title: String },
     /// Record a session forked from a recorded one (Fork in the chat), under its ticket
     /// (answered with `Event::AgentSessions`).
     RecordFork(AgentSession),
@@ -368,6 +371,7 @@ impl Worker {
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DisconnectAgent { session, ticket_key }) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &session, &ticket_key)),
+                    Some(Command::RenameAgent { session, title }) => self.agent_thread(move |store, emit| rename_agent(store, emit, &session, &title)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
@@ -817,6 +821,25 @@ fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session:
     };
     if let Err(e) = store.delete_agent_session(session) {
         failed(e.to_string());
+    }
+    emit_sessions(&store, emit);
+}
+
+/// OpenCode's title first, so the record only takes a name the session has. Either way the
+/// recorded list goes back, putting the old title back in the UI after a failure.
+fn rename_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str, title: &str) {
+    let failed = |error: String| emit(Event::Live(opencode_live::LiveEvent::Failed { session: session.to_owned(), error: format!("Renaming didn't take: {error}") }));
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return failed(e),
+    };
+    match opencode::rename(session, title) {
+        Ok(()) => {
+            if let Err(e) = store.rename_agent_session(session, title) {
+                failed(e.to_string());
+            }
+        }
+        Err(e) => failed(e),
     }
     emit_sessions(&store, emit);
 }

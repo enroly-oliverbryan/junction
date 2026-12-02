@@ -83,7 +83,7 @@ pub const OPENCODE: &str = "OpenCode";
 
 /// An OpenCode session Junction started for a ticket (`store`'s `agent_sessions`). The link is
 /// explicit: no title or branch matching.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentSession {
     /// OpenCode's session id (`ses_…`), chosen by Junction before the session was created.
     pub id: String,
@@ -109,6 +109,21 @@ impl AgentSession {
     /// The ticket it works on; None for a standalone session.
     pub fn ticket(&self) -> Option<&str> {
         Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
+    }
+
+    /// Its title as shown beside its ticket's key: without the "KEY: " a ticket's session is
+    /// titled with.
+    pub fn short_title(&self) -> &str {
+        self.ticket().and_then(|k| self.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&self.title)
+    }
+
+    /// The full title for `short` (`short_title`'s inverse): a session titled with its ticket's
+    /// key keeps it in front, so OpenCode's lists and Connect existing still find it by the ticket.
+    pub fn titled(&self, short: &str) -> String {
+        match self.ticket() {
+            Some(key) if self.short_title().len() != self.title.len() => format!("{key}: {short}"),
+            _ => short.to_owned(),
+        }
     }
 }
 

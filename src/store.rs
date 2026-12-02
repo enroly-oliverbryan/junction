@@ -314,6 +314,11 @@ impl Store {
         Ok(Some(prompt))
     }
 
+    pub fn rename_agent_session(&self, session_id: &str, title: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE agent_sessions SET title = ?2 WHERE session_id = ?1", params![session_id, title])?;
+        Ok(())
+    }
+
     pub fn delete_agent_session(&self, session_id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [session_id])?;
         self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;

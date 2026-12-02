@@ -686,6 +686,72 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     layer
 }
 
+/// The session's title in the chat's header. A press on it renames it: a field in its place,
+/// where Enter or leaving it saves and Escape doesn't.
+fn title(s: &State, a: &crate::model::AgentSession, k: &Kit) -> El {
+    let c = &k.c;
+    if s.agents.live.rename.as_deref() == Some(a.id.as_str()) {
+        return rune_kit::TextInput::new(&s.agents.live.rename_edit)
+            .label("Session name")
+            .text_style(k.ty.body_medium)
+            .width(None)
+            .on_edit(|s: &mut State| &mut s.agents.live.rename_edit)
+            .on_submit(|s: &mut State, _| s.finish_rename(true))
+            .on_blur(|s: &mut State, _| s.finish_rename(true))
+            .on_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+                let escape = ev.key == Key::Escape;
+                if escape {
+                    s.finish_rename(false);
+                }
+                escape
+            })
+            .build(k)
+            .key("chat-title-edit");
+    }
+    let id = a.id.clone();
+    k.interactive(
+        el().key("chat-title")
+            .role("button")
+            .label(format!("Rename {}", a.short_title()))
+            .w_full()
+            .mx(-4.0)
+            .px(4.0)
+            .py(2.0)
+            .radius(k.radius.sm)
+            .child(text(a.short_title().to_owned()).font(k.ty.body_medium).color(c.text_base).wrap().max_lines(2))
+            .on_press(move |s: &mut State| s.start_rename(&id)),
+    )
+}
+
+impl State {
+    /// The chat header's title becomes a field holding it, selected.
+    pub fn start_rename(&mut self, id: &str) {
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id) else { return };
+        let mut edit = TextEdit::new(a.short_title());
+        edit.anchor = 0;
+        edit.focus = edit.text.len();
+        edit.focused = true;
+        self.agents.live.rename_edit = edit;
+        self.agents.live.rename = Some(id.to_owned());
+    }
+
+    /// Ends the rename, saving the name typed when `save` and it's a change: the header shows it
+    /// at once, and OpenCode and Junction's record take it on the worker (`Command::RenameAgent`).
+    pub fn finish_rename(&mut self, save: bool) {
+        let Some(id) = self.agents.live.rename.take() else { return };
+        let edit = std::mem::replace(&mut self.agents.live.rename_edit, TextEdit::new(""));
+        let name = edit.text.trim();
+        let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == id) else { return };
+        if !save || name.is_empty() || name == a.short_title() {
+            return;
+        }
+        a.title = a.titled(name);
+        let title = a.title.clone();
+        self.clear_agent_error(&id);
+        self.send(crate::sync::Command::RenameAgent { session: id, title });
+    }
+}
+
 /// The chat pane: which session it is and its status, then the timeline, the agent's suggested
 /// commits, and the composer (or the dock, while the session waits on me). Its popovers go in
 /// `layer`.
@@ -703,10 +769,7 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .build(k)
         .key("close-chat");
     // A ticket's session is titled "KEY: summary"; a standalone one goes by its checkout.
-    let (label, title) = match a.ticket() {
-        Some(key) => (key.to_owned(), a.title.split_once(": ").map(|(_, t)| t).unwrap_or(&a.title).to_owned()),
-        None => (a.checkout.clone(), a.title.clone()),
-    };
+    let label = a.ticket().map_or_else(|| a.checkout.clone(), str::to_owned);
     let mut top = row().w_full().center_y().gap(8.0).child(text(format!("{label} · OpenCode")).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
     let open_id = a.id.clone();
     // The editor's mark when Desktop has one, else its name.
@@ -753,7 +816,7 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .padding(16.0)
         .pb(8.0)
         .child(top.child(close))
-        .child(text(title).font(k.ty.body_medium).color(c.text_base).wrap().max_lines(2))
+        .child(title(s, a, k))
         .child(crate::agent_live::status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id) {
         head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
@@ -848,6 +911,44 @@ mod tests {
         let mut tx = Tx::default();
         s.composer_send(&mut tx);
         assert!(s.agents.live.files.is_empty() && s.agents.live.paths.is_empty(), "they went with it");
+    }
+
+    #[test]
+    fn pressing_the_title_renames_the_session_keeping_its_tickets_key() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let id = s.agents.live.chat.clone().unwrap();
+        let before = s.agents.sessions.iter().find(|a| a.id == id).unwrap().clone();
+        let key = before.ticket().unwrap().to_owned();
+        s.start_rename(&id);
+        let edit = &s.agents.live.rename_edit;
+        assert_eq!(edit.text, before.short_title(), "the field holds the title as shown, without the key");
+        assert!(edit.focused && edit.anchor == 0 && edit.focus == edit.text.len(), "focused, all selected");
+
+        s.agents.live.rename_edit = TextEdit::new("  Something else  ");
+        s.finish_rename(false);
+        assert_eq!(s.agents.live.rename, None);
+        assert_eq!(s.agents.sessions.iter().find(|a| a.id == id).unwrap().title, before.title, "Escape keeps the old name");
+
+        s.start_rename(&id);
+        s.agents.live.rename_edit = TextEdit::new("  Something else  ");
+        s.finish_rename(true);
+        assert_eq!(s.agents.sessions.iter().find(|a| a.id == id).unwrap().title, format!("{key}: Something else"));
+
+        s.start_rename(&id);
+        s.agents.live.rename_edit = TextEdit::new("   ");
+        s.finish_rename(true);
+        assert_eq!(s.agents.sessions.iter().find(|a| a.id == id).unwrap().title, format!("{key}: Something else"), "a blank name isn't saved");
+    }
+
+    #[test]
+    fn a_title_without_its_tickets_key_is_renamed_without_one() {
+        let mut a = crate::model::AgentSession { ticket_key: "LUM-1".into(), title: "Made in OpenCode".into(), ..Default::default() };
+        assert_eq!(a.short_title(), "Made in OpenCode");
+        assert_eq!(a.titled("New"), "New");
+        a.title = "LUM-1: Fix it".into();
+        assert_eq!(a.short_title(), "Fix it");
+        assert_eq!(a.titled("New"), "LUM-1: New");
     }
 
     #[test]
