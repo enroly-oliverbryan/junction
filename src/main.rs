@@ -18,6 +18,7 @@ mod pickers;
 mod scenes;
 mod settings;
 mod setup;
+mod shortcuts;
 mod sources;
 mod store;
 mod sync;
@@ -75,6 +76,8 @@ pub struct State {
     pub settings: Settings,
     /// Settings shows instead of the board (setup always does until `Settings::ready`).
     pub settings_open: bool,
+    /// The Shortcuts dialog (⌘/) is open.
+    pub shortcuts_open: bool,
     pub form: Form,
     /// AppKit restores the window frame from the last run once this is set (`rune_mac`).
     framed: bool,
@@ -84,6 +87,11 @@ pub struct State {
 }
 
 impl State {
+    /// Opens or closes the Shortcuts dialog (⌘/).
+    pub fn toggle_shortcuts(&mut self) {
+        self.shortcuts_open = !self.shortcuts_open;
+    }
+
     /// The ticket the detail pane shows.
     pub fn selection(&self) -> Option<&Ticket> {
         let id = self.selected.as_deref()?;
@@ -268,6 +276,10 @@ pub fn menu(handle: AppHandle<State>) -> Vec<MenuItem<State>> {
     }
     let accel = |s: &str| s.parse().expect("valid accelerator");
     items.extend([
+        MenuItem::new("Keyboard Shortcuts", |s: &mut State, _| s.toggle_shortcuts())
+            .id("shortcuts")
+            .menu("Help")
+            .key_equivalent(accel("cmd+slash")),
         MenuItem::new("Actual Size", |s: &mut State, _| s.update_settings(|st| st.zoom = 1.0))
             .id("zoom-reset")
             .menu("View")
@@ -290,6 +302,7 @@ fn init() -> State {
         form: Form::new(&settings),
         settings,
         settings_open: false,
+        shortcuts_open: false,
         tickets: Vec::new(),
         prs: Vec::new(),
         selected: None,
@@ -418,10 +431,20 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings_open && opencode_ui::popup::PopupHost::popup(s).is_open() && opencode_ui::popup::key(s, ev, tx) {
         return true;
     }
+    if ev.is_command('/') {
+        s.toggle_shortcuts();
+        return true;
+    }
+    // The Shortcuts dialog takes Escape over the chat, Settings and the board behind it.
+    if ev.key == rune::Key::Escape && s.shortcuts_open {
+        s.shortcuts_open = false;
+        return true;
+    }
     if chat::on_key(s, ev, tx) {
         return true;
     }
     if ev.is_command(',') {
+        s.shortcuts_open = false;
         s.open_settings();
         return true;
     }
@@ -439,7 +462,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     // The board's keys: arrows walk the cards, Escape closes the detail. A text field has
     // taken its own keys before these arrive; a dialog or Settings keeps them.
-    let on_board = !s.settings_open && s.agents.dialog.is_none() && ev.mods == rune::Mods::default();
+    let on_board = !s.settings_open && !s.shortcuts_open && s.agents.dialog.is_none() && ev.mods == rune::Mods::default();
     if on_board {
         let step = match ev.key {
             rune::Key::Up => Some((0, -1)),
@@ -801,6 +824,24 @@ mod tests {
         s.close_settings();
         assert_eq!(s.settings.jira_project, "CAS", "an invalid key isn't saved");
         assert_eq!(s.form.project.text, "CAS", "the field goes back to the saved key");
+    }
+
+    #[test]
+    fn cmd_slash_toggles_the_shortcuts_and_escape_closes_them() {
+        let mut s = init();
+        scene_board(&mut s);
+        let mut tx = Tx::default();
+        let cmd_slash = rune::KeyEvent { key: rune::Key::Command('/'), mods: rune::Mods { cmd: true, ..Default::default() } };
+        assert!(on_key(&mut s, &cmd_slash, &mut tx));
+        assert!(s.shortcuts_open);
+        assert!(on_key(&mut s, &cmd_slash, &mut tx));
+        assert!(!s.shortcuts_open);
+
+        s.shortcuts_open = true;
+        s.inspector.set_open(true);
+        assert!(on_key(&mut s, &rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() }, &mut tx));
+        assert!(!s.shortcuts_open);
+        assert!(s.inspector.is_open(), "Escape closes the dialog, not the ticket behind it");
     }
 
     #[test]

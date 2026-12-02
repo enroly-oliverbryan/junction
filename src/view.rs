@@ -205,6 +205,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&borderless(&k));
     crate::agent::dialog(s, &k, &mut layer);
     crate::agent::disconnect_dialog(s, &k, &mut layer);
+    crate::shortcuts::dialog(s, &k, &mut layer);
     layer.extend(crate::chat::overlays(s, &k, cx));
     rune_kit::root(shell, layer)
 }

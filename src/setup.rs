@@ -392,6 +392,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     // The editor picker's menu.
     layer.extend(popup::view(s, crate::chat::palette(&k)));
+    crate::shortcuts::dialog(s, &k, &mut layer);
     rune_kit::root(body, layer)
 }
 

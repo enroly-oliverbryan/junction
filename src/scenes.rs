@@ -26,6 +26,7 @@ pub const ALL: &[Scene] = &[
     ("setup", scene_setup),
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
+    ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
     ("update-available", scene_update_available),
     ("update-building", scene_update_building),
@@ -124,6 +125,12 @@ pub(crate) fn scene_board(s: &mut State) {
     s.now = view::FIXTURE_NOW;
     s.events = view::event_fixtures();
     s.calendar.last_ok = Some(1_795_780_040);
+}
+
+/// The Shortcuts dialog (⌘/) over the board.
+fn scene_shortcuts(s: &mut State) {
+    scene_board(s);
+    s.shortcuts_open = true;
 }
 
 /// The first run's board: nothing from Jira yet, the first sync under way.
