@@ -12,10 +12,20 @@ pub struct Store {
 }
 
 /// An agent session's first prompt, kept so a failed send goes again with the same message id.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FirstPrompt {
     pub text: String,
     pub message_id: String,
+    /// Files attached in the Start agent dialog: inline (images, PDFs) and by path.
+    pub files: Vec<opencode_kit::model::Attachment>,
+    pub paths: Vec<opencode_kit::client::PathAttachment>,
+}
+
+impl FirstPrompt {
+    /// Nothing to send: the session starts with no prompt.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.files.is_empty() && self.paths.is_empty()
+    }
 }
 
 /// Last sync outcome for one source.
@@ -130,6 +140,17 @@ const MIGRATIONS: &[&str] = &[
                  state       TEXT NOT NULL DEFAULT 'pending',
                  sha         TEXT
              );",
+    // Files attached to an agent session's first prompt, kept until it's sent: inline ones with
+    // their bytes, by-path ones (`path` set) for the server to read.
+    "CREATE TABLE IF NOT EXISTS first_prompt_files (
+         session_id TEXT NOT NULL,
+         position   INTEGER NOT NULL,
+         name       TEXT NOT NULL,
+         mime       TEXT NOT NULL,
+         path       TEXT,
+         bytes      BLOB,
+         PRIMARY KEY (session_id, position)
+     );",
 ];
 
 impl Store {
@@ -247,25 +268,55 @@ impl Store {
 
     /// Records a session before its first prompt is sent, with that prompt and its message id.
     pub fn add_agent_session(&self, s: &AgentSession, prompt: &FirstPrompt) -> rusqlite::Result<()> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at],
         )?;
-        Ok(())
+        let mut insert = tx.prepare("INSERT INTO first_prompt_files (session_id, position, name, mime, path, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut position = 0;
+        for f in &prompt.files {
+            insert.execute(params![s.id, position, f.name, f.mime, None::<String>, &f.bytes[..]])?;
+            position += 1;
+        }
+        for p in &prompt.paths {
+            insert.execute(params![s.id, position, p.name, p.mime, p.path, None::<Vec<u8>>])?;
+            position += 1;
+        }
+        drop(insert);
+        tx.commit()
     }
 
     /// The first prompt as recorded, to send again.
     pub fn first_prompt(&self, session_id: &str) -> rusqlite::Result<Option<FirstPrompt>> {
-        self.conn
+        let Some(mut prompt) = self
+            .conn
             .query_row("SELECT prompt, message_id FROM agent_sessions WHERE session_id = ?1", [session_id], |r| {
-                Ok(FirstPrompt { text: r.get(0)?, message_id: r.get(1)? })
+                Ok(FirstPrompt { text: r.get(0)?, message_id: r.get(1)?, ..FirstPrompt::default() })
             })
-            .optional()
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare("SELECT name, mime, path, bytes FROM first_prompt_files WHERE session_id = ?1 ORDER BY position")?;
+        let mut rows = stmt.query([session_id])?;
+        while let Some(r) = rows.next()? {
+            let (name, mime): (String, String) = (r.get(0)?, r.get(1)?);
+            match r.get::<_, Option<String>>(2)? {
+                Some(path) => prompt.paths.push(opencode_kit::client::PathAttachment { name, mime, path }),
+                None => {
+                    let bytes: Vec<u8> = r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default();
+                    prompt.files.push(opencode_kit::model::Attachment { name, mime, bytes: bytes.into(), media: None });
+                }
+            }
+        }
+        Ok(Some(prompt))
     }
 
     pub fn delete_agent_session(&self, session_id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [session_id])?;
+        self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;
         Ok(())
     }
 
@@ -281,6 +332,10 @@ impl Store {
             "UPDATE agent_sessions SET sent_at = CASE WHEN ?2 IS NULL THEN ?3 ELSE sent_at END, error = ?2 WHERE session_id = ?1",
             params![session_id, error, now],
         )?;
+        // Sent, its files are the server's now.
+        if error.is_none() {
+            self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;
+        }
         Ok(())
     }
 
@@ -394,20 +449,28 @@ mod tests {
             sent: false,
             error: None,
         };
-        let prompt = FirstPrompt { text: "plan ENROLY-1".into(), message_id: "msg_1".into() };
+        let prompt = FirstPrompt {
+            text: "plan ENROLY-1".into(),
+            message_id: "msg_1".into(),
+            files: vec![opencode_kit::model::Attachment { mime: "image/png".into(), name: "pasted-image-1.png".into(), bytes: vec![1, 2, 3].into(), media: None }],
+            paths: vec![opencode_kit::client::PathAttachment { name: "notes.md".into(), mime: "text/plain".into(), path: "/w/notes.md".into() }],
+        };
         s.add_agent_session(&session, &prompt).unwrap();
         assert_eq!(s.agent_sessions().unwrap(), std::slice::from_ref(&session));
-        assert_eq!(s.first_prompt("ses_1").unwrap(), Some(prompt));
+        assert_eq!(s.first_prompt("ses_1").unwrap(), Some(prompt.clone()), "with its files, to send again");
 
         s.first_prompt_result("ses_1", Some("offline"), 20).unwrap();
         let failed = &s.agent_sessions().unwrap()[0];
         assert!(!failed.sent);
         assert_eq!(failed.error.as_deref(), Some("offline"));
+        assert_eq!(s.first_prompt("ses_1").unwrap(), Some(prompt), "a failed send keeps them");
 
         s.first_prompt_result("ses_1", None, 30).unwrap();
         let sent = &s.agent_sessions().unwrap()[0];
         assert!(sent.sent);
         assert_eq!(sent.error, None);
+        let left = s.first_prompt("ses_1").unwrap().unwrap();
+        assert!(left.files.is_empty() && left.paths.is_empty(), "sent, the files go");
 
         s.delete_agent_session("ses_1").unwrap();
         assert!(s.agent_sessions().unwrap().is_empty());

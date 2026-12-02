@@ -939,7 +939,7 @@ mod tests {
 
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live run".into();
-        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(repo.to_str().unwrap()), worktree: true, instructions: String::new(), model: Some(model) };
+        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(repo.to_str().unwrap()), worktree: true, instructions: String::new(), model: Some(model), files: Vec::new(), paths: Vec::new() };
         let created = opencode::create(&req, 0).expect("Start agent makes the worktree and session");
         let id = created.session.id.clone();
         let dir = created.session.directory.clone();
@@ -1064,7 +1064,7 @@ mod tests {
 
         // 1. The first prompt, as Start agent sends it (here a short one, not the ticket's).
         println!("1. first prompt");
-        let first = crate::store::FirstPrompt { text: "Reply with exactly the word PONG and nothing else. Don't use any tools.".into(), message_id: created.prompt.message_id.clone() };
+        let first = crate::store::FirstPrompt { text: "Reply with exactly the word PONG and nothing else. Don't use any tools.".into(), message_id: created.prompt.message_id.clone(), ..Default::default() };
         opencode::send_first(&created.server, &id, &first).expect("the first prompt sends");
         follow(&mut seen, &|s| running_then_idle(s, 0) && replies(s).contains("PONG"));
         assert!(replies(&seen).contains("PONG"), "the transcript has the reply: {:?}", replies(&seen));

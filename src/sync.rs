@@ -76,8 +76,9 @@ pub enum Command {
     Live(opencode_live::LiveCommand),
     /// Git for a commit suggestion, on its own thread (answered with `Event::Git`).
     Git(crate::commits::GitJob),
-    /// Read a file to attach inline to a chat prompt (answered with `Event::Attached`).
-    ReadAttachment(std::path::PathBuf),
+    /// Read a file to attach inline to a prompt: the chat's or the Start agent dialog's
+    /// (answered with `Event::Attached`).
+    ReadAttachment(std::path::PathBuf, crate::chat::AttachTo),
     /// Check for, build or install an update of Junction (answered with `Event::Update`).
     Update(self_update::Job),
 }
@@ -137,7 +138,7 @@ pub enum Event {
     Usage(usage::Provider, Result<usage::Limits, String>),
     Live(opencode_live::LiveEvent),
     Git(crate::commits::GitDone),
-    Attached(Result<opencode_kit::model::Attachment, String>),
+    Attached(crate::chat::AttachTo, Result<opencode_kit::model::Attachment, String>),
     Update(self_update::Update),
 }
 
@@ -374,9 +375,9 @@ impl Worker {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::Git(crate::commits::run(job))));
                     }
-                    Some(Command::ReadAttachment(path)) => {
+                    Some(Command::ReadAttachment(path, to)) => {
                         let emit = self.emit.clone();
-                        tokio::task::spawn_blocking(move || emit.send(Event::Attached(session_view::composer::attachments::from_path(&path))));
+                        tokio::task::spawn_blocking(move || emit.send(Event::Attached(to, session_view::composer::attachments::from_path(&path))));
                     }
                     Some(Command::ReadUsage(providers)) => self.read_usage(providers),
                     Some(Command::Update(job)) => {
@@ -781,7 +782,7 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
         return failed(format!("recording the session: {e}"));
     }
     // A standalone session started with nothing typed has no first prompt: it's ready as is.
-    if created.prompt.text.is_empty() {
+    if created.prompt.is_empty() {
         return first_prompt_result(&store, emit, &created.session.id, Ok(()));
     }
     emit_sessions(&store, emit);
@@ -859,7 +860,7 @@ fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &openc
 
 /// Records a session whose prompts don't come from Junction.
 fn record_sent(store: &Store, session: &AgentSession) -> rusqlite::Result<()> {
-    let none = crate::store::FirstPrompt { text: String::new(), message_id: String::new() };
+    let none = crate::store::FirstPrompt::default();
     store.add_agent_session(session, &none)?;
     store.first_prompt_result(&session.id, None, session.created_at)
 }

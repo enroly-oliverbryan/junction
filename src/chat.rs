@@ -418,22 +418,13 @@ impl ComposerHost for State {
     }
     fn composer_paste_files(&mut self, files: &[PathBuf]) -> bool {
         for path in files {
-            self.attach_path(path);
+            self.attach_path(path, AttachTo::Chat);
         }
         true
     }
     /// "+": a file dialog, its picks attached.
     fn composer_pick_attachment(&mut self, tx: &mut Tx) {
-        let options = rune::FileDialogOptions { title: "Attach files".into(), ..Default::default() };
-        tx.open_files(options, |s: &mut State, picked, _| match picked {
-            Ok(Some(paths)) => {
-                for path in paths {
-                    s.attach_path(&path);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => s.chat_error(e.0),
-        });
+        pick_attachments(tx, AttachTo::Chat);
     }
     fn composer_path_attachments(&self) -> &[PathAttachment] {
         &self.agents.live.paths
@@ -501,43 +492,88 @@ impl DockHost for State {
     }
 }
 
+/// Where an attached file goes: the chat's composer, or the Start agent dialog's first prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachTo {
+    Chat,
+    Start,
+}
+
 impl State {
     /// Attaches a file as OpenCode Desktop does: inline when the model reads it natively and it
     /// fits (images, PDFs, up to 20 MB), else by path for the server to read (it's this Mac's).
-    fn attach_path(&mut self, path: &Path) {
+    pub(crate) fn attach_path(&mut self, path: &Path, to: AttachTo) {
         let name = attach::name_of(path);
         match std::fs::metadata(path) {
             // Read on the worker (up to 20 MB): `Event::Attached` brings it back.
             Ok(m) if m.is_file() && attach::native_mime(path).is_some() && m.len() as usize <= attach::MAX_BYTES => {
                 if self.has_worker() {
-                    self.send(crate::sync::Command::ReadAttachment(path.to_path_buf()));
+                    self.send(crate::sync::Command::ReadAttachment(path.to_path_buf(), to));
                 } else {
                     let read = attach::from_path(path);
-                    self.attached(read);
+                    self.attached(to, read);
                 }
             }
             Ok(m) if m.is_file() => {
                 let mime = match attach::head(path) {
                     Ok(h) => attach::mime_for(path, &h).to_owned(),
-                    Err(e) => return self.chat_error(e),
+                    Err(e) => return self.attach_error(to, e),
                 };
                 let path = path.to_string_lossy().into_owned();
-                if !self.agents.live.paths.iter().any(|p| p.path == path) {
-                    self.agents.live.paths.push(PathAttachment { name, mime, path });
+                if let Some((_, paths)) = self.attachments_mut(to)
+                    && !paths.iter().any(|p| p.path == path)
+                {
+                    paths.push(PathAttachment { name, mime, path });
                 }
             }
-            Ok(_) => self.chat_error(format!("{name} is a folder")),
-            Err(e) => self.chat_error(format!("{name}: {e}")),
+            Ok(_) => self.attach_error(to, format!("{name} is a folder")),
+            Err(e) => self.attach_error(to, format!("{name}: {e}")),
         }
     }
 
-    /// A file read for the composer (`attach_path`), or why it couldn't be.
-    pub fn attached(&mut self, read: Result<opencode_kit::model::Attachment, String>) {
+    /// Files pasted or dropped: Finder's files, else an image on the clipboard as a PNG.
+    pub(crate) fn paste_attachments(&mut self, content: &rune::ClipboardContent, to: AttachTo) -> bool {
+        if !content.files().is_empty() {
+            for path in content.files() {
+                self.attach_path(path, to);
+            }
+            return true;
+        }
+        let Some(img) = content.image() else { return false };
+        let Some((files, _)) = self.attachments_mut(to) else { return false };
+        let a = Attachment { mime: "image/png".into(), name: format!("pasted-image-{}.png", files.len() + 1), bytes: img.png().into(), media: None };
+        attach::push_unique(files, a);
+        true
+    }
+
+    /// A file read for `to` (`attach_path`), or why it couldn't be.
+    pub fn attached(&mut self, to: AttachTo, read: Result<Attachment, String>) {
         match read {
             Ok(a) => {
-                attach::push_unique(&mut self.agents.live.files, a);
+                if let Some((files, _)) = self.attachments_mut(to) {
+                    attach::push_unique(files, a);
+                }
             }
-            Err(e) => self.chat_error(e),
+            Err(e) => self.attach_error(to, e),
+        }
+    }
+
+    /// `to`'s inline and by-path files; None when the dialog has closed meanwhile.
+    fn attachments_mut(&mut self, to: AttachTo) -> Option<(&mut Vec<Attachment>, &mut Vec<PathAttachment>)> {
+        match to {
+            AttachTo::Chat => Some((&mut self.agents.live.files, &mut self.agents.live.paths)),
+            AttachTo::Start => self.agents.dialog.as_mut().map(|d| (&mut d.files, &mut d.paths)),
+        }
+    }
+
+    fn attach_error(&mut self, to: AttachTo, error: String) {
+        match to {
+            AttachTo::Chat => self.chat_error(error),
+            AttachTo::Start => {
+                if let Some(d) = &mut self.agents.dialog {
+                    d.attach_error = Some(error);
+                }
+            }
         }
     }
 
@@ -547,6 +583,20 @@ impl State {
         self.agents.live.errors.retain(|(s, _)| *s != session);
         self.agents.live.errors.push((session, error));
     }
+}
+
+/// A file dialog whose picks are attached to `to`.
+pub(crate) fn pick_attachments(tx: &mut Tx, to: AttachTo) {
+    let options = rune::FileDialogOptions { title: "Attach files".into(), ..Default::default() };
+    tx.open_files(options, move |s: &mut State, picked, _| match picked {
+        Ok(Some(paths)) => {
+            for path in paths {
+                s.attach_path(&path, to);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => s.attach_error(to, e.0),
+    });
 }
 
 /// Inline code spans in `body` that name a file under `dir` (a path, maybe with `:line`).
@@ -749,11 +799,11 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let png = std::env::temp_dir().join(format!("junction-attach-{}.png", std::process::id()));
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
-        s.attach_path(&png);
+        s.attach_path(&png, AttachTo::Chat);
         let _ = std::fs::remove_file(&png);
-        s.attach_path(&dir.join("Cargo.toml"));
-        s.attach_path(&dir.join("Cargo.toml"));
-        s.attach_path(&dir.join("src"));
+        s.attach_path(&dir.join("Cargo.toml"), AttachTo::Chat);
+        s.attach_path(&dir.join("Cargo.toml"), AttachTo::Chat);
+        s.attach_path(&dir.join("src"), AttachTo::Chat);
         let live = &s.agents.live;
         assert_eq!(live.files.len(), 1, "the image goes inline");
         assert_eq!(live.paths.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cargo.toml"], "the rest by path, once, and not the folder");

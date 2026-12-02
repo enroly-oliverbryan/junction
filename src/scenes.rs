@@ -357,12 +357,15 @@ pub(crate) fn scene_start_agent(s: &mut State) {
     }
 }
 
-/// New session (⌘N): the dialog with no ticket, a prompt typed.
+/// New session (⌘N): the dialog with no ticket, a prompt typed, a screenshot pasted and a file
+/// attached.
 pub(crate) fn scene_new_session(s: &mut State) {
     scene_opencode_detail(s);
     s.open_new_session();
     if let Some(d) = &mut s.agents.dialog {
         d.notes = rune::TextEdit::new("Add a copy-link button beside each feature env's Open button.");
+        d.files.push(opencode_kit::model::Attachment { mime: "image/png".into(), name: "pasted-image-1.png".into(), bytes: vec![0x89, b'P', b'N', b'G'].into(), media: None });
+        d.paths.push(opencode_kit::client::PathAttachment { name: "envs.md".into(), mime: "text/plain".into(), path: "/Users/sam/work/lumen/docs/envs.md".into() });
     }
 }
 

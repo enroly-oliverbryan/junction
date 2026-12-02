@@ -83,6 +83,9 @@ pub struct StartRequest {
     pub instructions: String,
     /// None: the service's default.
     pub model: Option<ModelChoice>,
+    /// Files attached in the dialog: inline (images, PDFs) and by path.
+    pub files: Vec<opencode_kit::model::Attachment>,
+    pub paths: Vec<opencode_kit::client::PathAttachment>,
 }
 
 /// A model the service offers.
@@ -323,7 +326,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         Some(t) => ticket_prompt(t, &req.checkout, &directory, req.worktree, &req.instructions),
         None => req.instructions.trim().to_owned(),
     };
-    let prompt = FirstPrompt { text, message_id: message_id() };
+    let prompt = FirstPrompt { text, message_id: message_id(), files: req.files.clone(), paths: req.paths.clone() };
     Ok(Created { server, session, prompt, worktree })
 }
 
@@ -388,12 +391,15 @@ fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
 }
 
 /// Sends a session's first prompt, led by Junction's briefing (`commit_tool::briefed`), which
-/// the chat doesn't show. Sending it again uses the same message id.
+/// the chat doesn't show. Sending it again uses the same message id. Its files go as the chat's
+/// do: inline ones in the prompt, by-path ones as `Attached file:` lines the server reads.
 pub fn send_first(server: &Server, session: &str, prompt: &FirstPrompt) -> Result<(), String> {
     let p = Prompt {
         id: Some(prompt.message_id.clone()),
-        text: super::commit_tool::briefed(&prompt.text),
+        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths)),
         display_text: Some(prompt.text.clone()),
+        files: opencode_kit::prompt::attachment_inputs(&prompt.files),
+        attachments: prompt.paths.clone(),
         ..Prompt::default()
     };
     server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
@@ -585,7 +591,7 @@ mod tests {
     fn live_create_session() {
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live test".into();
-        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None };
+        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None, files: Vec::new(), paths: Vec::new() };
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));

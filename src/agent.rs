@@ -10,6 +10,7 @@ use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, Field, Kit, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
 
 use crate::State;
+use crate::chat::AttachTo;
 use crate::model::AgentSession;
 use crate::setup::SettingsTab;
 use crate::settings::ModelChoice;
@@ -90,6 +91,13 @@ pub struct StartDialog {
     /// None until the models are listed (or when none fits).
     pub model: Option<ModelChoice>,
     pub notes: TextEdit,
+    /// Files for the first prompt (pasted, dropped or picked): inline and by path, and why the
+    /// last one couldn't be attached.
+    pub files: Vec<opencode_kit::model::Attachment>,
+    pub paths: Vec<opencode_kit::client::PathAttachment>,
+    pub attach_error: Option<String>,
+    /// A file drag is over the dialog.
+    pub drop_over: bool,
     /// The `Select` that's open: `CHECKOUT_MENU` or `MODEL_MENU`.
     pub open_menu: Option<&'static str>,
 }
@@ -139,6 +147,10 @@ impl State {
             worktree,
             model,
             notes: TextEdit::new(""),
+            files: Vec::new(),
+            paths: Vec::new(),
+            attach_error: None,
+            drop_over: false,
             open_menu: None,
         });
         self.send(Command::ListModels);
@@ -268,7 +280,7 @@ impl State {
         self.agents.start_errors.retain(|(k, _)| *k != d.ticket_key);
         self.agents.starting.push((d.ticket_key.clone(), label));
         self.agents.open_standalone |= ticket.is_none();
-        let req = StartRequest { ticket, checkout, worktree: d.worktree, instructions: d.notes.text.clone(), model: d.model.clone() };
+        let req = StartRequest { ticket, checkout, worktree: d.worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths };
         self.send(Command::StartAgent(Box::new(req)));
     }
 
@@ -505,8 +517,21 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
             .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").notes)
             .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| s.start_key(ev))
             .on_submit(|s: &mut State, _| s.start_agent())
+            // An image or Finder's files on the clipboard attach rather than paste as text.
+            .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _: &mut Tx| s.paste_attachments(content, AttachTo::Start))
+            .trailing(attach_button(k))
             .build(k)
             .key("start-notes");
+        let notes = match attachments(d, k) {
+            Some(chips) => col().w_full().gap(8.0).child(notes).child(chips),
+            None => notes,
+        };
+        let notes = match &d.attach_error {
+            Some(e) => col().w_full().gap(6.0).child(notes).child(text(e.clone()).font(k.ty.small).color(red(k)).wrap()),
+            None => notes,
+        };
+        // A file drag over the dialog lights the prompt it lands in.
+        let notes = if d.drop_over { notes.radius(k.radius.sm).outline(2.0, 2.0, k.c.border_focus) } else { notes };
         let path = current.map(|c| c.path.clone()).unwrap_or_default();
         let start = button("Start").disabled(!s.can_start(d)).on_press(|s: &mut State| s.start_agent()).build(k).key("start-go");
         col()
@@ -517,12 +542,84 @@ fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
             .child(model)
             .child(Field::new().label("Worktree").control(worktree).suffix("A fresh worktree of the checkout, so the checkout itself is left as it is.").build(k))
             .child(if standalone {
-                Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat.").build(k)
+                Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat. Paste or drop images and files to attach them.").build(k)
             } else {
-                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way.").build(k)
+                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets the ticket and your /ticket steps either way. Paste or drop images and files to attach them.").build(k)
             })
             .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
+            // Files dropped anywhere on the dialog attach to the prompt.
+            .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| {
+                for path in files {
+                    s.attach_path(path, AttachTo::Start);
+                }
+            })
+            .on_drop_hover(|s: &mut State, over, _: &mut Tx| {
+                if let Some(d) = &mut s.agents.dialog {
+                    d.drop_over = over;
+                }
+            })
     }
+}
+
+/// The prompt's "Attach files" button: a file dialog, its picks attached.
+fn attach_button(k: &Kit) -> El {
+    rune_kit::IconButton::new(&rune_kit::glyphs::PLUS)
+        .variant(rune_kit::IconButtonVariant::GhostMuted)
+        .label("Attach files")
+        .help("Attach files")
+        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            if let Some(d) = &mut s.agents.dialog {
+                d.attach_error = None;
+            }
+            crate::chat::pick_attachments(tx, AttachTo::Start);
+        })
+        .build(k)
+        .key("start-attach")
+}
+
+/// The prompt's attached files, each with a remove button. None when there are none.
+fn attachments(d: &StartDialog, k: &Kit) -> Option<El> {
+    if d.files.is_empty() && d.paths.is_empty() {
+        return None;
+    }
+    let chip = |key: String, glyph: &'static rune::Icon, name: &str, help: String, on_remove: Box<dyn Fn(&mut StartDialog)>| {
+        let remove = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
+            .variant(rune_kit::IconButtonVariant::GhostMuted)
+            .label(format!("Remove {name}"))
+            .on_press(move |s: &mut State| {
+                if let Some(d) = &mut s.agents.dialog {
+                    on_remove(d);
+                }
+            })
+            .build(k)
+            .key(format!("{key}-remove"));
+        row()
+            .key(key)
+            .gap(6.0)
+            .center_y()
+            .pl(8.0)
+            .pr(2.0)
+            .py(2.0)
+            .max_w(220.0)
+            .radius(k.radius.sm)
+            .border(1.0, k.c.border_muted)
+            .help(help)
+            .child(rune::icon(glyph, 14.0).color(k.c.text_muted))
+            .child(text(name.to_owned()).font(k.ty.small).color(k.c.text_base).truncate().shrink().min_w(0.0))
+            .child(remove)
+    };
+    let mut r = row().key("start-attachments").w_full().wrap().gap(6.0);
+    for f in &d.files {
+        let id = session_view::images::identity(f);
+        let glyph = if f.is_image() { &rune_kit::glyphs::FILE_IMAGE } else { &rune_kit::glyphs::FILE };
+        let gone = id.clone();
+        r = r.child(chip(format!("start-file-{id}"), glyph, &f.name, f.name.clone(), Box::new(move |d| d.files.retain(|f| session_view::images::identity(f) != gone))));
+    }
+    for p in &d.paths {
+        let gone = p.path.clone();
+        r = r.child(chip(format!("start-path-{}", p.path), &rune_kit::glyphs::FILE, &p.name, p.path.clone(), Box::new(move |d| d.paths.retain(|p| p.path != gone))));
+    }
+    Some(r)
 }
 
 /// Connect existing: the service's sessions to pick from, filtered by a search.
@@ -768,6 +865,31 @@ mod tests {
         assert!(s.start_key(&key(false)));
         assert!(s.agents.dialog.is_none(), "started");
         assert_eq!(s.agents.starting, [(String::new(), "lumen".to_owned())]);
+    }
+
+    #[test]
+    fn files_attach_to_the_dialogs_prompt_and_leave_with_it() {
+        let mut s = state();
+        s.open_new_session();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let png = std::env::temp_dir().join(format!("junction-start-attach-{}.png", std::process::id()));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        s.attach_path(&png, AttachTo::Start);
+        let _ = std::fs::remove_file(&png);
+        s.attach_path(&dir.join("Cargo.toml"), AttachTo::Start);
+        s.attach_path(&dir.join("Cargo.toml"), AttachTo::Start);
+        s.attach_path(&dir.join("src"), AttachTo::Start);
+        let d = s.agents.dialog.as_ref().unwrap();
+        assert_eq!(d.files.len(), 1, "the image goes inline");
+        assert_eq!(d.paths.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cargo.toml"], "the rest by path, once, and not the folder");
+        assert!(d.attach_error.as_deref().is_some_and(|e| e.contains("folder")));
+        assert!(s.agents.live.files.is_empty() && s.agents.live.paths.is_empty(), "the chat's composer keeps its own");
+
+        s.start_agent();
+        assert!(s.agents.dialog.is_none(), "started with them");
+        // A read finishing after the dialog closed goes nowhere.
+        s.attached(AttachTo::Start, Err("late".into()));
+        s.attached(AttachTo::Start, Ok(opencode_kit::model::Attachment::default()));
     }
 
     #[test]

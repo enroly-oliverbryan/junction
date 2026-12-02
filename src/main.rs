@@ -211,7 +211,7 @@ impl State {
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
             Event::Git(done) => self.got_git(done),
-            Event::Attached(read) => self.attached(read),
+            Event::Attached(to, read) => self.attached(to, read),
             Event::Update(u) => self.got_update(u),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
