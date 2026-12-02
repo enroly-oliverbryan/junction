@@ -696,15 +696,14 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     let leading =
         row().w(10_000.0).shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
     let trailing = row().center_y().gap(10.0).child(sync);
-    let mut bar = Toolbar::new().leading(leading).trailing(trailing.child(settings));
+    let bar = Toolbar::new().leading(leading).trailing(trailing.child(settings));
     // The update button sits in the middle of the window. The toolbar spans the board's panel
     // only, so the button moves right by half the detail pane's width, springing as it does.
-    if let Some(update) = crate::update::toolbar_button(s, k, layer) {
-        let detail = if s.inspector.is_open() { (s.inspector.shown_width() - FRAME_INSET).max(0.0) } else { 0.0 };
-        let spring = rune_kit::shell::PaneMotion::new().spring_for(k, s.inspector.width());
-        bar = bar.center(row().key("update-slot").center_y().child(el().key("update-offset").w(detail).motion(spring)).child(update));
-    }
-    bar
+    // With nothing to say, it names the running build while hovered.
+    let update = crate::update::toolbar_button(s, k, layer);
+    let detail = if s.inspector.is_open() { (s.inspector.shown_width() - FRAME_INSET).max(0.0) } else { 0.0 };
+    let spring = rune_kit::shell::PaneMotion::new().spring_for(k, s.inspector.width());
+    bar.center(row().key("update-slot").center_y().child(el().key("update-offset").w(detail).motion(spring)).child(update))
 }
 
 /// The window's frame around the board's panel (`SplitView::frame_inset`). An open detail pane

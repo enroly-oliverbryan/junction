@@ -127,6 +127,8 @@ pub(crate) fn scene_board(s: &mut State) {
     s.now = view::FIXTURE_NOW;
     s.events = view::event_fixtures();
     s.calendar.last_ok = Some(1_795_780_040);
+    // An installed build, so the toolbar's hover names it as people see it.
+    s.updates.installed = Some(update::fixture_installed());
 }
 
 /// The Shortcuts dialog (⌘/) over the board.

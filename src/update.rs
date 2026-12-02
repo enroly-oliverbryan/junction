@@ -281,12 +281,13 @@ fn session_title(s: &State, session: &str) -> String {
     s.agents.sessions.iter().find(|a| a.id == session).map_or_else(|| session.to_owned(), |a| a.title.clone())
 }
 
-/// The toolbar's update button and its popover: nothing until there's something to say.
-pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+/// What the toolbar's update button says when there's something to say: its label, colour and
+/// whether a spinner goes beside it.
+fn status(s: &State, k: &Kit) -> Option<(String, rune::Color, bool)> {
     let u = &s.updates;
     let c = &k.c;
     let newer = u.remote.as_ref().is_some_and(|r| r.as_ref().is_ok_and(Remote::newer));
-    let (label, color, busy): (String, rune::Color, bool) = match (&u.build, &u.notice) {
+    Some(match (&u.build, &u.notice) {
         _ if u.installing.is_some() => ("Restarting".into(), c.text_muted, true),
         (Some(b), _) => match &b.phase {
             Phase::Building(_) => ("Building update".into(), c.text_muted, true),
@@ -300,17 +301,33 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         (None, Some((Notice::RolledBack(_), _))) => ("Update didn't start".into(), red(k), false),
         (None, None) if newer => ("Update available".into(), amber(k), false),
         (None, None) if u.checking => ("Checking for updates".into(), c.text_muted, true),
-        // Opened from the app menu's Check for Updates with nothing to show otherwise.
-        (None, None) if u.open => match &u.remote {
-            Some(Err(_)) => ("Couldn't check for updates".into(), red(k), false),
-            Some(Ok(r)) if r.ahead == Some(0) => ("Up to date".into(), c.text_muted, false),
-            _ => ("Updates".into(), c.text_muted, false),
-        },
+        (None, None) if u.open && matches!(u.remote, Some(Err(_))) => ("Couldn't check for updates".into(), red(k), false),
         (None, None) => return None,
+    })
+}
+
+/// "Junction v171": the running build, as the quiet button says it.
+fn running_name(u: &Updates) -> String {
+    match u.running() {
+        Some(Version { number: Some(n), .. }) => format!("Junction v{n}"),
+        Some(v) => format!("Junction {}", v.short()),
+        None => "Junction (development build)".into(),
+    }
+}
+
+/// The toolbar's update button and its popover. With nothing to say, the button names the
+/// running build ("Junction v171") and shows only while hovered or its popover is open.
+pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let u = &s.updates;
+    let said = status(s, k);
+    let quiet = said.is_none();
+    let (label, color, busy, help) = match said {
+        Some((label, color, busy)) => (label.clone(), color, busy, Some(label)),
+        // The whole label on hover when there's more to it than the number.
+        None => (running_name(u), k.c.text_muted, false, u.running().filter(|v| v.dirty || v.past > 0 || v.number.is_none()).map(Version::label)),
     };
-    let help = label.clone();
     let kit = k.clone();
-    let trigger = button(label.clone())
+    let mut trigger = button(label.clone())
         .label_with(move |font, _| {
             let mut r = row().gap(6.0).center_y();
             if busy {
@@ -319,23 +336,27 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             r.child(text(label).font(font).color(color))
         })
         .expanded(u.open)
-        .help(help)
-        .on_press(|s: &mut State| s.updates.open = !s.updates.open)
-        .build(k)
-        .key("open-update");
+        .on_press(|s: &mut State| s.updates.open = !s.updates.open);
+    if let Some(help) = help {
+        trigger = trigger.help(help);
+    }
+    let trigger = trigger.build(k).key("open-update");
     let wide = crate::theme::popover_kit(k, 200.0, 460.0);
-    Some(
-        Popover::new("update")
-            .trigger(trigger)
-            .title("Junction updates")
-            .label("Junction updates")
-            .placement(Placement::Bottom)
-            .padding(12.0)
-            .child(popover_body(s, k))
-            .open(u.open)
-            .on_close(|s: &mut State| s.updates.open = false)
-            .build(&wide, layer),
-    )
+    let button = Popover::new("update")
+        .trigger(trigger)
+        .title("Junction updates")
+        .label("Junction updates")
+        .placement(Placement::Bottom)
+        .padding(12.0)
+        .child(popover_body(s, k))
+        .open(u.open)
+        .on_close(|s: &mut State| s.updates.open = false)
+        .build(&wide, layer);
+    if !quiet || u.open {
+        return button;
+    }
+    // Hidden until the pointer comes over the toolbar's middle (or Tab reaches it).
+    row().key("update-reveal").hover_group_pointer().px(48.0).h_full().center_y().child(button.group_opacity(0.0, 1.0))
 }
 
 fn small(t: impl Into<String>, k: &Kit) -> El {
@@ -583,7 +604,7 @@ mod tests {
         s.got_update(Update::Checked(Ok(fixture_remote(s.now))));
         assert!(s.updates.build.is_none());
         let k = crate::theme::kit(&s.settings.look());
-        assert!(toolbar_button(&s, &k, &mut Vec::new()).is_some(), "Update available");
+        assert!(status(&s, &k).is_some(), "Update available");
     }
 
     #[test]
@@ -662,10 +683,20 @@ mod tests {
     fn the_toolbar_says_nothing_until_theres_something_to_say() {
         let mut s = state();
         let k = crate::theme::kit(&s.settings.look());
-        assert!(toolbar_button(&s, &k, &mut Vec::new()).is_none());
+        assert!(status(&s, &k).is_none());
         s.updates.remote = Some(Ok(Remote { ahead: Some(0), ..fixture_remote(s.now) }));
-        assert!(toolbar_button(&s, &k, &mut Vec::new()).is_none(), "up to date");
+        assert!(status(&s, &k).is_none(), "up to date");
         s.updates.remote = Some(Ok(fixture_remote(s.now)));
-        assert!(toolbar_button(&s, &k, &mut Vec::new()).is_some());
+        assert!(status(&s, &k).is_some());
+    }
+
+    #[test]
+    fn the_quiet_button_names_the_running_build() {
+        let mut s = state();
+        assert_eq!(running_name(&s.updates), "Junction v170");
+        s.updates.installed = Some(Version { number: None, ..fixture_installed() });
+        assert_eq!(running_name(&s.updates), "Junction 07fec3f");
+        s.updates.installed = None;
+        assert_eq!(running_name(&s.updates), "Junction (development build)");
     }
 }
