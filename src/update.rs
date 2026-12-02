@@ -516,7 +516,7 @@ pub fn fixture_remote(now: i64) -> Remote {
 }
 
 pub fn fixture_installed() -> Version {
-    Version { rev: "07fec3f9d2b4a6c8e0f1a3b5c7d9e1f2a4b6c8d0".into(), branch: Some("master".into()), dirty: false }
+    Version { rev: "07fec3f9d2b4a6c8e0f1a3b5c7d9e1f2a4b6c8d0".into(), branch: Some("master".into()), dirty: false, tree: None }
 }
 
 #[cfg(test)]
@@ -532,7 +532,7 @@ mod tests {
     }
 
     fn staged(rev: &str) -> Staged {
-        Staged { dir: PathBuf::from("/tmp/staged"), version: Version { rev: rev.into(), branch: Some("LUM-268".into()), dirty: true } }
+        Staged { dir: PathBuf::from("/tmp/staged"), version: Version { rev: rev.into(), branch: Some("LUM-268".into()), dirty: true, tree: None } }
     }
 
     #[test]
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn running_an_agents_build_master_is_offered_not_built() {
         let mut s = state();
-        s.updates.installed = Some(Version { rev: "9c2d41e".into(), branch: Some("LUM-268".into()), dirty: true });
+        s.updates.installed = Some(Version { rev: "9c2d41e".into(), branch: Some("LUM-268".into()), dirty: true, tree: None });
         s.got_update(Update::Checked(Ok(fixture_remote(s.now))));
         assert!(s.updates.build.is_none());
         let k = crate::theme::kit(&s.settings.look());
@@ -611,7 +611,7 @@ mod tests {
 
         let mut next = crate::init();
         crate::scene_agents(&mut next);
-        next.updates.installed = Some(Version { rev: "abc1234def".into(), branch: Some("LUM-268".into()), dirty: true });
+        next.updates.installed = Some(Version { rev: "abc1234def".into(), branch: Some("LUM-268".into()), dirty: true, tree: None });
         next.apply_restore(Restore { ..r });
         assert_eq!(next.agents.live.chat.as_deref(), Some("ses_2"));
         assert!(next.agents.live.pane.is_open());

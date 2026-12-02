@@ -236,7 +236,7 @@ pub(crate) fn scene_update_building(s: &mut State) {
 /// An agent's build of its Junction worktree, ready to restart onto.
 pub(crate) fn scene_update_ready(s: &mut State) {
     scene_update_available(s);
-    let version = sources::self_update::Version { rev: "9c2d41e7b0a3f5d8c1e4a7b0d3f6a9c2e5b8d1f4".into(), branch: Some("LUM-268".into()), dirty: true };
+    let version = sources::self_update::Version { rev: "9c2d41e7b0a3f5d8c1e4a7b0d3f6a9c2e5b8d1f4".into(), branch: Some("LUM-268".into()), dirty: true, tree: None };
     let staged = sources::self_update::Staged { dir: "/Users/sam/Library/Caches/Junction/updates/1-9c2d41e".into(), version };
     let origin = update::Origin::Session { session: "ses_t2".into(), directory: "/Users/sam/work/junction-wt/LUM-268".into() };
     s.updates.build = Some(update::Build { id: 1, origin, started: s.now - 200, phase: update::Phase::Ready(staged) });

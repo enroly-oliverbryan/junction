@@ -205,6 +205,22 @@ fn with<'a>(args: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
     args.iter().copied().chain(files.iter().map(String::as_str)).collect()
 }
 
+/// The tree of `dir`'s repository as it is on disk (uncommitted and untracked files in, ignored
+/// ones out), written to its object database: what `git commit -a` with every new file would
+/// commit. The user's own index is left alone.
+pub fn working_tree(dir: &Path) -> Result<String, String> {
+    let index = TempIndex::new(dir, &[])?;
+    // The user's index as the start: its stat cache spares hashing every file again.
+    let real = run(dir, &["rev-parse", "--path-format=absolute", "--git-path", "index"], &[], None)?;
+    let real = PathBuf::from(real.trim());
+    if real.is_file() {
+        std::fs::copy(&real, &index.path).map_err(|e| format!("copying {}: {e}", real.display()))?;
+    }
+    // No pathspec: the whole working tree, wherever in it `dir` is.
+    index.git(&["add", "-A"], &[])?;
+    Ok(index.git(&["write-tree"], &[])?.trim().to_owned())
+}
+
 /// An index file of its own, removed on drop: HEAD's tree, with `files` added from the working
 /// tree.
 struct TempIndex {
@@ -220,6 +236,9 @@ impl TempIndex {
         let index = TempIndex { dir: dir.to_path_buf(), path };
         let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
         index.git(&["read-tree", if born { "HEAD" } else { "--empty" }], &[])?;
+        if files.is_empty() {
+            return Ok(index);
+        }
         let known = known(dir, files, &[("GIT_INDEX_FILE", index.path.as_os_str())])?;
         if !known.is_empty() {
             index.git(&["add", "-A", "--"], &known)?;

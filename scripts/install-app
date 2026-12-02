@@ -10,7 +10,8 @@
 # Junction's own updates (src/update.rs) use the two halves: the build runs while you work, the
 # install when you press Restart. A staged DIR needs nothing from the checkout it was built in.
 #
-# The build is stamped with its revision (JUNCTION_REV, JUNCTION_BRANCH, JUNCTION_DIRTY), which
+# The build is stamped with its revision (JUNCTION_REV, JUNCTION_BRANCH, JUNCTION_DIRTY,
+# JUNCTION_TREE), which
 # Junction shows and compares with master. Each is read from git unless it's set already.
 #
 # Signs with MAC_APP_SIGN, else the self-signed "Junction Dev" identity in the login keychain,
@@ -31,6 +32,19 @@ stage() {
     JUNCTION_DIRTY=0
     [[ -n "$(git status --porcelain)" ]] && JUNCTION_DIRTY=1
     export JUNCTION_DIRTY
+  fi
+  # With uncommitted changes, the tree built (as src/sources/git.rs's working_tree): a check
+  # tells from it that commits made from those changes since are in the build.
+  if [[ -z "${JUNCTION_TREE+set}" ]]; then
+    JUNCTION_TREE=""
+    if [[ "$JUNCTION_DIRTY" == 1 ]]; then
+      local index
+      index=$(mktemp)
+      cp "$(git rev-parse --path-format=absolute --git-path index)" "$index" 2>/dev/null || rm -f "$index"
+      JUNCTION_TREE=$(GIT_INDEX_FILE="$index" git add -A && GIT_INDEX_FILE="$index" git write-tree) || JUNCTION_TREE=""
+      rm -f "$index"
+    fi
+    export JUNCTION_TREE
   fi
 
   # Builds first: it fetches the Rune checkout that holds mac-app.

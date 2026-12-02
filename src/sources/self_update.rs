@@ -33,6 +33,10 @@ pub struct Version {
     pub branch: Option<String>,
     /// Built with uncommitted changes.
     pub dirty: bool,
+    /// With uncommitted changes, the tree built (`git::working_tree`): how a check tells that
+    /// commits made from those changes since are in the build.
+    #[serde(default)]
+    pub tree: Option<String>,
 }
 
 impl Version {
@@ -60,6 +64,7 @@ pub fn installed() -> Option<Version> {
         rev: rev.to_owned(),
         branch: option_env!("JUNCTION_BRANCH").filter(|b| !b.is_empty()).map(str::to_owned),
         dirty: option_env!("JUNCTION_DIRTY") == Some("1"),
+        tree: option_env!("JUNCTION_TREE").filter(|t| !t.is_empty()).map(str::to_owned),
     })
 }
 
@@ -239,7 +244,8 @@ fn compare(repo: &Path, branch: &str, installed: Option<&Version>) -> Result<Rem
     let known = installed.filter(|v| git::run(repo, &["cat-file", "-e", &format!("{}^{{commit}}", v.rev)], &[], None).is_ok());
     let (ahead, subjects) = match known {
         Some(v) => {
-            let range = format!("{}..{upstream}", v.rev);
+            let base = contained(repo, v, &upstream).unwrap_or_else(|| v.rev.clone());
+            let range = format!("{base}..{upstream}");
             let n = git::run(repo, &["rev-list", "--count", &range], &[], None)?.trim().parse().ok();
             let log = git::run(repo, &["log", "--format=%s", "-n", "8", &range], &[], None)?;
             (n, log.lines().map(str::to_owned).collect())
@@ -247,6 +253,26 @@ fn compare(repo: &Path, branch: &str, installed: Option<&Version>) -> Result<Rem
         None => (None, Vec::new()),
     };
     Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, ahead, subjects, checked_at: chrono::Utc::now().timestamp() })
+}
+
+/// At most this many of master's commits are looked at for a dirty build's changes.
+const CONTAINED_SCAN: &str = "50";
+
+/// For a build with uncommitted changes: the newest commit on `upstream` past its revision whose
+/// changes the build already has (the uncommitted changes, committed since). A commit counts when
+/// every file changed between the build's revision and it reads the same in the build's tree.
+/// None when there's none, or the build's tree isn't known.
+fn contained(repo: &Path, installed: &Version, upstream: &str) -> Option<String> {
+    let tree = installed.tree.as_deref().filter(|_| installed.dirty)?;
+    git::run(repo, &["cat-file", "-e", &format!("{tree}^{{tree}}")], &[], None).ok()?;
+    let range = format!("{}..{upstream}", installed.rev);
+    let commits = git::run(repo, &["rev-list", "--max-count", CONTAINED_SCAN, &range], &[], None).ok()?;
+    commits.lines().map(str::trim).filter(|c| !c.is_empty()).find_map(|c| {
+        let files = git::run(repo, &["diff", "--name-only", "-z", "--no-renames", &installed.rev, c], &[], None).ok()?;
+        let files: Vec<&str> = files.split('\0').filter(|f| !f.is_empty()).collect();
+        let args: Vec<&str> = ["diff", "--quiet", "--no-renames", c, tree, "--"].into_iter().chain(files).collect();
+        git::run(repo, &args, &[], None).is_ok().then(|| c.to_owned())
+    })
 }
 
 /// Junction's worktree of `repo`, detached at `origin/<branch>` (fetched already). Made the
@@ -306,7 +332,7 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
             fetch(&repo, &branch)?;
             let dir = master_checkout(&repo, &branch)?;
             let rev = git::run(&dir, &["rev-parse", "HEAD"], &[], None)?.trim().to_owned();
-            (dir, Version { rev, branch: Some(branch), dirty: false })
+            (dir, Version { rev, branch: Some(branch), dirty: false, tree: None })
         }
         Source::Folder(folder) => {
             let dir = PathBuf::from(folder);
@@ -316,7 +342,9 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
             let rev = git::run(&dir, &["rev-parse", "HEAD"], &[], None)?.trim().to_owned();
             let dirty = !git::run(&dir, &["status", "--porcelain"], &[], None)?.trim().is_empty();
             let branch = git::branch(&dir)?;
-            (dir, Version { rev, branch, dirty })
+            // Not knowing the tree only costs the check's precision: the build goes on.
+            let tree = if dirty { git::working_tree(&dir).inspect_err(|e| crate::log::error(format_args!("the working tree of {folder}: {e}"))).ok() } else { None };
+            (dir, Version { rev, branch, dirty, tree })
         }
     };
     let stage = updates_dir().join(format!("{id}-{}", version.short()));
@@ -334,6 +362,7 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
         .env("JUNCTION_REV", &version.rev)
         .env("JUNCTION_BRANCH", version.branch.as_deref().unwrap_or(""))
         .env("JUNCTION_DIRTY", if version.dirty { "1" } else { "0" })
+        .env("JUNCTION_TREE", version.tree.as_deref().unwrap_or(""))
         // Cargo's progress bar is for terminals.
         .env("CARGO_TERM_PROGRESS_WHEN", "never")
         .stdin(Stdio::null())
@@ -474,7 +503,7 @@ mod tests {
 
     #[test]
     fn a_version_reads_as_branch_and_short_revision() {
-        let v = Version { rev: "07fec3f1234567".into(), branch: Some("master".into()), dirty: false };
+        let v = Version { rev: "07fec3f1234567".into(), branch: Some("master".into()), dirty: false, tree: None };
         assert_eq!(v.label(), "master @ 07fec3f");
         assert_eq!(Version { branch: None, dirty: true, ..v }.label(), "07fec3f + uncommitted changes");
     }
@@ -515,7 +544,7 @@ mod tests {
     #[test]
     fn a_check_counts_the_commits_master_has_past_the_installed_build() {
         let (_origin, clone) = with_origin("check");
-        let installed = Version { rev: clone.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), dirty: false };
+        let installed = Version { rev: clone.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), dirty: false, tree: None };
         let dir = clone.0.to_str().unwrap();
         let r = check(Some(dir), Some(&installed)).unwrap();
         assert_eq!((r.branch.as_str(), r.ahead, r.subjects.clone()), ("master", Some(1), vec!["Newer on master".to_owned()]));
@@ -525,6 +554,32 @@ mod tests {
         let unknown = Version { rev: "0".repeat(40), ..installed };
         assert_eq!(check(Some(dir), Some(&unknown)).unwrap().ahead, None, "a revision the repository doesn't have");
         assert!(check(Some("/nowhere/junction"), None).unwrap_err().contains("isn't there any more"));
+    }
+
+    #[test]
+    fn a_dirty_build_has_the_commits_made_from_its_changes() {
+        let (origin, clone) = with_origin("dirty");
+        let dir = clone.0.to_str().unwrap();
+        let rev = clone.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let build = |clone: &Repo| Version { rev: rev.clone(), branch: Some("master".into()), dirty: true, tree: Some(git::working_tree(&clone.0).unwrap()) };
+
+        // Master's newer commit, built before it was committed, with other changes beside it.
+        clone.write("a.txt", "newer\n");
+        clone.write("b.txt", "not committed\n");
+        clone.write("notes.txt", "untracked\n");
+        let installed = build(&clone);
+        assert_eq!(clone.git(&["diff", "--cached", "--name-only"]), "", "the user's index is left alone");
+        assert_eq!(check(Some(dir), Some(&installed)).unwrap().ahead, Some(0));
+        assert_eq!(check(Some(dir), Some(&Version { tree: None, ..installed.clone() })).unwrap().ahead, Some(1), "no tree: by revision");
+
+        origin.write("c.txt", "newest\n");
+        origin.git(&["add", "c.txt"]);
+        origin.git(&["commit", "-qm", "Newest on master"]);
+        let r = check(Some(dir), Some(&installed)).unwrap();
+        assert_eq!((r.ahead, r.subjects), (Some(1), vec!["Newest on master".to_owned()]));
+
+        clone.write("a.txt", "something else\n");
+        assert_eq!(check(Some(dir), Some(&build(&clone))).unwrap().ahead, Some(2), "changes that aren't master's");
     }
 
     /// Builds this checkout as an agent's `install_build` does, without installing it:
