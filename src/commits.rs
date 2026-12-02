@@ -39,6 +39,9 @@ pub struct Commits {
     /// `LAST_FOR`), or why not (shown until the next push), and when.
     pub pushing: HashSet<String>,
     pub pushed: HashMap<String, (Result<String, String>, Instant)>,
+    /// How many commits a push of each session's folder would send, as last read
+    /// (`git::unpushed`), or why it couldn't be read. Push is off at 0; unread or unreadable, on.
+    pub unpushed: HashMap<String, Result<usize, String>>,
 }
 
 pub struct CommitForm {
@@ -65,6 +68,8 @@ pub enum GitJob {
     Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String>, expect: Option<String> },
     /// Pushes the branch the session's folder is on.
     Push { session: String, dir: String },
+    /// How many commits a push of the session's folder would send.
+    Unpushed { session: String, dir: String },
 }
 
 #[derive(Debug)]
@@ -74,6 +79,7 @@ pub enum GitDone {
     Opened { id: i64, result: Result<(), String> },
     Committed { id: i64, result: Result<String, String> },
     Pushed { session: String, result: Result<String, String> },
+    Unpushed { session: String, result: Result<usize, String> },
 }
 
 /// Does a job. Blocking: the worker runs it on its own thread.
@@ -87,6 +93,7 @@ pub fn run(job: GitJob) -> GitDone {
             GitDone::Opened { id, result }
         }
         GitJob::Push { session, dir } => GitDone::Pushed { session, result: git::push(Path::new(&dir)) },
+        GitJob::Unpushed { session, dir } => GitDone::Unpushed { session, result: git::unpushed(Path::new(&dir)) },
         GitJob::Commit { id, dir, files, message, branch, expect } => {
             GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref(), expect.as_deref()) }
         }
@@ -124,16 +131,32 @@ impl State {
         self.agents.commits.list.push(c);
     }
 
-    /// Checks whether the session's suggestions still hold what was suggested.
+    /// Checks whether the session's suggestions still hold what was suggested, and whether its
+    /// folder has commits to push.
     pub fn check_commits(&mut self, session: &str) {
         let items: Vec<_> = self.commits_for(session).map(|c| (c.id, c.directory.clone(), c.files.clone(), c.fingerprint.clone())).collect();
         if !items.is_empty() {
             self.send(Command::Git(GitJob::Check(items)));
         }
+        self.check_unpushed(session);
+    }
+
+    /// Reads how many commits a push of the session's folder would send.
+    fn check_unpushed(&mut self, session: &str) {
+        let Some(dir) = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.clone()) else { return };
+        self.send(Command::Git(GitJob::Unpushed { session: session.to_owned(), dir }));
+    }
+
+    /// Whether Push has nothing to send: read as 0 commits.
+    pub fn nothing_to_push(&self, session: &str) -> bool {
+        matches!(self.agents.commits.unpushed.get(session), Some(Ok(0)))
     }
 
     /// Push in the chat's header: the session's branch to its remote, on the worker.
     pub fn push_session(&mut self, session: &str) {
+        if self.nothing_to_push(session) {
+            return;
+        }
         let Some(dir) = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.clone()) else { return };
         let c = &mut self.agents.commits;
         if !c.pushing.insert(session.to_owned()) {
@@ -245,7 +268,11 @@ impl State {
             }
             GitDone::Pushed { session, result } => {
                 commits.pushing.remove(&session);
-                commits.pushed.insert(session, (result, Instant::now()));
+                commits.pushed.insert(session.clone(), (result, Instant::now()));
+                self.check_unpushed(&session);
+            }
+            GitDone::Unpushed { session, result } => {
+                commits.unpushed.insert(session, result);
             }
             GitDone::Committed { id, result } => match result {
                 Ok(sha) => {
@@ -511,6 +538,23 @@ mod tests {
         s.agents.commits.pushed.get_mut(&id).unwrap().1 = Instant::now() - LAST_FOR;
         assert!(expire(&mut s, &mut tx), "gone after LAST_FOR");
         assert!(s.agents.commits.pushed.is_empty());
+    }
+
+    #[test]
+    fn push_is_off_with_nothing_to_push() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let id = s.agents.live.chat.clone().unwrap();
+        assert!(!s.nothing_to_push(&id), "on until read");
+        s.got_git(GitDone::Unpushed { session: id.clone(), result: Err("not a repository".into()) });
+        assert!(!s.nothing_to_push(&id), "on when unreadable: the push says why");
+        s.got_git(GitDone::Unpushed { session: id.clone(), result: Ok(0) });
+        assert!(s.nothing_to_push(&id));
+        s.push_session(&id);
+        assert!(!s.agents.commits.pushing.contains(&id), "nothing sent");
+        s.got_git(GitDone::Unpushed { session: id.clone(), result: Ok(2) });
+        s.push_session(&id);
+        assert!(s.agents.commits.pushing.contains(&id));
     }
 
     #[test]

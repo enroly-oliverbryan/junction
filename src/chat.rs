@@ -788,12 +788,18 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     };
     top = top.child(open.key("open-in-editor"));
     let pushing = s.agents.commits.pushing.contains(&a.id);
+    let nothing = s.nothing_to_push(&a.id);
     let push_id = a.id.clone();
+    let push_help = match (pushing, nothing) {
+        (true, _) => "Pushing…",
+        (false, true) => "Nothing to push",
+        (false, false) => "Push the branch this session's folder is on",
+    };
     top = top.child(
         IconButton::new(&PUSH)
             .label(if pushing { "Pushing…" } else { "Push" })
-            .disabled(pushing)
-            .help(if pushing { "Pushing…" } else { "Push the branch this session's folder is on" })
+            .disabled(pushing || nothing)
+            .help(push_help)
             .on_press(move |s: &mut State| s.push_session(&push_id))
             .build(k)
             .key("push-chat"),

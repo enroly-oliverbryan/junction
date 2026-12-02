@@ -162,6 +162,19 @@ pub fn push(dir: &Path) -> Result<String, String> {
     Ok(format!("{branch} to {remote}"))
 }
 
+/// How many commits `push` would send, without asking the remote: those ahead of the upstream
+/// as last fetched, or, on a branch with none, those on no remote at all. 0 on a detached HEAD,
+/// which `push` refuses.
+pub fn unpushed(dir: &Path) -> Result<usize, String> {
+    if branch(dir)?.is_none() {
+        return Ok(0);
+    }
+    let has_upstream = run(dir, &["rev-parse", "-q", "--verify", "@{u}"], &[], None).is_ok();
+    let range: &[&str] = if has_upstream { &["rev-list", "--count", "@{u}..HEAD"] } else { &["rev-list", "--count", "HEAD", "--not", "--remotes"] };
+    let out = run(dir, range, &[], None)?;
+    out.trim().parse().map_err(|e| format!("counting commits to push: {e}"))
+}
+
 /// The environment for git talking to a remote: never asks for a password or a host key, so one
 /// that would is an error, not a hang.
 pub(crate) fn quiet() -> Vec<(&'static str, std::ffi::OsString)> {
@@ -448,10 +461,16 @@ pub(crate) mod tests {
         run(&r.0, &["init", "-q", "--bare", remote.to_str().unwrap()], &[], None).unwrap();
         assert!(push(&r.0).unwrap_err().contains("no remote"));
         r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        assert_eq!(unpushed(&r.0), Ok(1), "no upstream: the commit no remote has");
         assert_eq!(push(&r.0), Ok("main to origin".into()), "the first push sets the upstream");
+        assert_eq!(unpushed(&r.0), Ok(0), "nothing left to push");
         r.write("a.txt", "pushed\n");
         commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap();
+        assert_eq!(unpushed(&r.0), Ok(1), "ahead of the upstream");
         assert_eq!(push(&r.0), Ok("main to origin".into()));
+        assert_eq!(unpushed(&r.0), Ok(0));
+        r.git(&["switch", "-q", "-c", "feature"]);
+        assert_eq!(unpushed(&r.0), Ok(0), "a new branch with nothing of its own yet");
         let head = r.git(&["rev-parse", "HEAD"]);
         let remote_head = run(&remote, &["rev-parse", "main"], &[], None).unwrap();
         assert_eq!(head, remote_head, "the remote has the commit");
