@@ -119,7 +119,12 @@ pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&s
     if expect.is_some_and(|f| f != fingerprint(&text)) {
         return Err("These files changed since you opened this: check the diff again.".into());
     }
-    run(dir, &with(&["add", "-A", "--"], &files), &[], None)?;
+    // A deletion already staged (`git rm`) is in neither the index nor the working tree, which
+    // fails `add`; `commit --only` takes it from HEAD.
+    let staging = known(dir, &files, &[])?;
+    if !staging.is_empty() {
+        run(dir, &with(&["add", "-A", "--"], &staging), &[], None)?;
+    }
     if let Err(e) = run(dir, &with(&["commit", "-q", "--only", "--cleanup=strip", "-F", "-", "--"], &files), &[], Some(message)) {
         unstage(dir, &files);
         return Err(e);
@@ -200,6 +205,16 @@ fn remove_old_diffs(dir: &Path) {
     }
 }
 
+/// The paths among `files` that `add` takes: in the index (`env` picks which) or untracked and
+/// not ignored. Any other path (neither there nor on disk) fails `add`.
+fn known(dir: &Path, files: &[String], env: &[(&str, &std::ffi::OsStr)]) -> Result<Vec<String>, String> {
+    let mut known: Vec<String> = Vec::new();
+    for list in [["ls-files", "-z", "--"].as_slice(), ["ls-files", "-z", "--others", "--exclude-standard", "--"].as_slice()] {
+        known.extend(run(dir, &with(list, files), env, None)?.split('\0').filter(|s| !s.is_empty()).map(str::to_owned));
+    }
+    Ok(known)
+}
+
 fn with<'a>(args: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
     args.iter().copied().chain(files.iter().map(String::as_str)).collect()
 }
@@ -219,12 +234,7 @@ impl TempIndex {
         let index = TempIndex { dir: dir.to_path_buf(), path };
         let born = run(dir, &["rev-parse", "-q", "--verify", "HEAD"], &[], None).is_ok();
         index.git(&["read-tree", if born { "HEAD" } else { "--empty" }], &[])?;
-        // A path git doesn't know (neither in HEAD nor an untracked file it would take) fails
-        // `add`: only the ones it knows go in.
-        let mut known: Vec<String> = Vec::new();
-        for list in [["ls-files", "-z", "--"].as_slice(), ["ls-files", "-z", "--others", "--exclude-standard", "--"].as_slice()] {
-            known.extend(index.git(list, files)?.split('\0').filter(|s| !s.is_empty()).map(str::to_owned));
-        }
+        let known = known(dir, files, &[("GIT_INDEX_FILE", index.path.as_os_str())])?;
         if !known.is_empty() {
             index.git(&["add", "-A", "--"], &known)?;
         }
@@ -380,6 +390,17 @@ pub(crate) mod tests {
         assert!(!shown.contains("staged.txt"));
         assert_eq!(r.git(&["diff", "--cached", "--name-only"]).trim(), "staged.txt", "still staged");
         assert_eq!(branch(&r.0), Ok(Some("main".into())));
+    }
+
+    #[test]
+    fn a_deletion_already_staged_with_git_rm_commits() {
+        let r = Repo::new("staged-rm");
+        r.git(&["rm", "-q", "b.txt"]);
+        r.write("a.txt", "one\nmore\n");
+        commit(&r.0, &Repo::files(&["a.txt", "b.txt"]), "Drop b", None, None).unwrap();
+        let shown = r.git(&["show", "--name-status", "--format=%s", "HEAD"]);
+        assert!(shown.contains("M\ta.txt") && shown.contains("D\tb.txt"), "{shown}");
+        assert_eq!(r.git(&["status", "--porcelain"]).trim(), "", "nothing left over");
     }
 
     #[test]
