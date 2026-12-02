@@ -24,7 +24,7 @@ use crate::State;
 /// Where `Restore` is kept between the old build and the new.
 const RESTORE_KEY: &str = "update.restore";
 /// How long the toolbar says the update went in, after the restart.
-const NOTICE_FOR: Duration = Duration::from_secs(20);
+const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// The installer quits Junction within seconds (it waits up to 10 for the quit, then 15 for the
 /// new build): longer, and it stopped first.
 const INSTALL_WITHIN: Duration = Duration::from_secs(90);
@@ -284,7 +284,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             Phase::Ready(_) => ("Restart to update".into(), green(k), false),
             Phase::Failed(_) => ("Update failed".into(), red(k), false),
         },
-        (None, Some((Notice::Updated(v), _))) => (format!("Updated to {v}"), green(k), false),
+        (None, Some((Notice::Updated(_), _))) => ("Updated".into(), green(k), false),
         (None, Some((Notice::RolledBack(_), _))) => ("Update didn't start".into(), red(k), false),
         (None, None) if newer => ("Update available".into(), amber(k), false),
         (None, None) if u.checking => ("Checking for updates".into(), c.text_muted, true),
