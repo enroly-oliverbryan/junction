@@ -186,10 +186,17 @@ pub struct CalEvent {
     pub declined: bool,
 }
 
-/// The meeting the countdown is about: the one on now, else the next one today. Skips all-day
-/// and declined events.
+/// How far ahead the next meeting shows its countdown.
+pub const MEETING_LEAD_SECS: i64 = 15 * 60;
+
+/// The meeting the countdown is about: the one on now, else the next one starting within
+/// `MEETING_LEAD_SECS`. Skips all-day and declined events.
 pub fn next_event(events: &[CalEvent], now: i64) -> Option<&CalEvent> {
-    events.iter().filter(|e| !e.all_day && !e.declined && e.end > now).min_by_key(|e| (e.start, e.end))
+    events
+        .iter()
+        .filter(|e| !e.all_day && !e.declined && e.end > now)
+        .min_by_key(|e| (e.start, e.end))
+        .filter(|e| e.start - now <= MEETING_LEAD_SECS)
 }
 
 /// "in 12m", "in 1h 5m", "now · 20m left".
@@ -634,6 +641,13 @@ mod tests {
         assert_eq!(next_event(&events, 2_000).unwrap().id, "soon", "on now");
         assert_eq!(next_event(&events, 2_600).unwrap().id, "later");
         assert!(next_event(&events, 5_000).is_none());
+    }
+
+    #[test]
+    fn next_event_waits_until_fifteen_minutes_before() {
+        let events = [ev("later", 10_000, 11_000)];
+        assert!(next_event(&events, 10_000 - MEETING_LEAD_SECS - 1).is_none());
+        assert_eq!(next_event(&events, 10_000 - MEETING_LEAD_SECS).unwrap().id, "later");
     }
 
     #[test]

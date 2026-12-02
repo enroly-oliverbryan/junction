@@ -1288,7 +1288,7 @@ pub fn event_fixtures() -> Vec<CalEvent> {
     vec![
         all_day,
         e("standup", "Team standup", at(-70), at(-55), Some("https://meet.google.com/abc-defg-hij")),
-        e("refinement", "Backlog refinement", at(20), at(80), Some("https://meet.google.com/xyz-abcd-efg")),
+        e("refinement", "Backlog refinement", at(12), at(80), Some("https://meet.google.com/xyz-abcd-efg")),
         declined,
         e("one-to-one", "1:1 with Jordan", at(260), at(290), Some("https://zoom.us/j/123")),
         e("demo", "Sprint demo", at(350), at(410), None),
