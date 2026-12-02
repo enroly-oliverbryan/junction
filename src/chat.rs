@@ -658,6 +658,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= session_view::poll(s, now, tx);
         changed |= crate::pickers::poll(s, now, tx);
     }
+    // The prompts' menus and Settings' editor picker (open with no chat) share one popup.
+    opencode_ui::popup::poll(s, tx);
     changed
 }
 

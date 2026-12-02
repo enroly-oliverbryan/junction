@@ -69,6 +69,11 @@ pub fn mark(editor: Option<&str>, dark: bool) -> Option<&'static rune::Icon> {
     rune_theme_opencode::app_icons::named(icon_of(editor?), dark)
 }
 
+/// The editor's app icon name, for opencode-ui's menu rows (`Item::app_icon`).
+pub fn icon_name(id: &str) -> &'static str {
+    icon_of(id)
+}
+
 /// Opens the folder `dir` in `editor` (None: Finder), then each of `files` (None: the system
 /// default for each), one after another so the editor has the folder's window to put them in.
 /// Blocking: run it off the UI thread.

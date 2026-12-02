@@ -110,7 +110,6 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if s.agents.live.focused.is_some() {
         changed |= message_nav::poll(s, tx);
         changed |= jump::poll(s, tx);
-        popup::poll(s, tx);
     }
     changed
 }

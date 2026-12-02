@@ -17,6 +17,7 @@ use crate::sources::jira::{self, Site};
 use crate::sync::{Command, Source};
 use crate::theme::{self, Appearance, Role, Theme};
 use crate::view::button;
+use opencode_ui::popup::{self, Item, Menu, MenuButton, PopupHost};
 use crate::{SourceStatus, State};
 
 /// The Settings page's tabs. First-run setup has none: it's only connections.
@@ -349,7 +350,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
         SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(editor_section(s, &k, &mut layer)).child(notify_section(s, &k)).child(columns_section(s, &k, &mut layer))
+            panel.child(theme_section(s, &k)).child(editor_section(s, &k)).child(notify_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
         SettingsTab::Models => panel.children(models_sections(s, &k)),
         SettingsTab::Connections => panel
@@ -381,6 +382,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .scroll(ScrollSpec { stick_bottom: false })
                 .child(row().w_full().justify_center().px(24.0).pb(32.0).child(page)),
         );
+    // The editor picker's menu.
+    layer.extend(popup::view(s, crate::chat::palette(&k)));
     rune_kit::root(body, layer)
 }
 
@@ -856,30 +859,72 @@ fn checkouts(s: &State, k: &Kit) -> El {
 
 /// Which app file links in the OpenCode chat open in: the system's default for the file, or one
 /// of the editors installed (OpenCode Desktop's list).
-fn editor_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    const DEFAULT: &str = "System default";
+/// The editor picker's menu, and its row for the system default.
+const EDITOR_MENU: &str = "editor-menu";
+const SYSTEM_DEFAULT: &str = "default";
+
+/// The editors Settings offers: the installed ones, and the saved one if it isn't found any more,
+/// so the choice reads as it is.
+fn editor_ids(s: &State) -> Vec<&'static str> {
     let mut ids: Vec<&'static str> = s.form.editors.clone().unwrap_or_default();
-    // A saved editor that isn't found any more still shows, so the choice reads as it is.
     if let Some(saved) = s.settings.editor.as_deref()
         && let Some(id) = crate::editor::known().find(|id| *id == saved)
         && !ids.contains(&id)
     {
         ids.push(id);
     }
-    let labels: Vec<String> = std::iter::once(DEFAULT.to_owned()).chain(ids.iter().map(|id| crate::editor::label(id).to_owned())).collect();
-    let current = s.settings.editor.as_deref().and_then(|e| ids.iter().position(|id| *id == e)).map_or(DEFAULT.to_owned(), |i| labels[i + 1].clone());
-    let picker = Select::new("editor", &labels)
-        .current(Some(current.as_str()))
-        .label("Editor")
-        .open(s.form.open.as_deref() == Some("editor"))
-        .on_toggle(|s: &mut State| toggle(s, "editor"))
-        .on_close(|s: &mut State| s.form.open = None)
-        .on_choose(move |s: &mut State, label: &str, _: &mut Tx| {
-            let id = ids.iter().find(|id| crate::editor::label(id) == label).map(|id| (*id).to_owned());
-            s.form.open = None;
-            s.update_settings(|st| st.editor = id);
+    ids
+}
+
+fn editor_label(editor: Option<&str>) -> &'static str {
+    editor.map_or("System default", crate::editor::label)
+}
+
+/// "Open files in": a button with the chosen editor's icon, opening a menu of the editors with
+/// theirs (opencode-ui's drawn menu, as macOS's own can't show app icons). The system default
+/// shows Finder's.
+fn editor_picker(s: &State, k: &Kit) -> El {
+    let current = s.settings.editor.as_deref();
+    let open = s.popup().open_at(EDITOR_MENU);
+    let label = editor_label(current);
+    let ink = k.c.icon_muted;
+    let mark = match current {
+        Some(id) => crate::editor::mark(Some(id), k.dark).map(|m| rune::icon(m, 16.0)),
+        None => Some(rune::icon(&glyphs::FILE, 16.0).color(ink)),
+    };
+    crate::view::button(label)
+        .label_with(move |font, color| {
+            row()
+                .gap(6.0)
+                .center_y()
+                .children(mark)
+                .child(text(label).font(font).color(color))
+                .child(rune::icon(&glyphs::CHEVRON_DOWN, 12.0).color(ink))
         })
-        .build(k, layer);
+        .expanded(open)
+        .build(k)
+        .key(EDITOR_MENU)
+        .label(format!("Open files in {label}"))
+        .menu_button(EDITOR_MENU, |s: &mut State, tx: &mut Tx| {
+            let current = s.settings.editor.clone();
+            let rows = std::iter::once(None).chain(editor_ids(s).into_iter().map(Some)).map(|id| {
+                let item = Item::new(id.unwrap_or(SYSTEM_DEFAULT), editor_label(id)).checked(id == current.as_deref());
+                match id {
+                    Some(id) => item.app_icon(crate::editor::icon_name(id)),
+                    None => item.slot_icon(&glyphs::FILE),
+                }
+            });
+            let menu = Menu::new("Open files in").min_width(180.0).items(rows);
+            popup::open_drawn(s, menu, EDITOR_MENU, tx, |s: &mut State, picked: Option<&str>, _: &mut Tx| {
+                let Some(id) = picked else { return };
+                let editor = (id != SYSTEM_DEFAULT).then(|| id.to_owned());
+                s.update_settings(|st| st.editor = editor);
+            });
+        })
+}
+
+fn editor_section(s: &State, k: &Kit) -> El {
+    let picker = editor_picker(s, k);
     let help = match &s.form.editors {
         None => "Looking for installed editors.",
         Some(_) => "File links and paths in the OpenCode chat open here. VS Code and Cursor open at the line.",

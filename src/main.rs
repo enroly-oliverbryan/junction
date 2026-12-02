@@ -414,6 +414,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Settings' editor picker's menu takes its keys (arrows, Return, Escape) first.
+    if s.settings_open && opencode_ui::popup::PopupHost::popup(s).is_open() && opencode_ui::popup::key(s, ev, tx) {
+        return true;
+    }
     if chat::on_key(s, ev, tx) {
         return true;
     }
@@ -564,6 +568,16 @@ mod tests {
         assert_eq!(rt.state.selected.as_deref(), Some("LUM-268"));
         assert!(rt.state.inspector.is_open());
         assert!(rt.find("open-in-jira").is_some());
+    }
+
+    /// A click on the element keyed `key`, then a few frames.
+    fn tap(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
     }
 
     fn settle(rt: &mut Runtime<State>) {
@@ -909,14 +923,6 @@ mod tests {
         scene_board(&mut s);
         let mut rt = Runtime::new(s, view::view, (1480.0, 2600.0), Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
-        let tap = |rt: &mut Runtime<State>, key: &str| {
-            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            for _ in 0..10 {
-                rt.frame(1.0 / 60.0);
-            }
-        };
         tap(&mut rt, "open-settings");
         assert!(rt.state.settings_open && rt.find("setup-columns").is_some(), "opens on Customisation");
         assert!(rt.find("setup-jira").is_none());
@@ -962,6 +968,26 @@ mod tests {
         settle(&mut rt);
         let (x, _) = rt.find("open-update").expect("the update button");
         assert!((x - 740.0).abs() < 2.0, "still centred with the detail open, at {x}");
+    }
+
+    #[test]
+    fn the_editor_picker_lists_editors_with_their_icons_and_saves_the_pick() {
+        let mut rt = runtime(scenes::scene_settings);
+        settle(&mut rt);
+        tap(&mut rt, "editor-menu");
+        settle(&mut rt);
+        for id in ["default", "vscode", "cursor", "zed"] {
+            assert!(rt.find(&format!("popup-item-{id}")).is_some(), "{id} is listed");
+        }
+        tap(&mut rt, "popup-item-vscode");
+        settle(&mut rt);
+        assert_eq!(rt.state.settings.editor.as_deref(), Some("vscode"));
+        assert!(rt.find("popup-item-vscode").is_none(), "the menu closed");
+        tap(&mut rt, "editor-menu");
+        settle(&mut rt);
+        tap(&mut rt, "popup-item-default");
+        settle(&mut rt);
+        assert_eq!(rt.state.settings.editor, None, "System default is no editor");
     }
 
     #[test]
