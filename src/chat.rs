@@ -17,6 +17,13 @@ use session_view::dock::{Dock, DockHost};
 use session_view::palette::{Pal, pal};
 use session_view::TimelineHost;
 
+/// An up arrow: the chat header's Push.
+static PUSH: rune::Icon = rune::Icon {
+    name: "junction-push",
+    view: 16.0,
+    body: r#"<path d="M8 13V3M3.5 7.5L8 3L12.5 7.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// What a path in inline code links to (`session-view` builds these from `code_links`).
 const CODE_LINK: &str = "opencode-code-path:";
 
@@ -705,9 +712,10 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let pushing = s.agents.commits.pushing.contains(&a.id);
     let push_id = a.id.clone();
     top = top.child(
-        crate::view::button(if pushing { "Pushing…" } else { "Push" })
+        IconButton::new(&PUSH)
+            .label(if pushing { "Pushing…" } else { "Push" })
             .disabled(pushing)
-            .help("Push the branch this session's folder is on")
+            .help(if pushing { "Pushing…" } else { "Push the branch this session's folder is on" })
             .on_press(move |s: &mut State| s.push_session(&push_id))
             .build(k)
             .key("push-chat"),
