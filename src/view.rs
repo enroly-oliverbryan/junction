@@ -32,6 +32,13 @@ static LINK: Icon = Icon {
 };
 
 /// Two sliders: Settings.
+/// Two arrows chasing round a circle: the toolbar's Sync.
+static SYNC: Icon = Icon {
+    name: "junction-sync",
+    view: 16.0,
+    body: r#"<path d="M13 8A5 5 0 0 1 4.2 11.3M3 8A5 5 0 0 1 11.8 4.7M11.8 2.2V4.7H9.3M4.2 13.8V11.3H6.7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 static SETTINGS: Icon = Icon {
     name: "junction-settings",
     view: 16.0,
@@ -659,14 +666,15 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     if busy {
         status = status.child(Spinner::new().size(14.0).build(k));
     }
-    let sync = button(if busy { "Syncing" } else { "Sync" })
+    let sync = IconButton::new(&SYNC)
+        .variant(IconButtonVariant::GhostMuted)
+        .label(if busy { "Syncing" } else { "Sync" })
         .disabled(busy)
         .help("Refresh every source now")
         .shortcut("⌘R")
         .on_press(|s: &mut State| s.send(Command::Sync))
         .build(k)
-        .key("sync")
-        .label("Sync");
+        .key("sync");
     let others = SegmentedControl::new(&["Just mine", "All"], Some(usize::from(s.settings.show_others)))
         .label("Whose tickets")
         .fit()
