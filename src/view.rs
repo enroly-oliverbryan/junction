@@ -602,9 +602,6 @@ impl State {
     }
 }
 
-/// A sync this many seconds old shows as stale.
-const STALE_AFTER: i64 = 60 * 60;
-
 /// When a sync was: "14:05" today, "Mon 14:05" this week, "3 Nov 14:05" before.
 pub(crate) fn synced_at(unix: i64, now: i64) -> String {
     let (Some(at), Some(today)) = (Local.timestamp_opt(unix, 0).single(), Local.timestamp_opt(now, 0).single()) else { return String::new() };
@@ -641,41 +638,31 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         let label = if s.jira.needs_sign_in { "Connect Jira" } else { "Reconnect Jira" };
         status = status.child(button(label).on_press(|s: &mut State| s.send(Command::SignIn(Source::Jira))).build(k).key("jira-sign-in"));
     }
-    // The older of the two, so the time never claims a source is fresher than it is.
+    // When each source last synced, as the sync button's tooltip. The older of Jira's and
+    // GitHub's leads, so it never claims a source is fresher than it is.
+    let mut tip = if busy { "Syncing…".to_owned() } else { "Sync now".to_owned() };
     if let Some(at) = [s.jira.last_ok, s.github.last_ok].into_iter().flatten().min() {
-        // A day or more old, it says so: the board is showing the cache.
-        let stale = s.now - at >= STALE_AFTER;
-        let color = if stale { amber(k) } else { c.text_faint };
-        let mut each: Vec<String> = Vec::new();
+        tip.push_str(&format!("\nSynced {}", synced_at(at, s.now)));
         for (src, st) in [(Source::Jira, &s.jira), (Source::GitHub, &s.github), (Source::Calendar, &s.calendar)] {
             if src != Source::Calendar || s.settings.calendar {
                 let when = st.last_ok.map_or_else(|| "not yet".to_owned(), |t| synced_at(t, s.now));
-                each.push(format!("{}: {when}", src.name()));
+                tip.push_str(&format!("\n{}: {when}", src.name()));
             }
         }
-        status = status.child(
-            text(format!("Synced {}", synced_at(at, s.now)))
-                .font(k.ty.small)
-                .color(color)
-                .truncate()
-                .shrink()
-                .min_w(0.0)
-                .key("synced-at")
-                .help(each.join("\n")),
-        );
     }
-    if busy {
-        status = status.child(Spinner::new().size(14.0).build(k));
-    }
-    let sync = IconButton::new(&SYNC)
-        .variant(IconButtonVariant::GhostMuted)
-        .label(if busy { "Syncing" } else { "Sync" })
-        .disabled(busy)
-        .help("Refresh every source now")
-        .shortcut("⌘R")
-        .on_press(|s: &mut State| s.send(Command::Sync))
-        .build(k)
-        .key("sync");
+    // Syncing, the button gives way to a spinner of its size.
+    let sync = if busy {
+        el().key("sync").w(24.0).h(24.0).center().role("progressbar").label("Syncing").help(tip).child(Spinner::new().size(14.0).build(k))
+    } else {
+        IconButton::new(&SYNC)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Sync")
+            .help(tip)
+            .shortcut("⌘R")
+            .on_press(|s: &mut State| s.send(Command::Sync))
+            .build(k)
+            .key("sync")
+    };
     let others = SegmentedControl::new(&["Just mine", "All"], Some(usize::from(s.settings.show_others)))
         .label("Whose tickets")
         .fit()
