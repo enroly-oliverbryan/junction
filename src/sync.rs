@@ -60,6 +60,9 @@ pub enum Command {
     /// Rename a recorded session in OpenCode, then in Junction's record (answered with
     /// `Event::AgentSessions`; a failure as the live thread's `Failed`, in its chat).
     RenameAgent { session: String, title: String },
+    /// Take the title OpenCode gave a recorded session into Junction's record (answered with
+    /// `Event::AgentSessions`).
+    RetitleAgent { session: String, title: String },
     /// Record a session forked from a recorded one (Fork in the chat), under its ticket
     /// (answered with `Event::AgentSessions`).
     RecordFork(AgentSession),
@@ -372,6 +375,7 @@ impl Worker {
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DisconnectAgent { session, ticket_key }) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &session, &ticket_key)),
                     Some(Command::RenameAgent { session, title }) => self.agent_thread(move |store, emit| rename_agent(store, emit, &session, &title)),
+                    Some(Command::RetitleAgent { session, title }) => self.agent_thread(move |store, emit| retitle_agent(store, emit, &session, &title)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
@@ -840,6 +844,18 @@ fn rename_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &st
             }
         }
         Err(e) => failed(e),
+    }
+    emit_sessions(&store, emit);
+}
+
+/// The record only: the title is OpenCode's already.
+fn retitle_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str, title: &str) {
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return crate::log::error(format_args!("retitling {session}: {e}")),
+    };
+    if let Err(e) = store.rename_agent_session(session, title) {
+        crate::log::error(format_args!("retitling {session}: {e}"));
     }
     emit_sessions(&store, emit);
 }

@@ -61,6 +61,8 @@ const FAMILY_DEPTH: usize = 4;
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveSession {
     pub id: String,
+    /// OpenCode's title for it; empty while it has the default one (`live::own_title`).
+    pub title: String,
     pub state: SessionState,
     /// What its family waits on, oldest first.
     pub pending: Vec<Pending>,
@@ -707,6 +709,19 @@ mod tests {
         l.apply("session.revert.cleared", &json!({"sessionID": "ses_root"}));
         assert_eq!(l.snapshot()[0].revert, None);
         let (changed, _) = l.apply("session.revert.staged", &json!({"sessionID": "ses_other", "revert": {"messageID": "msg_9"}}));
+        assert!(!changed, "an unwatched session's is ignored");
+    }
+
+    #[test]
+    fn a_watched_sessions_title_is_opencodes_own() {
+        let mut l = live();
+        let default = SessionInfo { title: "New session - 2026-12-02T10:00:00.000Z".into(), ..SessionInfo::default() };
+        l.refreshed("ses_root", Some(default), vec![], vec![], false);
+        assert_eq!(l.snapshot()[0].title, "", "the default title isn't one");
+        let (changed, _) = l.apply("session.renamed", &json!({"sessionID": "ses_root", "title": "Git rebase vs merge"}));
+        assert!(changed);
+        assert_eq!(l.snapshot()[0].title, "Git rebase vs merge");
+        let (changed, _) = l.apply("session.renamed", &json!({"sessionID": "ses_other", "title": "Other"}));
         assert!(!changed, "an unwatched session's is ignored");
     }
 

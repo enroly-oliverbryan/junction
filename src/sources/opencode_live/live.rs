@@ -89,6 +89,14 @@ impl Live {
                 info.model = model;
                 (changed, None)
             }
+            // OpenCode named it from its first prompt, or someone renamed it.
+            "session.renamed" if self.roots.iter().any(|r| r == sid) => {
+                let title = d["title"].as_str().unwrap_or("").to_owned();
+                let info = self.info.entry(sid.to_owned()).or_default();
+                let changed = info.title != title;
+                info.title = title;
+                (changed, None)
+            }
             "session.agent.selected" if self.roots.iter().any(|r| r == sid) => {
                 let agent = d["agent"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
@@ -229,6 +237,7 @@ impl Live {
                 let info = self.info.get(root);
                 LiveSession {
                     id: root.clone(),
+                    title: info.map(|i| own_title(&i.title)).unwrap_or_default().to_owned(),
                     state: self.state(root),
                     pending: self.pending.iter().filter(|p| family.contains(&p.session())).cloned().collect(),
                     model: info.filter(|i| !i.model.id.is_empty()).map(|i| i.model.clone()),
@@ -240,5 +249,12 @@ impl Live {
             })
             .collect()
     }
+}
+
+/// A session's title, unless it's the default OpenCode gives one until it's named
+/// ("New session - <created>", "Child session - <created>"), or none.
+pub fn own_title(title: &str) -> &str {
+    let title = title.trim();
+    if title.starts_with("New session - ") || title.starts_with("Child session - ") { "" } else { title }
 }
 

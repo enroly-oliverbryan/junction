@@ -304,14 +304,20 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         }
         return Err(format!("creating the session: {e}"));
     }
+    // A ticket's session is titled after the ticket, for finding it in OpenCode's own lists (a
+    // session without one still works). A standalone one keeps OpenCode's default title, so the
+    // service names it from the first prompt as it runs (OpenCode titles only sessions with the
+    // default one); Junction records the prompt's first line until then (`LiveSession::title`).
     let title = match &req.ticket {
-        Some(t) => format!("{}: {}", t.key, t.summary),
+        Some(t) => {
+            let title = format!("{}: {}", t.key, t.summary);
+            if let Err(e) = server.rename_session(&id, &title) {
+                crate::log::error(format_args!("naming session {id}: {e}"));
+            }
+            title
+        }
         None => standalone_title(&req.instructions, &req.checkout),
     };
-    // The title is for finding it in OpenCode's own lists; a session without one still works.
-    if let Err(e) = server.rename_session(&id, &title) {
-        crate::log::error(format_args!("naming session {id}: {e}"));
-    }
     let session = AgentSession {
         id,
         ticket_key: req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default(),
@@ -438,8 +444,8 @@ pub fn delete_session(session: &str) -> Result<(), String> {
     }
 }
 
-/// A standalone session's title: its prompt's first line (cut at `TITLE_CHARS`), else the
-/// checkout's name.
+/// A standalone session's title until OpenCode names it: its prompt's first line (cut at
+/// `TITLE_CHARS`), else the checkout's name.
 pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
     match prompt.lines().map(str::trim).find(|l| !l.is_empty()) {
         Some(line) if line.chars().count() > TITLE_CHARS => format!("{}…", line.chars().take(TITLE_CHARS - 1).collect::<String>().trim_end()),

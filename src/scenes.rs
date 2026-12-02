@@ -102,6 +102,7 @@ pub(crate) fn agent_fixtures(s: &mut State) {
         .iter()
         .map(|&(id, _, _, state)| sources::opencode_live::LiveSession {
             id: id.into(),
+            title: String::new(),
             state,
             pending: vec![],
             model: Some(opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() }),
@@ -522,6 +523,7 @@ pub(crate) fn scene_agent_live(s: &mut State) {
     .expect("permission parses");
     s.agents.live.sessions = vec![sources::opencode_live::LiveSession {
         id: "ses_2".into(),
+        title: String::new(),
         state: model::SessionState::WaitingApproval,
         pending: vec![permission],
         model: Some(opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() }),

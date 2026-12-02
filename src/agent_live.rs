@@ -327,6 +327,7 @@ impl State {
                 // An answer the stream confirmed (its request gone) is no longer in flight.
                 live.answered.retain(|id| v.iter().any(|s| s.pending.iter().any(|p| p.id() == id)));
                 crate::history::sessions(self, &v);
+                self.retitle(&v);
                 self.agents.live.sessions = v;
                 crate::pickers::settle(self);
                 self.mark_viewed();
@@ -387,6 +388,27 @@ impl State {
                 live.errors.retain(|(s, _)| *s != session);
                 live.errors.push((session, format!("Your message didn't send: {error}")));
             }
+        }
+    }
+
+    /// Records take the titles OpenCode gave their sessions: a standalone one's, named from its
+    /// first prompt as it ran, or a rename made elsewhere. Only a title that changed since the
+    /// last report (or the first report of it) counts, so a rename made here, recorded at once,
+    /// isn't undone by a report from before OpenCode took it.
+    fn retitle(&mut self, fresh: &[LiveSession]) {
+        let mut changed = Vec::new();
+        for l in fresh.iter().filter(|l| !l.title.is_empty()) {
+            let before = self.agents.live.sessions.iter().find(|o| o.id == l.id).map(|o| o.title.as_str());
+            if before == Some(l.title.as_str()) {
+                continue;
+            }
+            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && a.title != l.title) {
+                a.title = l.title.clone();
+                changed.push((a.id.clone(), a.title.clone()));
+            }
+        }
+        for (session, title) in changed {
+            self.send(crate::sync::Command::RetitleAgent { session, title });
         }
     }
 
@@ -558,10 +580,27 @@ mod tests {
     }
 
     #[test]
+    fn a_record_takes_the_title_opencode_gives_its_session() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        let live = |title: &str| LiveSession { id: "ses_2".into(), title: title.into(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, revert: None };
+        let title = |s: &crate::State| s.agents.sessions.iter().find(|a| a.id == "ses_2").map(|a| a.title.clone());
+        let before = title(&s);
+        s.got_live(LiveEvent::Sessions(vec![live("")]));
+        assert_eq!(title(&s), before, "no title of its own yet");
+        s.got_live(LiveEvent::Sessions(vec![live("Named by the model")]));
+        assert_eq!(title(&s).as_deref(), Some("Named by the model"));
+        // Renamed here: a report from before OpenCode took it doesn't undo it.
+        s.agents.sessions.iter_mut().find(|a| a.id == "ses_2").unwrap().title = "Renamed here".into();
+        s.got_live(LiveEvent::Sessions(vec![live("Named by the model")]));
+        assert_eq!(title(&s).as_deref(), Some("Renamed here"));
+    }
+
+    #[test]
     fn a_finished_run_in_the_chat_is_marked_seen_once() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let finished = LiveSession { id: "ses_2".into(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), revert: None };
+        let finished = LiveSession { id: "ses_2".into(), title: String::new(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), revert: None };
         s.got_live(LiveEvent::Sessions(vec![finished.clone()]));
         assert_eq!(s.agents.live.viewed.get("ses_2"), None, "not until it's shown");
         s.open_chat("ses_2");
