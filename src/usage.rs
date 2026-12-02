@@ -211,10 +211,7 @@ fn window_row(p: Provider, w: &Window, now: i64, k: &Kit) -> El {
 
 /// Settings › Connections › Usage limits: which providers' limits the toolbar reads.
 pub fn settings_section(s: &State, k: &Kit) -> El {
-    let mut sec = crate::setup::section("setup-usage", "Usage limits", None, k).child(crate::setup::note(
-        "The plan limits behind Claude Code and Codex, from the gauge in the toolbar: each window's share left and when it resets. Read from their CLIs on this Mac; no prompt is sent.",
-        k,
-    ));
+    let mut sec = crate::setup::section("setup-usage", "Usage limits", None, k);
     for p in Provider::ALL {
         let on = Switch::new(s.settings.usage.contains(&p))
             .label(p.label())
