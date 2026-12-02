@@ -26,9 +26,13 @@ impl PickerHost for State {
     fn picker_scope(&self) -> String {
         self.agents.live.focused.clone().unwrap_or_default()
     }
+    /// A session with no agent recorded runs as the service's default, so that's what it reports:
+    /// `picked_choice` sends an agent the server doesn't hold, and the agent stays as started.
     fn picker_running(&self) -> Option<Selection> {
-        let l = self.agents.live.get(self.agents.live.focused.as_deref()?)?;
-        Some(Selection { model: l.model.clone().unwrap_or_default(), agent: l.agent.clone(), effort: Effort::Chosen })
+        let live = &self.agents.live;
+        let l = live.get(live.focused.as_deref()?)?;
+        let agent = live.pickers.effective_agent(&l.agent).to_owned();
+        Some(Selection { model: l.model.clone().unwrap_or_default(), agent, effort: Effort::Chosen })
     }
     fn picker_fallback_model(&self) -> Option<ModelRef> {
         self.agents.live.pickers.fallback_model()
