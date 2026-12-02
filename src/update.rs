@@ -284,7 +284,10 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             Phase::Ready(_) => ("Restart to update".into(), green(k), false),
             Phase::Failed(_) => ("Update failed".into(), red(k), false),
         },
-        (None, Some((Notice::Updated(_), _))) => ("Updated".into(), green(k), false),
+        (None, Some((Notice::Updated(_), _))) => match u.installed.as_ref().and_then(|v| v.number) {
+            Some(n) => (format!("Updated to Version {n}"), green(k), false),
+            None => ("Updated".into(), green(k), false),
+        },
         (None, Some((Notice::RolledBack(_), _))) => ("Update didn't start".into(), red(k), false),
         (None, None) if newer => ("Update available".into(), amber(k), false),
         (None, None) if u.checking => ("Checking for updates".into(), c.text_muted, true),
@@ -356,7 +359,7 @@ fn build_section(s: &State, b: &Build, k: &Kit) -> El {
     let c = &k.c;
     let (from, folder) = match &b.origin {
         Origin::Master => match &s.updates.remote {
-            Some(Ok(r)) => (format!("{} @ {}", r.branch, &r.head[..r.head.len().min(7)]), None),
+            Some(Ok(r)) => (remote_label(r), None),
             _ => ("master".into(), None),
         },
         Origin::Session { session, directory } => (session_title(s, session), Some(tilde(std::path::Path::new(directory)))),
@@ -404,6 +407,14 @@ fn build_section(s: &State, b: &Build, k: &Kit) -> El {
     sec
 }
 
+/// Master's head: "Version 172", else "master @ 4b1e9a0".
+fn remote_label(r: &Remote) -> String {
+    match r.version {
+        Some(v) => format!("Version {v}"),
+        None => format!("{} @ {}", r.branch, &r.head[..r.head.len().min(7)]),
+    }
+}
+
 /// Master against the running build, with Check now and Build.
 fn master_section(s: &State, k: &Kit) -> El {
     let u = &s.updates;
@@ -415,11 +426,12 @@ fn master_section(s: &State, k: &Kit) -> El {
         None => sec = sec.child(small(if s.settings.updates { "Master hasn't been checked yet." } else { "Checking master is off in Settings › Connections › Updates." }, k)),
         Some(Err(e)) => sec = sec.child(text(format!("Couldn't check master: {e}")).font(k.ty.small).color(red(k)).wrap()),
         Some(Ok(r)) => {
-            let head = match r.ahead {
-                Some(0) => format!("Up to date with {}.", r.branch),
-                Some(1) => format!("{} has 1 commit this build doesn't.", r.branch),
-                Some(n) => format!("{} has {n} commits this build doesn't.", r.branch),
-                None => format!("{} is at {}; this build's commit isn't in {}.", r.branch, &r.head[..r.head.len().min(7)], r.repo),
+            let commits = |n: u32| if n == 1 { "1 commit".to_owned() } else { format!("{n} commits") };
+            let head = match (r.ahead, r.version) {
+                (Some(0), _) => format!("Up to date with {}.", r.branch),
+                (Some(n), Some(v)) => format!("Version {v} is on {}: {} this build doesn't have.", r.branch, commits(n)),
+                (Some(n), None) => format!("{} has {} this build doesn't.", r.branch, commits(n)),
+                (None, _) => format!("{} is at {}; this build's commit isn't in {}.", r.branch, remote_label(r), r.repo),
             };
             sec = sec.child(text(head).font(k.ty.small_medium).color(c.text_base).wrap());
             let more = r.ahead.map_or(0, |n| n as usize).saturating_sub(r.subjects.len());
@@ -509,6 +521,7 @@ pub fn fixture_remote(now: i64) -> Remote {
         repo: "/Users/sam/work/junction".into(),
         branch: "master".into(),
         head: "4b1e9a07c2d5f1e8a3b6c9d0e7f2a5b8c1d4e7f0".into(),
+        version: Some(172),
         ahead: Some(2),
         subjects: vec!["the calendar widget remembers its day list".into(), "Settings › Models lists models by provider".into()],
         checked_at: now - 4 * 60,
@@ -516,7 +529,7 @@ pub fn fixture_remote(now: i64) -> Remote {
 }
 
 pub fn fixture_installed() -> Version {
-    Version { rev: "07fec3f9d2b4a6c8e0f1a3b5c7d9e1f2a4b6c8d0".into(), branch: Some("master".into()), dirty: false, tree: None }
+    Version { rev: "07fec3f9d2b4a6c8e0f1a3b5c7d9e1f2a4b6c8d0".into(), branch: Some("master".into()), number: Some(170), ..Version::default() }
 }
 
 #[cfg(test)]
@@ -532,7 +545,7 @@ mod tests {
     }
 
     fn staged(rev: &str) -> Staged {
-        Staged { dir: PathBuf::from("/tmp/staged"), version: Version { rev: rev.into(), branch: Some("LUM-268".into()), dirty: true, tree: None } }
+        Staged { dir: PathBuf::from("/tmp/staged"), version: Version { rev: rev.into(), branch: Some("LUM-268".into()), dirty: true, number: Some(170), past: 1, ..Version::default() } }
     }
 
     #[test]
@@ -556,7 +569,7 @@ mod tests {
     #[test]
     fn running_an_agents_build_master_is_offered_not_built() {
         let mut s = state();
-        s.updates.installed = Some(Version { rev: "9c2d41e".into(), branch: Some("LUM-268".into()), dirty: true, tree: None });
+        s.updates.installed = Some(Version { rev: "9c2d41e".into(), branch: Some("LUM-268".into()), dirty: true, number: Some(170), past: 1, ..Version::default() });
         s.got_update(Update::Checked(Ok(fixture_remote(s.now))));
         assert!(s.updates.build.is_none());
         let k = crate::theme::kit(&s.settings.look());
@@ -602,7 +615,7 @@ mod tests {
         assert!(s.updates.installing.is_some());
         let r = Restore {
             rev: "abc1234def".into(),
-            label: "LUM-268 @ abc1234 + uncommitted changes".into(),
+            label: "Version 170 + LUM-268 @ abc1234 + uncommitted changes".into(),
             selected: s.selected.clone().filter(|_| s.inspector.is_open()),
             chat: Some("ses_2".into()),
             draft: s.agents.live.composer.text.clone(),
@@ -611,12 +624,12 @@ mod tests {
 
         let mut next = crate::init();
         crate::scene_agents(&mut next);
-        next.updates.installed = Some(Version { rev: "abc1234def".into(), branch: Some("LUM-268".into()), dirty: true, tree: None });
+        next.updates.installed = Some(Version { rev: "abc1234def".into(), branch: Some("LUM-268".into()), dirty: true, number: Some(170), past: 1, ..Version::default() });
         next.apply_restore(Restore { ..r });
         assert_eq!(next.agents.live.chat.as_deref(), Some("ses_2"));
         assert!(next.agents.live.pane.is_open());
         assert_eq!(next.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
-        assert!(matches!(&next.updates.notice, Some((Notice::Updated(v), _)) if v == "LUM-268 @ abc1234 + uncommitted changes"));
+        assert!(matches!(&next.updates.notice, Some((Notice::Updated(v), _)) if v == "Version 170 + LUM-268 @ abc1234 + uncommitted changes"));
 
         let mut old = crate::init();
         crate::scene_agents(&mut old);

@@ -26,7 +26,7 @@ use super::git;
 use super::shell_env::{self, home};
 
 /// A build's revision: what `scripts/install-app` stamps into it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub rev: String,
     /// None when HEAD was detached.
@@ -37,6 +37,13 @@ pub struct Version {
     /// commits made from those changes since are in the build.
     #[serde(default)]
     pub tree: Option<String>,
+    /// The version number: the default branch's commits (first parent) up to where the build
+    /// meets it (`numbered`). Master's commit 170 is Version 170. None when it isn't known.
+    #[serde(default)]
+    pub number: Option<u32>,
+    /// Commits the build has past that point: an agent's branch, or unpushed ones.
+    #[serde(default)]
+    pub past: u32,
 }
 
 impl Version {
@@ -44,11 +51,17 @@ impl Version {
         &self.rev[..self.rev.len().min(7)]
     }
 
-    /// "master @ 07fec3f", "LUM-12 @ 07fec3f + uncommitted changes".
+    /// "Version 170", "Version 170 + LUM-12 @ 07fec3f + uncommitted changes"; without a number,
+    /// "master @ 07fec3f".
     pub fn label(&self) -> String {
-        let mut s = match &self.branch {
+        let at = || match &self.branch {
             Some(b) => format!("{b} @ {}", self.short()),
             None => self.short().to_owned(),
+        };
+        let mut s = match self.number {
+            Some(n) if self.past == 0 => format!("Version {n}"),
+            Some(n) => format!("Version {n} + {}", at()),
+            None => at(),
         };
         if self.dirty {
             s.push_str(" + uncommitted changes");
@@ -65,7 +78,19 @@ pub fn installed() -> Option<Version> {
         branch: option_env!("JUNCTION_BRANCH").filter(|b| !b.is_empty()).map(str::to_owned),
         dirty: option_env!("JUNCTION_DIRTY") == Some("1"),
         tree: option_env!("JUNCTION_TREE").filter(|t| !t.is_empty()).map(str::to_owned),
+        number: option_env!("JUNCTION_VERSION").and_then(|n| n.parse().ok()),
+        past: option_env!("JUNCTION_PAST").and_then(|n| n.parse().ok()).unwrap_or(0),
     })
+}
+
+/// `rev`'s version number in the checkout `dir` and the commits it has past it: where it meets
+/// `origin/<default branch>`, counted along the first parent (`Version::number`). As
+/// `scripts/install-app` reads it.
+pub fn numbered(dir: &Path, rev: &str) -> (Option<u32>, u32) {
+    let upstream = format!("origin/{}", default_branch(dir));
+    let count = |args: &[&str]| git::run(dir, args, &[], None).ok().and_then(|n| n.trim().parse().ok());
+    let base = git::run(dir, &["merge-base", rev, &upstream], &[], None).map_or_else(|_| rev.to_owned(), |b| b.trim().to_owned());
+    (count(&["rev-list", "--count", "--first-parent", &base]), count(&["rev-list", "--count", &format!("{base}..{rev}")]).unwrap_or(0))
 }
 
 /// What a check of the repository's remote found.
@@ -76,6 +101,8 @@ pub struct Remote {
     /// The remote's default branch (`master`).
     pub branch: String,
     pub head: String,
+    /// The head's version number (`Version::number`).
+    pub version: Option<u32>,
     /// Commits on it the installed build doesn't have. None when the installed build's commit
     /// isn't in the repository (or there's no installed revision).
     pub ahead: Option<u32>,
@@ -252,7 +279,8 @@ fn compare(repo: &Path, branch: &str, installed: Option<&Version>) -> Result<Rem
         }
         None => (None, Vec::new()),
     };
-    Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, ahead, subjects, checked_at: chrono::Utc::now().timestamp() })
+    let version = git::run(repo, &["rev-list", "--count", "--first-parent", &upstream], &[], None).ok().and_then(|n| n.trim().parse().ok());
+    Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, version, ahead, subjects, checked_at: chrono::Utc::now().timestamp() })
 }
 
 /// At most this many of master's commits are looked at for a dirty build's changes.
@@ -332,7 +360,8 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
             fetch(&repo, &branch)?;
             let dir = master_checkout(&repo, &branch)?;
             let rev = git::run(&dir, &["rev-parse", "HEAD"], &[], None)?.trim().to_owned();
-            (dir, Version { rev, branch: Some(branch), dirty: false, tree: None })
+            let (number, past) = numbered(&dir, &rev);
+            (dir, Version { rev, branch: Some(branch), number, past, ..Version::default() })
         }
         Source::Folder(folder) => {
             let dir = PathBuf::from(folder);
@@ -344,7 +373,8 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
             let branch = git::branch(&dir)?;
             // Not knowing the tree only costs the check's precision: the build goes on.
             let tree = if dirty { git::working_tree(&dir).inspect_err(|e| crate::log::error(format_args!("the working tree of {folder}: {e}"))).ok() } else { None };
-            (dir, Version { rev, branch, dirty, tree })
+            let (number, past) = numbered(&dir, &rev);
+            (dir, Version { rev, branch, dirty, tree, number, past })
         }
     };
     let stage = updates_dir().join(format!("{id}-{}", version.short()));
@@ -363,6 +393,8 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
         .env("JUNCTION_BRANCH", version.branch.as_deref().unwrap_or(""))
         .env("JUNCTION_DIRTY", if version.dirty { "1" } else { "0" })
         .env("JUNCTION_TREE", version.tree.as_deref().unwrap_or(""))
+        .env("JUNCTION_VERSION", version.number.map(|n| n.to_string()).unwrap_or_default())
+        .env("JUNCTION_PAST", version.past.to_string())
         // Cargo's progress bar is for terminals.
         .env("CARGO_TERM_PROGRESS_WHEN", "never")
         .stdin(Stdio::null())
@@ -502,10 +534,29 @@ mod tests {
     use crate::sources::git::tests::Repo;
 
     #[test]
-    fn a_version_reads_as_branch_and_short_revision() {
-        let v = Version { rev: "07fec3f1234567".into(), branch: Some("master".into()), dirty: false, tree: None };
-        assert_eq!(v.label(), "master @ 07fec3f");
-        assert_eq!(Version { branch: None, dirty: true, ..v }.label(), "07fec3f + uncommitted changes");
+    fn a_version_reads_as_its_number_then_what_it_has_past_it() {
+        let v = Version { rev: "07fec3f1234567".into(), branch: Some("master".into()), number: Some(170), ..Version::default() };
+        assert_eq!(v.label(), "Version 170");
+        assert_eq!(Version { dirty: true, ..v.clone() }.label(), "Version 170 + uncommitted changes");
+        let branch = Version { branch: Some("LUM-12".into()), past: 2, dirty: true, ..v.clone() };
+        assert_eq!(branch.label(), "Version 170 + LUM-12 @ 07fec3f + uncommitted changes");
+        assert_eq!(Version { number: None, ..v.clone() }.label(), "master @ 07fec3f", "no number: the revision");
+        assert_eq!(Version { number: None, branch: None, dirty: true, ..v }.label(), "07fec3f + uncommitted changes");
+    }
+
+    #[test]
+    fn a_build_is_numbered_by_where_it_meets_master() {
+        let (origin, clone) = with_origin("numbered");
+        let head = |r: &Repo| r.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        assert_eq!(numbered(&clone.0, &head(&clone)), (Some(2), 0));
+        clone.git(&["fetch", "-q", "origin"]);
+        clone.git(&["checkout", "-q", "-b", "LUM-12"]);
+        clone.write("b.txt", "mine\n");
+        clone.git(&["add", "b.txt"]);
+        clone.git(&["commit", "-qm", "On a branch"]);
+        assert_eq!(numbered(&clone.0, &head(&clone)), (Some(2), 1), "a branch off Version 2");
+        let r = check(Some(clone.0.to_str().unwrap()), None).unwrap();
+        assert_eq!((r.head, r.version), (head(&origin), Some(3)));
     }
 
     #[test]
@@ -544,7 +595,7 @@ mod tests {
     #[test]
     fn a_check_counts_the_commits_master_has_past_the_installed_build() {
         let (_origin, clone) = with_origin("check");
-        let installed = Version { rev: clone.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), dirty: false, tree: None };
+        let installed = Version { rev: clone.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), ..Version::default() };
         let dir = clone.0.to_str().unwrap();
         let r = check(Some(dir), Some(&installed)).unwrap();
         assert_eq!((r.branch.as_str(), r.ahead, r.subjects.clone()), ("master", Some(1), vec!["Newer on master".to_owned()]));
@@ -561,7 +612,7 @@ mod tests {
         let (origin, clone) = with_origin("dirty");
         let dir = clone.0.to_str().unwrap();
         let rev = clone.git(&["rev-parse", "HEAD"]).trim().to_owned();
-        let build = |clone: &Repo| Version { rev: rev.clone(), branch: Some("master".into()), dirty: true, tree: Some(git::working_tree(&clone.0).unwrap()) };
+        let build = |clone: &Repo| Version { rev: rev.clone(), branch: Some("master".into()), dirty: true, tree: Some(git::working_tree(&clone.0).unwrap()), ..Version::default() };
 
         // Master's newer commit, built before it was committed, with other changes beside it.
         clone.write("a.txt", "newer\n");

@@ -11,8 +11,8 @@
 # install when you press Restart. A staged DIR needs nothing from the checkout it was built in.
 #
 # The build is stamped with its revision (JUNCTION_REV, JUNCTION_BRANCH, JUNCTION_DIRTY,
-# JUNCTION_TREE), which
-# Junction shows and compares with master. Each is read from git unless it's set already.
+# JUNCTION_TREE) and version number (JUNCTION_VERSION, JUNCTION_PAST), which Junction shows
+# and compares with master. Each is read from git unless it's set already.
 #
 # Signs with MAC_APP_SIGN, else the self-signed "Junction Dev" identity in the login keychain,
 # so the signature stays stable across rebuilds and macOS sees each one as the same app.
@@ -45,6 +45,16 @@ stage() {
       rm -f "$index"
     fi
     export JUNCTION_TREE
+  fi
+  # The version number (as src/sources/self_update.rs's numbered): the default branch's
+  # commits, first parent, up to where HEAD meets it, and the commits HEAD has past that.
+  if [[ -z "${JUNCTION_VERSION+set}" ]]; then
+    local upstream base
+    upstream=$(git symbolic-ref -q --short refs/remotes/origin/HEAD || echo origin/master)
+    base=$(git merge-base "$JUNCTION_REV" "$upstream" 2>/dev/null || echo "$JUNCTION_REV")
+    JUNCTION_VERSION=$(git rev-list --count --first-parent "$base" 2>/dev/null || true)
+    JUNCTION_PAST=$(git rev-list --count "$base..$JUNCTION_REV" 2>/dev/null || echo 0)
+    export JUNCTION_VERSION JUNCTION_PAST
   fi
 
   # Builds first: it fetches the Rune checkout that holds mac-app.
