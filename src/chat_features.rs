@@ -1,7 +1,8 @@
 //! OpenCode Desktop's session features in the chat, from opencode-rune's feature crates, with
 //! `State` as their host: the agent's plan as a pill over the composer
-//! (`opencode-feature-timeline-extras::todos`) and Find in the transcript (`opencode-feature-find`,
-//! ⌘F, ⌘G and ⇧⌘G, its bar under the chat's header).
+//! (`opencode-feature-timeline-extras::todos`), the session's context usage in the composer's
+//! toolbar (Desktop's Context plugin, read through session-view's `usage`) and Find in the
+//! transcript (`opencode-feature-find`, ⌘F, ⌘G and ⇧⌘G, its bar under the chat's header).
 
 use opencode_feature_find::{self as find, Find, FindHost};
 use opencode_feature_timeline_extras::todos::{self, Ticks, TodosHost};
@@ -116,6 +117,76 @@ impl FindHost for State {
     fn settings_open(&self) -> bool {
         self.settings_open
     }
+}
+
+/// The session's context window as OpenCode Desktop's Context plugin reads it
+/// (`plugins/context/indicator.luau`): the last step that reported tokens (after the last
+/// compaction, before a staged revert), all kinds summed, against its model's window when the
+/// catalog gives one.
+#[derive(Debug, PartialEq)]
+pub struct ContextUsage {
+    pub tokens: u64,
+    pub limit: Option<u64>,
+}
+
+impl ContextUsage {
+    pub fn percent(&self) -> Option<u32> {
+        self.limit.filter(|l| *l > 0).map(|l| (self.tokens as f64 / l as f64 * 100.0).round() as u32)
+    }
+}
+
+/// The chat's session's [`ContextUsage`]; none before a step has reported its tokens.
+pub fn context_usage(s: &State) -> Option<ContextUsage> {
+    let live = &s.agents.live;
+    let session = live.focused.as_deref()?;
+    let t = live.transcript_of(session)?;
+    let (step, t) = session_view::usage::last_with_usage(t, crate::history::session_revert(s, session), |_| true)?;
+    let tokens = t.input + t.output + t.reasoning + t.cache_read + t.cache_write;
+    // The step's own model, as its tokens filled that model's window.
+    let model = step.model.clone().or_else(|| live.get(session).and_then(|l| l.model.clone()));
+    let limit = model.and_then(|m| live.pickers.limits.get(&m.key()).copied());
+    Some(ContextUsage { tokens, limit })
+}
+
+/// The composer toolbar's context usage, after the model and effort pickers: Desktop's ring of
+/// the window used, then the tokens and that share; its tooltip has the exact count and window.
+pub fn context_indicator(s: &State, p: &Pal) -> Option<El> {
+    use session_view::compaction::compact;
+    let u = context_usage(s)?;
+    let (words, help) = match (u.percent(), u.limit) {
+        (Some(pct), Some(limit)) => (
+            format!("{} · {pct}%", compact(u.tokens)),
+            format!("{} tokens, {pct}% of the {} context window", grouped(u.tokens), compact(limit)),
+        ),
+        _ => (compact(u.tokens), format!("{} tokens", grouped(u.tokens))),
+    };
+    let ring = u.percent().map(|pct| session_view::composer::attachments::progress_circle(p, pct));
+    Some(
+        rune::row()
+            .key("context-usage")
+            .role("status")
+            .label(help.clone())
+            .help(help)
+            .h(28.0)
+            .px(6.0)
+            .gap(6.0)
+            .center_y()
+            .children(ring)
+            .child(rune::text(words).font(opencode_ui::style::UI.features("\"tnum\"")).color(p.faint).a11y_hidden()),
+    )
+}
+
+/// 45213 → "45,213".
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Escape closes the plan's list first.

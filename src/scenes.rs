@@ -531,7 +531,13 @@ pub(crate) fn scene_agent_live(s: &mut State) {
     }];
     s.agents.live.online = Some(Ok(()));
     s.open_chat("ses_2");
-    s.agents.live.transcript = Some(transcript_fixture("ses_2"));
+    let mut t = transcript_fixture("ses_2");
+    // Its last step's usage, for the composer's context indicator: 61.4K of GPT-6.2 Sol's 400K.
+    if let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get_mut(1) {
+        a.tokens = Some(opencode_kit::model::Tokens { input: 1_204, cache_read: 58_880, output: 1_310, ..Default::default() });
+        a.model = s.agents.live.sessions[0].model.clone();
+    }
+    s.agents.live.transcript = Some(t);
 }
 
 /// The agent running with nothing pending: the chat shows its composer.

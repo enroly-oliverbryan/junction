@@ -79,12 +79,13 @@ fn sync_visibility(s: &mut State) {
 }
 
 /// The model and effort triggers, after the attach button, as Desktop's toolbar; just the attach
-/// button until the service has listed its models.
+/// button until the service has listed its models. The session's context usage follows them.
 pub fn toolbar(s: &State, p: &Pal) -> Vec<El> {
     let mut items = vec![session_view::composer::attach_button::<State>(p)];
     if !s.agents.live.pickers.models.is_empty() {
         items.extend(session_view::pickers::view::triggers(s, p));
     }
+    items.extend(crate::chat_features::context_indicator(s, p));
     items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
     items
 }
@@ -163,6 +164,21 @@ mod tests {
         assert!(s.agents.live.pickers.selections.get("ses_2").is_none());
         assert_eq!(s.picker_current(Kind::Model), "claude-agent:opus");
         assert_eq!(s.picked_choice(), (None, None), "nothing to switch any more");
+    }
+
+    #[test]
+    fn the_toolbar_reads_the_last_steps_tokens_against_its_models_window() {
+        use crate::chat_features::{ContextUsage, context_usage};
+        let mut s = state();
+        assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 61_394, limit: Some(400_000) }));
+        assert_eq!(context_usage(&s).and_then(|u| u.percent()), Some(15));
+        let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) else { panic!() };
+        a.model = Some(ModelRef { provider: "elsewhere".into(), id: "unknown".into(), variant: String::new() });
+        assert_eq!(context_usage(&s).map(|u| (u.limit, u.percent())), Some((None, None)), "a model the catalog doesn't know has no window");
+        if let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) {
+            a.tokens = None;
+        }
+        assert_eq!(context_usage(&s), None, "nothing before a step reports its tokens");
     }
 
     #[test]
