@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Ki
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
-    feature_env, feature_env_url, feature_envs, is_done, next_event, unlinked_sessions,
+    feature_env, feature_env_url, feature_envs, is_done, next_event, widget_sessions,
 };
 use crate::settings::BoardLayout;
 use crate::sources::google;
@@ -269,15 +269,15 @@ fn borderless(k: &Kit) -> Kit {
 
 const WIDGET_WIDTH: f32 = 260.0;
 
-/// The card floating over the board's bottom-left corner: standalone sessions and ones that need
-/// me with no ticket on the board (with standalone starts under way or failed), then today's
-/// calendar. None when it would be empty.
+/// The card floating over the board's bottom-left corner: sessions linked to tickets, then
+/// standalone ones (with standalone starts under way or failed), then today's calendar. None
+/// when it would be empty.
 fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
-    let sessions = unlinked_sessions(&s.tickets, all);
+    let (linked, standalone) = widget_sessions(all);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
     // With OpenCode on, Sessions always shows: its + starts a standalone session.
-    let any_sessions = s.settings.opencode || !sessions.is_empty() || !starting.is_empty() || failed.is_some();
+    let any_sessions = s.settings.opencode || !all.is_empty() || !starting.is_empty() || failed.is_some();
     if !any_sessions && !s.settings.calendar {
         return None;
     }
@@ -293,7 +293,7 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
         .fill(c.layer_01)
         .border(1.0, c.border_muted);
     if any_sessions {
-        card = card.child(widget_sessions(s, &sessions, &starting, failed, k));
+        card = card.child(sessions_section(s, &linked, &standalone, &starting, failed, k));
     }
     if s.settings.calendar {
         if any_sessions {
@@ -304,7 +304,8 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
     Some(k.elevate(card, &k.elevation.floating))
 }
 
-fn widget_sessions(s: &State, sessions: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
+/// Sessions: the ones linked to tickets, a divider, then standalone ones and standalone starts.
+fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
     let c = &k.c;
     let mut head = row()
         .w_full()
@@ -312,7 +313,7 @@ fn widget_sessions(s: &State, sessions: &[&Session], starting: &[&str], failed: 
         .gap(6.0)
         .px(4.0)
         .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
-        .child(text(sessions.len().to_string()).font(k.ty.small).color(c.text_faint))
+        .child(text((linked.len() + standalone.len()).to_string()).font(k.ty.small).color(c.text_faint))
         .child(el().grow(1.0));
     if s.settings.opencode {
         head = head.child(
@@ -326,10 +327,17 @@ fn widget_sessions(s: &State, sessions: &[&Session], starting: &[&str], failed: 
         );
     }
     let section = col().key("sessions").w_full().shrink().gap(8.0).child(head);
-    if sessions.is_empty() && starting.is_empty() && failed.is_none() {
+    let any_standalone = !standalone.is_empty() || !starting.is_empty() || failed.is_some();
+    if linked.is_empty() && !any_standalone {
         return section;
     }
-    let mut list = col().w_full().max_h(160.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut list = col().w_full().max_h(200.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    for sess in linked {
+        list = list.child(session_row(sess, k));
+    }
+    if !linked.is_empty() && any_standalone {
+        list = list.child(el().key("sessions-divider").w_full().py(4.0).child(Divider::horizontal().build(k)));
+    }
     for label in starting {
         list = list.child(
             row().px(4.0).py(4.0).gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text(format!("Starting in {label}")).font(k.ty.small).color(c.text_muted).truncate()),
@@ -354,19 +362,27 @@ fn widget_sessions(s: &State, sessions: &[&Session], starting: &[&str], failed: 
                 ),
         );
     }
-    for sess in sessions {
+    for sess in standalone {
         list = list.child(session_row(sess, k));
     }
     section.child(list)
 }
 
-/// A session with its state, opening its chat on click.
+/// A session with its state and its ticket's key, opening its chat on click.
 fn session_row(sess: &Session, k: &Kit) -> El {
     let c = &k.c;
+    let mut meta = row().w_full().center_y().gap(6.0);
+    if let Some(key) = &sess.ticket_key {
+        meta = meta.child(text(key.clone()).font(k.ty.small_medium).color(c.text_muted));
+    }
+    meta = meta.child(text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label())).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
+    // A ticket's session is titled "KEY: summary"; the key shows under it already.
+    let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")
-        .label(format!("{} {}: {}", sess.provider, sess.state.label(), sess.title))
+        .label(format!("{} {}: {}{ticket}", sess.provider, sess.state.label(), sess.title))
         .w_full()
         .items_start()
         .px(4.0)
@@ -380,13 +396,8 @@ fn session_row(sess: &Session, k: &Kit) -> El {
                 .shrink()
                 .w(0.0)
                 .gap(2.0)
-                .child(text(sess.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-                .child(
-                    text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label()))
-                        .font(k.ty.small)
-                        .color(c.text_faint)
-                        .truncate(),
-                ),
+                .child(text(title.to_owned()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
+                .child(meta),
         )
         .on_press(open_session(sess));
     k.interactive(row_)

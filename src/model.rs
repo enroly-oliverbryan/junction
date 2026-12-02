@@ -156,17 +156,12 @@ impl Need<'_> {
     }
 }
 
-/// Sessions with no ticket on the board, for the widget: standalone ones always, others when
-/// they need me.
-pub fn unlinked_sessions<'a>(tickets: &[Ticket], sessions: &'a [Session]) -> Vec<&'a Session> {
-    let mut v: Vec<&Session> = sessions
-        .iter()
-        // Standalone sessions always show: the widget is the only place they're found again.
-        .filter(|s| s.ticket_key.is_none() || s.state.needs_me())
-        .filter(|s| !s.ticket_key.as_ref().is_some_and(|k| tickets.iter().any(|t| &t.key == k)))
-        .collect();
+/// The widget's sessions: the ones linked to a ticket, then the standalone ones, each latest
+/// activity first.
+pub fn widget_sessions(sessions: &[Session]) -> (Vec<&Session>, Vec<&Session>) {
+    let mut v: Vec<&Session> = sessions.iter().collect();
     v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
-    v
+    v.into_iter().partition(|s| s.ticket_key.is_some())
 }
 
 /// A calendar event today.
@@ -802,10 +797,22 @@ mod tests {
         let doing = &b.iter().find(|(c, _)| *c == Column::Doing).unwrap().1[0];
         assert_eq!(doing.sessions.len(), 1);
         assert!(doing.needs.is_empty(), "a running session doesn't need me");
-        let unlinked: Vec<&str> = unlinked_sessions(&tickets, &sessions).iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(unlinked.len(), 3, "{unlinked:?}");
-        assert!(unlinked.contains(&"orphan") && unlinked.contains(&"elsewhere"));
-        assert!(unlinked.contains(&"quiet"), "a standalone session shows even when idle");
+    }
+
+    #[test]
+    fn widget_lists_ticket_sessions_then_standalone_ones() {
+        let mut later = session("later", SessionState::Idle, Some("ENROLY-2"));
+        later.last_activity = "2026-11-28T10:00:00Z".into();
+        let sessions = [
+            session("linked", SessionState::Running, Some("ENROLY-1")),
+            session("quiet", SessionState::Idle, None),
+            later,
+            session("orphan", SessionState::Failed, None),
+        ];
+        let (linked, standalone) = widget_sessions(&sessions);
+        let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&linked), ["later", "linked"], "every ticket's sessions, latest first");
+        assert_eq!(ids(&standalone), ["quiet", "orphan"]);
     }
 
     #[test]

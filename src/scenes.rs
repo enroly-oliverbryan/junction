@@ -71,15 +71,15 @@ pub(crate) fn ready_settings() -> Settings {
 }
 
 /// OpenCode sessions for the board scenes, with their live state: one waiting on me on
-/// LUM-880, one running on LUM-268, and a finished one and an idle one whose tickets
-/// aren't on the board.
+/// LUM-880, one running on LUM-268, a finished one whose ticket isn't on the board, and an idle
+/// standalone one.
 pub(crate) fn agent_fixtures(s: &mut State) {
     use model::SessionState::*;
     let fixtures = [
         ("ses_t1", "LUM-880", "Invoice preview renders blank for multi-room bookings", WaitingInput),
         ("ses_t2", "LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", Running),
         ("ses_t3", "LUM-101", "Investigate flaky calendar import test", Finished),
-        ("ses_t4", "LUM-102", "Draft CDK migration notes", Idle),
+        ("ses_t4", "", "Draft CDK migration notes", Idle),
     ];
     s.agents.sessions = fixtures
         .iter()
@@ -90,7 +90,7 @@ pub(crate) fn agent_fixtures(s: &mut State) {
             checkout: "lumen".into(),
             directory: "/Users/sam/work/lumen".into(),
             worktree: false,
-            title: format!("{key}: {title}"),
+            title: if key.is_empty() { title.into() } else { format!("{key}: {title}") },
             created_at: view::FIXTURE_NOW - 3600,
             sent: true,
             error: None,
