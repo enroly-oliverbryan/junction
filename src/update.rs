@@ -317,7 +317,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             .trigger(trigger)
             .title("Junction updates")
             .label("Junction updates")
-            .placement(Placement::BottomEnd)
+            .placement(Placement::Bottom)
             .padding(12.0)
             .child(popover_body(s, k))
             .open(u.open)

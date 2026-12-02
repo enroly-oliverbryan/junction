@@ -949,6 +949,22 @@ mod tests {
     }
 
     #[test]
+    fn the_update_button_sits_in_the_middle_of_the_window_with_the_detail_open_or_not() {
+        let mut rt = runtime(scenes::scene_update_available);
+        rt.update(|s, _| s.updates.open = false);
+        settle(&mut rt);
+        let (x, _) = rt.find("open-update").expect("the update button");
+        assert!((x - 740.0).abs() < 1.0, "centred in the 1480pt window, at {x}");
+        rt.update(|s, _| {
+            s.selected = Some("LUM-268".into());
+            s.inspector.set_open(true);
+        });
+        settle(&mut rt);
+        let (x, _) = rt.find("open-update").expect("the update button");
+        assert!((x - 740.0).abs() < 2.0, "still centred with the detail open, at {x}");
+    }
+
+    #[test]
     fn calendar_off_hides_today() {
         let mut rt = runtime(scene_board);
         assert!(rt.find("today").is_some());

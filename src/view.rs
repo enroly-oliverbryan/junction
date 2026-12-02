@@ -199,7 +199,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
         .toolbar(toolbar(s, &k, &mut layer))
         .titlebar_inset(cx.titlebar_inset())
-        .frame_inset(8.0)
+        .frame_inset(FRAME_INSET)
         .toolbar_in_panel()
         .reduced_motion(cx.is_reduced_motion())
         .build(&borderless(&k));
@@ -708,16 +708,24 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // `pl` keeps the switch clear of the traffic lights.
     let leading =
         row().w(10_000.0).shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
-    let mut trailing = row().center_y().gap(10.0);
-    if let Some(update) = crate::update::toolbar_button(s, k, layer) {
-        trailing = trailing.child(update);
-    }
-    trailing = trailing.child(sync);
+    let mut trailing = row().center_y().gap(10.0).child(sync);
     if let Some(usage) = crate::usage::toolbar_button(s, k, layer) {
         trailing = trailing.child(usage);
     }
-    Toolbar::new().leading(leading).trailing(trailing.child(settings))
+    let mut bar = Toolbar::new().leading(leading).trailing(trailing.child(settings));
+    // The update button sits in the middle of the window. The toolbar spans the board's panel
+    // only, so the button moves right by half the detail pane's width, springing as it does.
+    if let Some(update) = crate::update::toolbar_button(s, k, layer) {
+        let detail = if s.inspector.is_open() { (s.inspector.shown_width() - FRAME_INSET).max(0.0) } else { 0.0 };
+        let spring = rune_kit::shell::PaneMotion::new().spring_for(k, s.inspector.width());
+        bar = bar.center(row().key("update-slot").center_y().child(el().key("update-offset").w(detail).motion(spring)).child(update));
+    }
+    bar
 }
+
+/// The window's frame around the board's panel (`SplitView::frame_inset`). An open detail pane
+/// takes the frame's right edge into its width, so the panel narrows by its width less this.
+const FRAME_INSET: f32 = 8.0;
 
 fn layout_icon(l: BoardLayout) -> &'static Icon {
     match l {
