@@ -108,6 +108,9 @@ pub struct Remote {
     pub ahead: Option<u32>,
     /// The newest of those commits' subjects, newest first.
     pub subjects: Vec<String>,
+    /// The installed build as the default branch has it since (`as_upstream`): its uncommitted
+    /// changes committed there, or its unpushed commits pushed. None when nothing changed.
+    pub installed_as: Option<Version>,
     /// Unix seconds.
     pub checked_at: i64,
 }
@@ -269,18 +272,38 @@ fn compare(repo: &Path, branch: &str, installed: Option<&Version>) -> Result<Rem
     let upstream = format!("origin/{branch}");
     let head = git::run(repo, &["rev-parse", &upstream], &[], None)?.trim().to_owned();
     let known = installed.filter(|v| git::run(repo, &["cat-file", "-e", &format!("{}^{{commit}}", v.rev)], &[], None).is_ok());
-    let (ahead, subjects) = match known {
+    let (ahead, subjects, installed_as) = match known {
         Some(v) => {
-            let base = contained(repo, v, &upstream).unwrap_or_else(|| v.rev.clone());
+            let matched = contained(repo, v, &upstream);
+            let base = matched.clone().unwrap_or_else(|| v.rev.clone());
             let range = format!("{base}..{upstream}");
             let n = git::run(repo, &["rev-list", "--count", &range], &[], None)?.trim().parse().ok();
             let log = git::run(repo, &["log", "--format=%s", "-n", "8", &range], &[], None)?;
-            (n, log.lines().map(str::to_owned).collect())
+            (n, log.lines().map(str::to_owned).collect(), as_upstream(repo, branch, v, &upstream, matched))
         }
-        None => (None, Vec::new()),
+        None => (None, Vec::new(), None),
     };
     let version = git::run(repo, &["rev-list", "--count", "--first-parent", &upstream], &[], None).ok().and_then(|n| n.trim().parse().ok());
-    Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, version, ahead, subjects, checked_at: chrono::Utc::now().timestamp() })
+    Ok(Remote { repo: repo.to_string_lossy().into_owned(), branch: branch.to_owned(), head, version, ahead, subjects, installed_as, checked_at: chrono::Utc::now().timestamp() })
+}
+
+/// `installed` as `upstream` has it since, numbered there: a dirty build as the commit its
+/// changes went into (`matched`, from `contained`), still dirty if it has changes that commit
+/// doesn't; a build of unpushed commits once they're pushed. None when it reads the same.
+fn as_upstream(repo: &Path, branch: &str, installed: &Version, upstream: &str, matched: Option<String>) -> Option<Version> {
+    let rev = match matched {
+        Some(c) => c,
+        None if !installed.dirty && installed.past > 0 => {
+            git::run(repo, &["merge-base", "--is-ancestor", &installed.rev, upstream], &[], None).ok()?;
+            installed.rev.clone()
+        }
+        None => return None,
+    };
+    let (number, past) = numbered(repo, &rev);
+    // A dirty build's tree against the commit: the same, or with more changes besides.
+    let dirty = installed.dirty && installed.tree.as_deref().is_none_or(|t| git::run(repo, &["diff", "--quiet", &rev, t], &[], None).is_err());
+    let tree = installed.tree.clone().filter(|_| dirty);
+    Some(Version { rev, branch: Some(branch.to_owned()), dirty, tree, number, past })
 }
 
 /// At most this many of master's commits are looked at for a dirty build's changes.
@@ -605,6 +628,30 @@ mod tests {
         let unknown = Version { rev: "0".repeat(40), ..installed };
         assert_eq!(check(Some(dir), Some(&unknown)).unwrap().ahead, None, "a revision the repository doesn't have");
         assert!(check(Some("/nowhere/junction"), None).unwrap_err().contains("isn't there any more"));
+    }
+
+    #[test]
+    fn a_build_reads_as_masters_version_once_its_changes_are_there() {
+        let (origin, clone) = with_origin("installed-as");
+        let dir = clone.0.to_str().unwrap();
+        let rev = clone.git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let dirty = |clone: &Repo| Version { rev: rev.clone(), branch: Some("master".into()), dirty: true, tree: Some(git::working_tree(&clone.0).unwrap()), number: Some(2), past: 0 };
+
+        // Built before master's newer commit was committed: Version 3 now.
+        clone.write("a.txt", "newer\n");
+        let as_master = check(Some(dir), Some(&dirty(&clone))).unwrap().installed_as.unwrap();
+        assert_eq!(as_master.label(), "Version 3");
+        assert_eq!(as_master.rev, origin.git(&["rev-parse", "HEAD"]).trim());
+
+        clone.write("b.txt", "not committed\n");
+        assert_eq!(check(Some(dir), Some(&dirty(&clone))).unwrap().installed_as.unwrap().label(), "Version 3 + uncommitted changes", "more besides");
+        clone.write("a.txt", "something else\n");
+        assert_eq!(check(Some(dir), Some(&dirty(&clone))).unwrap().installed_as, None, "changes that aren't master's");
+
+        // A build of a commit that wasn't pushed yet, pushed since.
+        let pushed = Version { rev: origin.git(&["rev-parse", "HEAD"]).trim().to_owned(), branch: Some("master".into()), number: Some(2), past: 1, ..Version::default() };
+        assert_eq!(check(Some(dir), Some(&pushed)).unwrap().installed_as.unwrap().label(), "Version 3");
+        assert_eq!(check(Some(dir), Some(&Version { past: 0, number: Some(3), ..pushed })).unwrap().installed_as, None, "already master's");
     }
 
     #[test]

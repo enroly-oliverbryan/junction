@@ -95,6 +95,14 @@ impl Default for Updates {
     }
 }
 
+impl Updates {
+    /// The running build as it reads now: as the last check found master has it
+    /// (`Remote::installed_as`, its changes committed or pushed since), else as it was stamped.
+    pub fn running(&self) -> Option<&Version> {
+        self.remote.as_ref().and_then(|r| r.as_ref().ok()).and_then(|r| r.installed_as.as_ref()).or(self.installed.as_ref())
+    }
+}
+
 /// What's open when Restart is pressed, for the new build to open again.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -171,7 +179,8 @@ impl State {
                 let found = result.as_ref().ok().map(|r| r.repo.clone());
                 // Running an agent's build (another branch, or uncommitted changes), master
                 // would replace its work: it's offered, not built.
-                let on_branch = |r: &Remote| u_.installed.as_ref().is_some_and(|v| v.branch.as_deref() == Some(r.branch.as_str()) && !v.dirty);
+                // One whose changes are on master since counts as master's.
+                let on_branch = |r: &Remote| r.installed_as.as_ref().or(u_.installed.as_ref()).is_some_and(|v| v.branch.as_deref() == Some(r.branch.as_str()) && !v.dirty);
                 let auto = result.as_ref().is_ok_and(|r| r.newer() && on_branch(r) && u_.auto_built.as_deref() != Some(r.head.as_str()));
                 u_.remote = Some(result);
                 // The repository found from the build is kept, so a removed worktree doesn't lose it.
@@ -284,7 +293,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
             Phase::Ready(_) => ("Restart to update".into(), green(k), false),
             Phase::Failed(_) => ("Update failed".into(), red(k), false),
         },
-        (None, Some((Notice::Updated(_), _))) => match u.installed.as_ref().and_then(|v| v.number) {
+        (None, Some((Notice::Updated(_), _))) => match u.running().and_then(|v| v.number) {
             Some(n) => (format!("Updated to Version {n}"), green(k), false),
             None => ("Updated".into(), green(k), false),
         },
@@ -337,7 +346,7 @@ fn popover_body(s: &State, k: &Kit) -> El {
     let u = &s.updates;
     let c = &k.c;
     let mut body = col().key("update-popover").w(420.0).gap(12.0);
-    let installed = u.installed.as_ref().map_or_else(|| "a development build".to_owned(), Version::label);
+    let installed = u.running().map_or_else(|| "a development build".to_owned(), Version::label);
     body = body.child(row().gap(6.0).child(text("Running").font(k.ty.small).color(c.text_faint)).child(text(installed).font(k.ty.small_medium).color(c.text_base)));
     match &u.notice {
         Some((Notice::Updated(v), _)) => body = body.child(small(format!("Updated to {v}."), k)),
@@ -456,7 +465,7 @@ fn master_section(s: &State, k: &Kit) -> El {
 
 /// Settings › Connections › Updates.
 pub fn settings_section(s: &State, k: &Kit) -> El {
-    let installed = s.updates.installed.as_ref().map_or_else(|| "Development build".to_owned(), Version::label);
+    let installed = s.updates.running().map_or_else(|| "Development build".to_owned(), Version::label);
     let mut sec = crate::setup::section("setup-updates", "Updates", Some((installed, k.c.text_muted)), k).child(crate::setup::note(
         "Junction builds updates in the background and installs one when you press Restart. Agents working on Junction offer their changes the same way, with the junction MCP's install_build.",
         k,
@@ -524,6 +533,7 @@ pub fn fixture_remote(now: i64) -> Remote {
         version: Some(172),
         ahead: Some(2),
         subjects: vec!["the calendar widget remembers its day list".into(), "Settings › Models lists models by provider".into()],
+        installed_as: None,
         checked_at: now - 4 * 60,
     }
 }
@@ -574,6 +584,16 @@ mod tests {
         assert!(s.updates.build.is_none());
         let k = crate::theme::kit(&s.settings.look());
         assert!(toolbar_button(&s, &k, &mut Vec::new()).is_some(), "Update available");
+    }
+
+    #[test]
+    fn a_build_whose_changes_landed_on_master_reads_and_updates_as_masters() {
+        let mut s = state();
+        s.updates.installed = Some(Version { rev: "07fec3f".into(), branch: Some("master".into()), dirty: true, number: Some(170), ..Version::default() });
+        let as_master = Version { rev: "5d1c0a2".into(), branch: Some("master".into()), number: Some(171), ..Version::default() };
+        s.got_update(Update::Checked(Ok(Remote { installed_as: Some(as_master), ahead: Some(1), ..fixture_remote(s.now) })));
+        assert_eq!(s.updates.running().map(Version::label).as_deref(), Some("Version 171"));
+        assert!(s.updates.build.is_some(), "master's next commit is built straight away");
     }
 
     #[test]
