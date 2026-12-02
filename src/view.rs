@@ -331,7 +331,7 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     if linked.is_empty() && !any_standalone {
         return section;
     }
-    let mut list = col().w_full().max_h(200.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
+    let mut list = col().w_full().max_h(400.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for sess in linked {
         list = list.child(session_row(sess, k));
     }
@@ -427,14 +427,15 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
-/// Opens the session's chat, and its ticket's detail when the ticket is on the board.
+/// Opens the session's chat, and its ticket's detail when the ticket is on the board. A
+/// standalone session has no ticket, so it closes the detail.
 fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
     let (id, key) = (sess.id.clone(), sess.ticket_key.clone());
     move |s: &mut State| {
-        if let Some(key) = key.as_deref().filter(|k| s.tickets.iter().any(|t| t.key == *k))
-            && !(s.selected.as_deref() == Some(key) && s.inspector.is_open())
-        {
-            s.select(key);
+        match key.as_deref() {
+            None => s.inspector.set_open(false),
+            Some(key) if s.tickets.iter().any(|t| t.key == key) && !s.shows_selected(key) => s.select(key),
+            Some(_) => {}
         }
         s.open_chat(&id);
     }
