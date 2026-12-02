@@ -407,15 +407,47 @@ fn tabs(tab: SettingsTab, k: &Kit) -> El {
     left(control)
 }
 
+/// A sun: the Light theme.
+static SUN: rune::Icon = rune::Icon {
+    name: "junction-sun",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 1.5V2.8M8 13.2V14.5M1.5 8H2.8M13.2 8H14.5M3.4 3.4L4.3 4.3M11.7 11.7L12.6 12.6M3.4 12.6L4.3 11.7M11.7 4.3L12.6 3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// A crescent moon: the Dark theme.
+static MOON: rune::Icon = rune::Icon {
+    name: "junction-moon",
+    view: 16.0,
+    body: r#"<path d="M13.2 9.6A5.5 5.5 0 1 1 6.4 2.8A4.4 4.4 0 0 0 13.2 9.6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// A painter's palette: the Custom theme.
+static PALETTE: rune::Icon = rune::Icon {
+    name: "junction-palette",
+    view: 16.0,
+    body: r#"<path d="M8 2.2C4.8 2.2 2.2 4.7 2.2 7.8C2.2 10.9 4.7 13.8 7.6 13.8C8.6 13.8 9 13.1 8.7 12.3C8.4 11.5 8.8 10.7 9.8 10.7H11.2C12.6 10.7 13.8 9.6 13.8 7.9C13.8 4.7 11.2 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><circle cx="5.2" cy="7.6" r="0.95" fill="currentColor"/><circle cx="6.9" cy="5" r="0.95" fill="currentColor"/><circle cx="9.9" cy="5.2" r="0.95" fill="currentColor"/>"#,
+};
+
 /// The theme: Light, Dark, or Custom with a picker per colour. Changes apply as they're made.
+/// Each is an icon in a square segment, its name its tooltip and accessible name.
 fn theme_section(s: &State, k: &Kit) -> El {
     let appearance = s.settings.appearance;
     let selected = Appearance::ALL.iter().position(|a| *a == appearance);
-    let choice = SegmentedControl::new(&Appearance::ALL.map(Appearance::label), selected)
-        .label("Theme")
+    let icon = |a: Appearance| -> &'static rune::Icon {
+        match a {
+            Appearance::Light => &SUN,
+            Appearance::Dark => &MOON,
+            Appearance::Custom => &PALETTE,
+        }
+    };
+    let mut choice = SegmentedControl::new(&Appearance::ALL.map(|_| ""), selected).label("Theme").icons(&Appearance::ALL.map(|a| Some(icon(a))));
+    for (i, a) in Appearance::ALL.iter().enumerate() {
+        choice = choice.help(i, a.label());
+    }
+    let choice = choice
         .fit()
         .on_pick(|s: &mut State, i, _| s.set_appearance(Appearance::ALL[i]))
-        .build(k)
+        .build(&crate::view::square_segments(k))
         .key("theme-appearance");
     let mut sec = section("setup-theme", "Theme", None, k).child(left(choice));
     if appearance != Appearance::Custom {

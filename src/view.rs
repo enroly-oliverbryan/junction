@@ -691,9 +691,8 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
     // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
     // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
     // takes its content's width, so the row asks for more than any window and shrinks to fit.
-    // Icon-only segments, kept tight: the layout's name is each one's tooltip and accessible name.
-    let mut tight = k.clone();
-    tight.metrics.segmented = Some(SegmentedMetrics { padding_x: 7.0, ..SegmentedMetrics::kit(k) });
+    // Icon-only segments: the layout's name is each one's tooltip and accessible name.
+    let tight = square_segments(k);
     let mut layout = SegmentedControl::new(&BoardLayout::ALL.map(|_| ""), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
         .label("Board layout")
         .icons(&BoardLayout::ALL.map(|l| Some(layout_icon(l))));
@@ -726,6 +725,15 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
 /// The window's frame around the board's panel (`SplitView::frame_inset`). An open detail pane
 /// takes the frame's right edge into its width, so the panel narrows by its width less this.
 const FRAME_INSET: f32 = 8.0;
+
+/// `k` for a segmented control of icons alone: each segment's side padding takes its 14pt icon
+/// to the control's height, so the segments are squares.
+pub(crate) fn square_segments(k: &Kit) -> Kit {
+    let m = SegmentedMetrics::kit(k);
+    let mut tight = k.clone();
+    tight.metrics.segmented = Some(SegmentedMetrics { padding_x: (m.height - 14.0) / 2.0, ..m });
+    tight
+}
 
 fn layout_icon(l: BoardLayout) -> &'static Icon {
     match l {
