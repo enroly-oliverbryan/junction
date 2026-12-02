@@ -273,7 +273,7 @@ const WIDGET_WIDTH: f32 = 260.0;
 /// standalone ones (with standalone starts under way or failed), then today's calendar. None
 /// when it would be empty.
 fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
-    let (linked, standalone) = widget_sessions(all);
+    let (linked, standalone) = widget_sessions(all, &s.tickets);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
     // With OpenCode on, Sessions always shows: its + starts a standalone session.

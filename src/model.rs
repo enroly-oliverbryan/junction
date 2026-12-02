@@ -157,9 +157,10 @@ impl Need<'_> {
 }
 
 /// The widget's sessions: the ones linked to a ticket, then the standalone ones, each latest
-/// activity first.
-pub fn widget_sessions(sessions: &[Session]) -> (Vec<&Session>, Vec<&Session>) {
-    let mut v: Vec<&Session> = sessions.iter().collect();
+/// activity first. A done ticket's (Released) are left out unless running or waiting on me.
+pub fn widget_sessions<'a>(sessions: &'a [Session], tickets: &[Ticket]) -> (Vec<&'a Session>, Vec<&'a Session>) {
+    let done = |s: &Session| s.ticket_key.as_deref().is_some_and(|k| tickets.iter().any(|t| t.key == k && is_done(t)));
+    let mut v: Vec<&Session> = sessions.iter().filter(|s| !done(s) || s.state.needs_me() || s.state == SessionState::Running).collect();
     v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
     v.into_iter().partition(|s| s.ticket_key.is_some())
 }
@@ -809,10 +810,23 @@ mod tests {
             later,
             session("orphan", SessionState::Failed, None),
         ];
-        let (linked, standalone) = widget_sessions(&sessions);
+        let (linked, standalone) = widget_sessions(&sessions, &[]);
         let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&linked), ["later", "linked"], "every ticket's sessions, latest first");
         assert_eq!(ids(&standalone), ["quiet", "orphan"]);
+    }
+
+    #[test]
+    fn widget_leaves_out_released_tickets_sessions_unless_they_need_me() {
+        let sessions = [
+            session("released", SessionState::Idle, Some("ENROLY-1")),
+            session("asking", SessionState::WaitingApproval, Some("ENROLY-1")),
+            session("open", SessionState::Idle, Some("ENROLY-2")),
+        ];
+        let tickets = [ticket("ENROLY-1", "Released", "Done"), ticket("ENROLY-2", "In Progress", "In Progress")];
+        let (linked, _) = widget_sessions(&sessions, &tickets);
+        let ids: Vec<_> = linked.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["asking", "open"]);
     }
 
     #[test]
