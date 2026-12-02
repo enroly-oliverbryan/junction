@@ -424,7 +424,7 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
         .w_full()
         .items_start()
         .gap(8.0)
-        .child(text(format!("OpenCode · {place}")).font(k.ty.ui).color(c.text_base).wrap().grow(1.0).shrink().w(0.0))
+        .child(text(place).font(k.ty.ui).color(c.text_base).wrap().grow(1.0).shrink().w(0.0))
         .child(disconnect);
     let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(head);
     if sess.sent {

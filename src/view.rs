@@ -384,14 +384,14 @@ fn session_row(sess: &Session, k: &Kit) -> El {
     if let Some(key) = &sess.ticket_key {
         meta = meta.child(text(key.clone()).font(k.ty.small_medium).color(c.text_muted));
     }
-    meta = meta.child(text(format!("{} · {} · {}", sess.provider, sess.project, sess.state.label())).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    meta = meta.child(text(format!("{} · {}", sess.project, sess.state.label())).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")
-        .label(format!("{} {}: {}{ticket}", sess.provider, sess.state.label(), sess.title))
+        .label(format!("{}: {}{ticket}", sess.state.label(), sess.title))
         .w_full()
         .items_start()
         .px(4.0)
@@ -426,14 +426,14 @@ pub(crate) fn state_dot(state: SessionState, k: &Kit) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(session_color(state, k))
 }
 
-/// One linked session on a ticket card: state dot, provider and state.
+/// One linked session on a ticket card: state dot and state.
 fn session_line(sess: &Session, k: &Kit) -> El {
     row()
         .w_full()
         .center_y()
         .gap(6.0)
         .child(state_dot(sess.state, k))
-        .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k)).truncate())
+        .child(text(sess.state.label()).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
 /// Opens the session's chat, and its ticket's detail when the ticket is on the board. A
@@ -857,7 +857,7 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(state_dot(sess.state, k))
-                .child(text(format!("{} · {}", sess.provider, sess.state.label())).font(k.ty.small).color(session_color(sess.state, k))),
+                .child(text(sess.state.label()).font(k.ty.small).color(session_color(sess.state, k))),
         );
     }
     let more = prs.len().saturating_sub(ROW_PRS) + sessions.len().saturating_sub(1);
@@ -985,7 +985,7 @@ fn needs_summary(card: &Card) -> Option<String> {
                     None => parts.push((head, vec![reason.label().to_string()])),
                 }
             }
-            Need::Session(sess) => parts.push((sess.provider.clone(), vec![sess.state.label().to_lowercase()])),
+            Need::Session(sess) => parts.push(("Agent".to_owned(), vec![sess.state.label().to_lowercase()])),
         }
     }
     (!parts.is_empty()).then(|| parts.into_iter().map(|(h, rs)| format!("{h} {}", rs.join(", "))).collect::<Vec<_>>().join(" · "))
