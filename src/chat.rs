@@ -350,7 +350,7 @@ impl ComposerHost for State {
     fn composer_send(&mut self, tx: &mut Tx) {
         // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
         // as the command and its arguments (`composer.rs`).
-        let (wire, command) = self.menus_wire();
+        let (mut wire, command) = self.menus_wire();
         self.close_menus(tx);
         // A model or effort picked for the session goes with it, switching the session first.
         let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
@@ -398,7 +398,16 @@ impl ComposerHost for State {
         live.composer.focused = focused;
         let body = match &command {
             Some((_, args)) => args.clone(),
-            None if first => crate::sources::commit_tool::briefed(&attach::path_lines(&wire.text, &paths), &dir),
+            None if first => {
+                // The briefing leads the text, so the mentions sit further on.
+                let by = crate::sources::commit_tool::briefing_len(&dir);
+                let mentions = wire.files.iter_mut().map(|f| &mut f.mention).chain(wire.agents.iter_mut().map(|a| &mut a.mention)).chain(wire.skills.iter_mut().map(|k| &mut k.mention));
+                for m in mentions.flatten() {
+                    m.start += by;
+                    m.end += by;
+                }
+                crate::sources::commit_tool::briefed(&attach::path_lines(&wire.text, &paths), &dir)
+            }
             None => attach::path_lines(&wire.text, &paths),
         };
         let prompt = Prompt {

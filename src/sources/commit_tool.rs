@@ -57,6 +57,12 @@ pub fn briefed(text: &str, dir: &Path) -> String {
     format!("{BRIEFING}{build}{BRIEFING_END}{}", text.trim_end())
 }
 
+/// How far `briefed` moves the text along, in UTF-16 units as mentions count: a mention's
+/// offsets in the text are this much further on in the sent prompt.
+pub fn briefing_len(dir: &Path) -> usize {
+    briefed("", dir).encode_utf16().count()
+}
+
 /// A user message's text as the chat shows it: without the briefing, which leads a first prompt
 /// (or, from Junctions before it moved, ends one).
 pub fn unbriefed(text: &str) -> &str {
