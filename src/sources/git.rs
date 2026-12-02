@@ -1,5 +1,5 @@
 //! Git in a session's folder, for commit suggestions (`commits.rs`): the diff of a list of files
-//! against HEAD, a fingerprint of it, the branch, and the commit itself. Blocking: run off the UI
+//! against HEAD, a fingerprint of it, which of them changed, the branch, and the commit itself. Blocking: run off the UI
 //! thread.
 //!
 //! The diff is taken through a temporary index (HEAD's tree, then the files added from the working
@@ -55,7 +55,8 @@ pub fn relative(dir: &Path, files: &[String]) -> Result<Vec<String>, String> {
 /// changes. A file with none isn't in either.
 pub fn diff(dir: &Path, files: &[String]) -> Result<(String, Vec<String>), String> {
     let index = TempIndex::new(dir, files)?;
-    let changed = index.git(&["diff", "--cached", "--name-only", "--no-renames", "-z", "--"], files)?;
+    // `--relative`: paths from `dir`, as `files` are, rather than from the repository's root.
+    let changed = index.git(&["diff", "--cached", "--name-only", "--relative", "--no-renames", "-z", "--"], files)?;
     let changed: Vec<String> = changed.split('\0').filter(|s| !s.is_empty()).map(str::to_owned).collect();
     let text = index.git(&["diff", "--cached", "--no-color", "--no-ext-diff", "--find-renames", "--"], files)?;
     Ok((text, changed))
@@ -180,29 +181,14 @@ fn unstage(dir: &Path, files: &[String]) {
     }
 }
 
-/// Writes the diff of `files` to `<temp>/junction-diffs/<name>.diff` and returns its path.
-pub fn write_diff(dir: &Path, files: &[String], name: &str) -> Result<PathBuf, String> {
-    let (text, changed) = diff(dir, files)?;
+/// The files among `files` (relative to `dir`) with changes that are still on disk, as absolute
+/// paths, to open: a deleted one has nothing to open. Errors when none has changes left.
+pub fn changed_files(dir: &Path, files: &[String]) -> Result<Vec<PathBuf>, String> {
+    let (_, changed) = diff(dir, files)?;
     if changed.is_empty() {
         return Err("These files have no changes left.".into());
     }
-    let out = std::env::temp_dir().join("junction-diffs");
-    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    remove_old_diffs(&out);
-    let path = out.join(format!("{name}.diff"));
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
-}
-
-/// Diffs written over a day ago: an editor has long read them.
-fn remove_old_diffs(dir: &Path) {
-    let day = std::time::Duration::from_secs(24 * 60 * 60);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
-        if old && entry.path().extension().is_some_and(|e| e == "diff") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
+    Ok(changed.iter().map(|f| dir.join(f)).filter(|p| p.is_file()).collect())
 }
 
 /// The paths among `files` that `add` takes: in the index (`env` picks which) or untracked and
@@ -356,6 +342,21 @@ pub(crate) mod tests {
         assert!(!text.contains("other.txt"));
         assert_eq!(r.git(&["diff", "--cached", "--name-only"]), "", "nothing staged in the real index");
         assert!(r.git(&["status", "--porcelain"]).contains("?? new/"), "the new file is still untracked");
+    }
+
+    #[test]
+    fn the_files_to_open_are_the_changed_ones_still_on_disk() {
+        let r = Repo::new("open");
+        r.write("a.txt", "one\nmore\n");
+        std::fs::remove_file(r.0.join("b.txt")).unwrap();
+        r.write("new/c.txt", "three\n");
+        let files = Repo::files(&["a.txt", "b.txt", "new/c.txt", "untouched.txt"]);
+        assert_eq!(changed_files(&r.0, &files).unwrap(), [r.0.join("a.txt"), r.0.join("new/c.txt")], "not the deleted or unchanged ones");
+        // A session in a subfolder of the repository: paths from it, not from the root.
+        assert_eq!(changed_files(&r.0.join("new"), &Repo::files(&["c.txt"])).unwrap(), [r.0.join("new/c.txt")]);
+        r.git(&["add", "-A"]);
+        r.git(&["commit", "-qm", "all"]);
+        assert!(changed_files(&r.0, &files).is_err(), "nothing left to open");
     }
 
     #[test]

@@ -692,6 +692,14 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         None => (a.checkout.clone(), a.title.clone()),
     };
     let mut top = row().w_full().center_y().gap(8.0).child(text(format!("{label} · OpenCode")).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
+    let open_id = a.id.clone();
+    top = top.child(
+        crate::view::button(crate::editor::open_in_label(s.settings.editor.as_deref()))
+            .help("Open this session's folder")
+            .on_press(move |s: &mut State| s.open_session_folder(&open_id))
+            .build(k)
+            .key("open-in-editor"),
+    );
     let pushing = s.agents.commits.pushing.contains(&a.id);
     let push_id = a.id.clone();
     top = top.child(

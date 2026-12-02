@@ -1,7 +1,7 @@
 //! Commit suggestions: agents in Junction's sessions suggest commits (`sources::commit_tool`'s
 //! `suggest_commit`), and the user commits them from the chat. A tray over the composer lists the
-//! chat's session's pending ones, each with Open diff (the files' diff in the editor from
-//! Settings), Commit (a popover with the message, editable, and a branch field when HEAD is
+//! chat's session's pending ones, each with Open diff (the session's folder in the editor from
+//! Settings, then the changed files in it), Commit (a popover with the message, editable, and a branch field when HEAD is
 //! detached) and Dismiss. One whose files changed since it was suggested says so. The call's row
 //! in the timeline has a Commit button of its own (`row_action`).
 //!
@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, TextArea, TextInput, glyphs};
@@ -27,7 +27,7 @@ pub struct Commits {
     pub list: Vec<CommitSuggestion>,
     /// Each one's freshness as last checked, or why it couldn't be.
     pub fresh: HashMap<i64, Result<Freshness, String>>,
-    /// Suggestions whose diff is being written, and why the last Open diff failed.
+    /// Suggestions whose files are being opened, and why the last Open diff failed.
     pub opening: HashSet<i64>,
     pub errors: HashMap<i64, String>,
     /// The Commit popover, while open.
@@ -58,8 +58,9 @@ pub enum GitJob {
     /// Whether each suggestion's files still hold what was suggested.
     Check(Vec<(i64, String, Vec<String>, String)>),
     Branch { id: i64, dir: String },
-    /// Writes the diff and opens it in `editor` (None: the system's default for `.diff`).
-    Diff { id: i64, dir: String, files: Vec<String>, editor: Option<String> },
+    /// Opens the folder in `editor`, then the files with changes (None: Finder, then each
+    /// file's default app).
+    Open { id: i64, dir: String, files: Vec<String>, editor: Option<String> },
     /// `expect`: the fingerprint the user was shown as unchanged, which the diff must still have.
     Commit { id: i64, dir: String, files: Vec<String>, message: String, branch: Option<String>, expect: Option<String> },
     /// Pushes the branch the session's folder is on.
@@ -70,7 +71,7 @@ pub enum GitJob {
 pub enum GitDone {
     Checked(Vec<(i64, Result<Freshness, String>)>),
     Branch { id: i64, result: Result<Option<String>, String> },
-    Diff { id: i64, result: Result<(), String> },
+    Opened { id: i64, result: Result<(), String> },
     Committed { id: i64, result: Result<String, String> },
     Pushed { session: String, result: Result<String, String> },
 }
@@ -80,11 +81,10 @@ pub fn run(job: GitJob) -> GitDone {
     match job {
         GitJob::Check(items) => GitDone::Checked(items.into_iter().map(|(id, dir, files, fp)| (id, git::freshness(Path::new(&dir), &files, &fp))).collect()),
         GitJob::Branch { id, dir } => GitDone::Branch { id, result: git::branch(Path::new(&dir)) },
-        GitJob::Diff { id, dir, files, editor } => {
-            let result = git::write_diff(Path::new(&dir), &files, &format!("commit-{id}")).map(|path: PathBuf| {
-                crate::editor::open(&crate::editor::Target { path, line: None, column: None }, editor.as_deref());
-            });
-            GitDone::Diff { id, result }
+        GitJob::Open { id, dir, files, editor } => {
+            let dir = Path::new(&dir);
+            let result = git::changed_files(dir, &files).and_then(|changed| crate::editor::open_folder(dir, &changed, editor.as_deref()));
+            GitDone::Opened { id, result }
         }
         GitJob::Push { session, dir } => GitDone::Pushed { session, result: git::push(Path::new(&dir)) },
         GitJob::Commit { id, dir, files, message, branch, expect } => {
@@ -143,9 +143,16 @@ impl State {
         self.send(Command::Git(GitJob::Push { session: session.to_owned(), dir }));
     }
 
+    /// The chat header's "Open in …": the session's folder in the editor from Settings.
+    pub fn open_session_folder(&mut self, session: &str) {
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == session) else { return };
+        crate::editor::open_dir(Path::new(&a.directory), self.settings.editor.as_deref());
+    }
+
+    /// Open diff: the suggestion's folder in the editor, then its changed files.
     pub fn open_diff(&mut self, id: i64) {
         let Some(c) = self.commit(id) else { return };
-        let job = GitJob::Diff { id, dir: c.directory.clone(), files: c.files.clone(), editor: self.settings.editor.clone() };
+        let job = GitJob::Open { id, dir: c.directory.clone(), files: c.files.clone(), editor: self.settings.editor.clone() };
         self.agents.commits.errors.remove(&id);
         self.agents.commits.opening.insert(id);
         self.send(Command::Git(job));
@@ -230,7 +237,7 @@ impl State {
                     f.branch = Some(result);
                 }
             }
-            GitDone::Diff { id, result } => {
+            GitDone::Opened { id, result } => {
                 commits.opening.remove(&id);
                 if let Err(e) = result {
                     commits.errors.insert(id, e);
@@ -390,6 +397,7 @@ fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El
     let opening = commits.opening.contains(&id);
     let diff = button(if opening { "Opening" } else { "Open diff" })
         .disabled(opening || clean)
+        .help("Open the folder in the editor, then the changed files")
         .on_press(move |s: &mut State| s.open_diff(id))
         .build(k)
         .key(format!("commit-diff-{id}"));

@@ -58,6 +58,32 @@ pub fn target(url: &str, dir: Option<&Path>) -> Option<Target> {
     })
 }
 
+/// What "Open in …" names: the editor, or Finder for the system default (a folder opens there).
+pub fn open_in_label(editor: Option<&str>) -> String {
+    format!("Open in {}", editor.map_or("Finder", label))
+}
+
+/// Opens the folder `dir` in `editor` (None: Finder), then each of `files` (None: the system
+/// default for each), one after another so the editor has the folder's window to put them in.
+/// Blocking: run it off the UI thread.
+pub fn open_folder(dir: &Path, files: &[PathBuf], editor: Option<&str>) -> Result<(), String> {
+    for path in std::iter::once(dir).chain(files.iter().map(PathBuf::as_path)) {
+        open_now(&Target { path: path.to_path_buf(), line: None, column: None }, editor).map_err(|e| format!("Opening {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// `open_folder` with no files, spawned: never blocks.
+pub fn open_dir(dir: &Path, editor: Option<&str>) {
+    let dir = dir.to_path_buf();
+    let editor = editor.map(str::to_owned);
+    let _ = std::thread::Builder::new().name("junction-open-editor".into()).spawn(move || {
+        if let Err(e) = open_folder(&dir, &[], editor.as_deref()) {
+            crate::log::error(format_args!("{e}"));
+        }
+    });
+}
+
 /// Opens `t` in `editor` (None: the system default for the file). Spawns: never blocks.
 pub fn open(t: &Target, editor: Option<&str>) {
     let t = t.clone();
