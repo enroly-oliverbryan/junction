@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{ModelRef, Pending, SessionInfo, parse_form, parse_permission};
+use opencode_kit::model::{JobInfo, ModelRef, Pending, SessionInfo, is_job_event, parse_form, parse_job_updated, parse_permission};
 use serde_json::Value;
 
 use super::LiveSession;
@@ -16,6 +16,9 @@ pub struct Live {
     /// Every known family member (roots included) to its root.
     pub(super) root_of: HashMap<String, String>,
     pub(super) running: HashSet<String>,
+    /// Running background jobs (shells, subagents, scripts) to the family member that owns
+    /// each: a run that left one going isn't over (`experimental.job.*`).
+    pub(super) jobs: HashMap<String, String>,
     pub(super) pending: Vec<Pending>,
     pub(super) info: HashMap<String, SessionInfo>,
 }
@@ -27,6 +30,7 @@ impl Live {
             self.root_of.insert(r.clone(), r.clone());
         }
         self.running.retain(|s| self.root_of.contains_key(s));
+        self.jobs.retain(|_, s| self.root_of.contains_key(s));
         let known = &self.root_of;
         self.pending.retain(|p| known.contains_key(p.session()));
         self.info.retain(|id, _| roots.contains(id));
@@ -92,6 +96,10 @@ impl Live {
                 info.agent = agent;
                 (changed, None)
             }
+            _ if is_job_event(ty) => match parse_job_updated(d) {
+                Some(job) => (self.job(job), None),
+                None => (false, None),
+            },
             "permission.asked" => self.add_pending(parse_permission(d)),
             "form.created" => self.add_pending(parse_form(d)),
             "permission.replied" => self.remove_pending(d["requestID"].as_str().unwrap_or("")),
@@ -114,8 +122,35 @@ impl Live {
         if ty.starts_with("session.") && sid != root {
             return None;
         }
-        let running_child = self.running.iter().any(|s| s != root && self.root(s) == Some(root));
+        let running_child = self.running.iter().any(|s| s != root && self.root(s) == Some(root)) || self.has_job(root);
         Some((sid.to_owned(), root.to_owned(), running_child))
+    }
+
+    /// One job's update: kept while it runs, under the family member that owns it (a subagent
+    /// job's child may not be known yet, so its starter counts too).
+    fn job(&mut self, job: JobInfo) -> bool {
+        let owner = [job.owner(), job.session_id.as_str()].into_iter().find(|s| self.root_of.contains_key(*s)).map(str::to_owned);
+        match owner {
+            Some(owner) if job.is_running() => self.jobs.insert(job.id, owner.clone()).as_ref() != Some(&owner),
+            _ => self.jobs.remove(&job.id).is_some(),
+        }
+    }
+
+    /// The running jobs as `/api/experimental/job` lists them.
+    pub fn set_jobs(&mut self, jobs: Vec<JobInfo>) {
+        self.jobs.clear();
+        for job in jobs {
+            self.job(job);
+        }
+    }
+
+    fn has_job(&self, root: &str) -> bool {
+        self.jobs.values().any(|s| self.root(s) == Some(root))
+    }
+
+    /// The running jobs of `root`'s family, for Stop to cancel.
+    pub fn jobs_of(&self, root: &str) -> Vec<String> {
+        self.jobs.iter().filter(|(_, s)| self.root(s) == Some(root)).map(|(id, _)| id.clone()).collect()
     }
 
     fn add_pending(&mut self, p: Option<Pending>) -> (bool, Option<String>) {
@@ -175,7 +210,7 @@ impl Live {
         if waiting(false) {
             return SessionState::WaitingInput;
         }
-        if family.iter().any(|s| self.running.contains(*s)) {
+        if family.iter().any(|s| self.running.contains(*s)) || self.has_job(root) {
             return SessionState::Running;
         }
         let Some(info) = self.info.get(root) else { return SessionState::Idle };

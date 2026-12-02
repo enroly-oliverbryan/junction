@@ -4,7 +4,8 @@
 //! request block, and the UI only sees snapshots (`sync::Event::AgentLive`, `AgentTranscript`).
 //!
 //! A session's subagents (`task` tool children) are part of its family: a permission one asks
-//! for is the root session waiting on approval. After the stream (re)opens, or a run ends,
+//! for is the root session waiting on approval. So is a background job (a shell, subagent or
+//! script a run left going, `experimental.job.*`): its session is running until it ends. After the stream (re)opens, or a run ends,
 //! status and pending requests are read again over HTTP, since requests asked while the stream
 //! was down never arrive as events, and an interrupted run drops its requests without one.
 
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
 use opencode_kit::client_mcp::{ClientMcp, McpCall};
 use opencode_kit::wire_error::WireError;
-use opencode_kit::model::{Inbox, InboxChange, Message, Pending, SessionInfo, Transcript, parse_messages, parse_session};
+use opencode_kit::model::{Inbox, InboxChange, JobListQuery, JobStatus, Message, Pending, SessionInfo, Transcript, parse_messages, parse_session};
 use serde_json::Value;
 
 mod live;
@@ -420,6 +421,12 @@ impl Runner {
             }
             Err(e) => crate::log::error(format_args!("opencode active sessions: {e}")),
         }
+        // Background jobs a run left going; a server without the route has none to report.
+        let running = JobListQuery { status: Some(JobStatus::Running), ..JobListQuery::default() };
+        match server.list_jobs(&running) {
+            Ok(jobs) => self.live.set_jobs(jobs.into_option().unwrap_or_default()),
+            Err(e) => crate::log::error(format_args!("opencode background jobs: {e}")),
+        }
         self.dirty = true;
         self.read_transcript();
     }
@@ -598,8 +605,11 @@ impl Runner {
                 (session, Ok(()))
             }
             LiveCommand::Stop(session) => {
+                // Stopping the run leaves the background jobs it started going: cancel them too.
+                // Each one's `experimental.job.updated` takes it off the list.
                 let r = server.stop(&session).map(|_| ());
-                (session, r)
+                let cancelled = self.live.jobs_of(&session).iter().try_for_each(|job| server.cancel_job(job).map(|_| ()));
+                (session, r.and(cancelled))
             }
             LiveCommand::Viewed { session, idle } => {
                 let r = server.view(&session, idle);
@@ -715,6 +725,25 @@ mod tests {
         assert_eq!(l.state("ses_root"), SessionState::Idle);
         l.refreshed("ses_root", Some(info("failed", 20, Some(10))), vec![], vec![], false);
         assert_eq!(l.state("ses_root"), SessionState::Failed);
+    }
+
+    #[test]
+    fn a_background_job_keeps_its_session_running_after_the_run_ends() {
+        let mut l = live();
+        let shell = |status: &str| json!({"info": {"kind": "shell", "id": "sh_1", "sessionID": "ses_root", "status": status, "shellID": "sh_1", "command": "pnpm test", "time": {"started": 1}}});
+        l.apply("session.execution.started", &json!({"sessionID": "ses_root"}));
+        assert!(l.apply("experimental.job.updated", &shell("running")).0);
+        l.apply("session.execution.succeeded", &json!({"sessionID": "ses_root"}));
+        l.refreshed("ses_root", Some(info("succeeded", 10, None)), vec![], vec![], false);
+        assert_eq!(l.state("ses_root"), SessionState::Running, "its shell still runs");
+        assert!(l.notice("session.execution.succeeded", &json!({"sessionID": "ses_root"})).unwrap().2, "no finished notification yet");
+        assert!(l.apply("experimental.job.updated", &shell("completed")).0);
+        assert_eq!(l.state("ses_root"), SessionState::Finished);
+        let other = json!({"info": {"kind": "shell", "id": "sh_2", "sessionID": "ses_other", "status": "running"}});
+        assert!(!l.apply("experimental.job.updated", &other).0, "an unwatched session's is ignored");
+        l.set_jobs(opencode_kit::model::parse_jobs(&json!({"data": [shell("running")["info"], other["info"]]})));
+        assert_eq!(l.state("ses_root"), SessionState::Running, "read back after a reconnect");
+        assert_eq!(l.jobs_of("ses_root"), vec!["sh_1".to_owned()], "what Stop cancels");
     }
 
     #[test]
