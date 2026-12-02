@@ -497,11 +497,7 @@ fn today(s: &State, k: &Kit) -> El {
         let names = all_day.iter().map(|e| e.title.as_str()).collect::<Vec<_>>().join(" · ");
         list = list.child(text(format!("All day: {names}")).font(k.ty.small).color(c.text_muted).wrap().px(4.0));
     }
-    let timed: Vec<&CalEvent> = s.events.iter().filter(|e| !e.all_day).collect();
-    if timed.iter().all(|e| e.end <= s.now || e.declined) && st.last_ok.is_some() {
-        list = list.child(text("No more meetings today").font(k.ty.small).color(c.text_faint).px(4.0));
-    }
-    for e in timed {
+    for e in s.events.iter().filter(|e| !e.all_day) {
         list = list.child(agenda_row(e, s.now, k));
     }
     section.child(list)
