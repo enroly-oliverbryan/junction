@@ -267,6 +267,60 @@ fn remove_worktree(server: &Server, project: &str, dir: &str) {
     }
 }
 
+/// The longest worktree name `worktree_name` makes, so the folder reads at a glance.
+const WORKTREE_NAME_MAX: usize = 40;
+
+/// A worktree's name for the work it's made for, as OpenCode's TUI slugs a typed one: the ticket's
+/// key and summary ("lum-268-tag-catalog-hide-archived-tags"), else the prompt's first line. Whole
+/// words up to `WORKTREE_NAME_MAX`. None when there's nothing to name it by: OpenCode picks one.
+pub(crate) fn worktree_name(ticket: Option<&Ticket>, instructions: &str) -> Option<String> {
+    let source = match ticket {
+        Some(t) => format!("{} {}", t.key, t.summary),
+        None => instructions.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_owned(),
+    };
+    let words = source.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let mut name = String::new();
+    for w in words {
+        let next = if name.is_empty() { w } else { format!("{name}-{w}") };
+        if next.len() > WORKTREE_NAME_MAX {
+            if name.is_empty() {
+                name = next[..WORKTREE_NAME_MAX].to_owned();
+            }
+            break;
+        }
+        name = next;
+    }
+    Some(name).filter(|n| !n.is_empty())
+}
+
+/// `POST /api/worktree` with a name, which opencode-kit's `Server::create_worktree` doesn't send:
+/// a new worktree of `project` from the checkout `from`, in a folder named `name` (OpenCode adds
+/// "-2" and on when it's taken; None, OpenCode picks a random one). Waits up to ten minutes, as
+/// the server runs the project's setup script before it answers. Returns its directory.
+fn create_worktree(project: &str, from: &str, name: Option<&str>) -> Result<String, String> {
+    let (http, _) = endpoint();
+    let mut body = serde_json::json!({ "projectID": project, "from": from });
+    if let Some(n) = name {
+        body["name"] = n.into();
+    }
+    let client = reqwest::Client::builder().connect_timeout(PROBE_TIMEOUT).timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
+    let mut request = client.post(format!("{}/api/worktree", http.url.trim_end_matches('/'))).json(&body);
+    if let Some(p) = &http.password {
+        request = request.basic_auth("opencode", Some(p.trim()));
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let v: Value = rt.block_on(async {
+        let answer = request.send().await.map_err(|e| e.to_string())?;
+        let status = answer.status();
+        let text = answer.text().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("OpenCode answered {status}: {}", text.trim()));
+        }
+        serde_json::from_str(&text).map_err(|_| format!("OpenCode answered {status} without JSON"))
+    })?;
+    v.get("data").unwrap_or(&v)["directory"].as_str().map(str::to_owned).ok_or_else(|| "no directory in OpenCode's reply".to_owned())
+}
+
 /// The service as a client, and its host (the session's service identity).
 pub(crate) fn connect() -> Result<(Server, String), String> {
     let (http, _) = endpoint();
@@ -292,7 +346,8 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
     let (server, service) = connect()?;
     let worktree = if req.worktree {
         let location = server.resolve_location(&req.checkout.path).map_err(|e| format!("opening {}: {e}", req.checkout.path))?;
-        let dir = server.create_worktree(&location.project_id, &location.directory, None).map_err(|e| format!("making a worktree: {e}"))?;
+        let name = worktree_name(req.ticket.as_ref(), &req.instructions);
+        let dir = create_worktree(&location.project_id, &location.directory, name.as_deref()).map_err(|e| format!("making a worktree: {e}"))?;
         Some((location.project_id, dir))
     } else {
         None
@@ -569,6 +624,16 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_is_named_for_its_ticket_or_prompt() {
+        let mut t = crate::model::ticket("LUM-268", "In Progress", "indeterminate");
+        t.summary = "Tag catalog: hide archived tags from the bulk-apply menu".into();
+        assert_eq!(worktree_name(Some(&t), "ignored").as_deref(), Some("lum-268-tag-catalog-hide-archived-tags"), "whole words, up to 40 characters");
+        assert_eq!(worktree_name(None, "\n  Add a copy-link button, beside the env's Open\nthen test").as_deref(), Some("add-a-copy-link-button-beside-the-env-s"));
+        assert_eq!(worktree_name(None, &"x".repeat(60)).map(|n| n.len()), Some(WORKTREE_NAME_MAX), "one long word is cut");
+        assert_eq!(worktree_name(None, "  "), None, "OpenCode picks one");
+    }
+
+    #[test]
     fn models_list_enabled_chat_models() {
         let v = serde_json::json!({"data": [
             {"id": "gpt-6.2-sol", "providerID": "openai", "name": "GPT-6.2 Sol", "type": "chat", "enabled": true},
@@ -717,6 +782,35 @@ mod tests {
         assert_eq!(info["location"]["directory"].as_str().or(info["directory"].as_str()), Some(env!("CARGO_MANIFEST_DIR")), "{info}");
         assert!(created.prompt.text.contains("ENROLY-1"));
         assert!(created.prompt.message_id.starts_with("msg_"));
+    }
+
+    /// Makes a named worktree of a scratch repository, then removes both (no session, no agent).
+    /// Needs a running service: `cargo test live_worktree -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_worktree_takes_its_name() {
+        let repo = std::env::temp_dir().join(format!("junction-live-worktree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("README.md"), "# scratch\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["-c", "user.name=junction", "-c", "user.email=junction@localhost", "commit", "-qm", "scratch"]);
+        let repo = repo.canonicalize().unwrap();
+        let (server, _) = connect().unwrap();
+        let location = server.resolve_location(repo.to_str().unwrap()).unwrap();
+        let made = create_worktree(&location.project_id, &location.directory, Some("lum-268-named-worktree"));
+        if let Ok(dir) = &made {
+            println!("worktree {dir}");
+            remove_worktree(&server, &location.project_id, dir);
+            if let Some(parent) = std::path::Path::new(dir).parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&repo);
+        let dir = made.unwrap();
+        assert_eq!(std::path::Path::new(&dir).file_name().unwrap(), "lum-268-named-worktree");
     }
 
     /// Needs a running service: `cargo test live_models -- --ignored --nocapture`.
