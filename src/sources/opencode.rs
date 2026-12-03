@@ -24,6 +24,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// OpenCode's skills folder when the service has no `ticket` skill of its own (`ensure_ticket_skill`).
 const TICKET_SKILL: &str = include_str!("../../skills/ticket/SKILL.md");
 const TICKET_SKILL_NAME: &str = "ticket";
+/// Every `ticket` skill an older Junction shipped, to bring a copy it wrote up to date
+/// (`upgrade_ticket_skill`). Add the shipped one here before changing `skills/ticket/SKILL.md`.
+const PAST_TICKET_SKILLS: &[&str] = &[include_str!("../../skills/ticket/past/1.md")];
 
 /// What the last `/api/info` probe found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -483,10 +486,11 @@ fn ticket_skill(server: &Server, directory: Option<&str>) -> Option<opencode_kit
 /// one, else Junction's, written to OpenCode's skills folder (never over a file there). The
 /// service watches that folder; this waits a few seconds for it to list the skill.
 fn ensure_ticket_skill(server: &Server, directory: &str) {
+    let path = config_dir().join("skills").join(TICKET_SKILL_NAME).join("SKILL.md");
+    upgrade_ticket_skill(&path);
     if ticket_skill(server, Some(directory)).is_some() {
         return;
     }
-    let path = config_dir().join("skills").join(TICKET_SKILL_NAME).join("SKILL.md");
     if !path.exists() {
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, TICKET_SKILL));
         if let Err(e) = written {
@@ -500,6 +504,17 @@ fn ensure_ticket_skill(server: &Server, directory: &str) {
         }
     }
     crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", path.display()));
+}
+
+/// Brings the `ticket` skill at `path` up to Junction's when it's one an older Junction wrote,
+/// word for word (`PAST_TICKET_SKILLS`). One the user wrote or edited stays as it is.
+fn upgrade_ticket_skill(path: &std::path::Path) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    if text != TICKET_SKILL && PAST_TICKET_SKILLS.contains(&text.as_str())
+        && let Err(e) = std::fs::write(path, TICKET_SKILL)
+    {
+        crate::log::error(format_args!("updating the ticket skill at {}: {e}", path.display()));
+    }
 }
 
 /// The `ticket` skill, attached to a first prompt that runs it, so the agent gets its steps
@@ -638,6 +653,24 @@ mod tests {
     #[test]
     fn junctions_ticket_skill_is_named_ticket() {
         assert!(TICKET_SKILL.starts_with(&format!("---\nname: {TICKET_SKILL_NAME}\n")), "{TICKET_SKILL}");
+        assert!(TICKET_SKILL.contains("session_context"), "it reads the ticket through Junction");
+        assert!(!PAST_TICKET_SKILLS.contains(&TICKET_SKILL), "a changed skill is a new one");
+    }
+
+    #[test]
+    fn a_ticket_skill_an_older_junction_wrote_is_brought_up_to_date() {
+        let dir = std::env::temp_dir().join(format!("junction-ticket-skill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, mine) = (dir.join("old.md"), dir.join("mine.md"));
+        std::fs::write(&old, PAST_TICKET_SKILLS[0]).unwrap();
+        std::fs::write(&mine, format!("{}\nMy own step.\n", PAST_TICKET_SKILLS[0])).unwrap();
+        upgrade_ticket_skill(&old);
+        upgrade_ticket_skill(&mine);
+        upgrade_ticket_skill(&dir.join("missing.md"));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), TICKET_SKILL);
+        assert!(std::fs::read_to_string(&mine).unwrap().ends_with("My own step.\n"), "an edited one stays");
+        assert!(!dir.join("missing.md").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
