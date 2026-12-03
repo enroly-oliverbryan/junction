@@ -295,6 +295,9 @@ impl State {
     pub fn sync_agent_focus(&mut self) {
         let want = self.wanted_focus();
         if want != self.agents.live.focused {
+            if let Some(old) = self.agents.live.focused.clone() {
+                crate::history::leaving(self, &old);
+            }
             let live = &mut self.agents.live;
             live.focused = want.clone();
             live.transcript = None;
@@ -578,6 +581,26 @@ mod tests {
         s.close_chat();
         assert_eq!(s.agents.live.focused, None);
         assert_eq!(s.agents.live.chat.as_deref(), Some("ses_1"), "reopens where it was");
+    }
+
+    #[test]
+    fn an_unsent_prompt_stays_with_its_session_across_switches() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        s.open_chat("ses_2");
+        s.agents.live.composer = TextEdit::new("Half a thought");
+        s.open_chat("ses_1");
+        assert_eq!(s.agents.live.composer.text, "", "the other session's box is its own");
+        s.agents.live.composer = TextEdit::new("Another");
+        s.open_chat("ses_2");
+        assert_eq!(s.agents.live.composer.text, "Half a thought");
+        s.close_chat();
+        s.open_chat("ses_1");
+        assert_eq!(s.agents.live.composer.text, "Another", "closing the chat keeps it too");
+        s.agents.live.composer = TextEdit::new("");
+        s.open_chat("ses_2");
+        s.open_chat("ses_1");
+        assert_eq!(s.agents.live.composer.text, "", "a cleared box stays cleared");
     }
 
     #[test]

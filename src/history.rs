@@ -96,6 +96,18 @@ pub fn commit_revert(s: &mut State, session: &str) -> bool {
     staged
 }
 
+/// The chat is leaving `session`: its unsent draft is parked, to come back when it's focused
+/// again (`focused`). Call before the composer is cleared.
+pub fn leaving(s: &mut State, session: &str) {
+    let live = &s.agents.live;
+    if live.composer.text.trim().is_empty() && live.files.is_empty() && live.paths.is_empty() {
+        s.agents.live.history.drafts.remove(session);
+        return;
+    }
+    let draft = capture(s, session);
+    s.agents.live.history.drafts.insert(session.to_owned(), draft);
+}
+
 /// The chat moved to `session`: a draft parked for it goes in its composer.
 pub fn focused(s: &mut State, session: &str) {
     if let Some(draft) = s.agents.live.history.drafts.remove(session) {
