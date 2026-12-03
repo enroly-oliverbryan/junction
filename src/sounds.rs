@@ -157,10 +157,11 @@ const BELLS: [(i64, Sound); 2] = [(300, Sound::MeetingSoon), (60, Sound::Meeting
 
 impl Bells {
     /// The bell to ring for a look at `now`: the nearest mark crossed since the last look.
-    fn ring(&mut self, events: &[crate::model::CalEvent], now: i64) -> Option<Sound> {
+    /// Dismissed meetings (by id) stay quiet.
+    fn ring(&mut self, events: &[crate::model::CalEvent], now: i64, dismissed: &HashSet<String>) -> Option<Sound> {
         let last = self.last.replace(now)?;
         let mut out = None;
-        for e in events.iter().filter(|e| !e.all_day && !e.declined && e.start > now) {
+        for e in events.iter().filter(|e| !e.all_day && !e.declined && e.start > now && !dismissed.contains(&e.id)) {
             for (ahead, sound) in BELLS {
                 let at = e.start - ahead;
                 if last < at && at <= now && self.rung.insert((e.id.clone(), ahead)) {
@@ -177,7 +178,7 @@ impl Bells {
 /// Rings the meeting bells. From `poll`, which wakes at each minute's turn.
 pub fn poll(s: &mut State) {
     let now = chrono::Utc::now().timestamp();
-    if let Some(sound) = s.bells.ring(&s.events, now) {
+    if let Some(sound) = s.bells.ring(&s.events, now, &s.dismissed_meetings) {
         s.sound(sound);
     }
 }
@@ -391,26 +392,26 @@ mod tests {
     fn bells_ring_as_a_meeting_comes_near() {
         let mut b = Bells::default();
         let events = [meeting("standup", 10_000)];
-        assert_eq!(b.ring(&events, 9_000), None, "the first look takes stock");
-        assert_eq!(b.ring(&events, 9_660), None);
-        assert_eq!(b.ring(&events, 9_700), Some(Sound::MeetingSoon));
-        assert_eq!(b.ring(&events, 9_710), None, "once");
-        assert_eq!(b.ring(&events, 9_940), Some(Sound::MeetingNow));
-        assert_eq!(b.ring(&events, 10_100), None);
+        assert_eq!(b.ring(&events, 9_000, &HashSet::new()), None, "the first look takes stock");
+        assert_eq!(b.ring(&events, 9_660, &HashSet::new()), None);
+        assert_eq!(b.ring(&events, 9_700, &HashSet::new()), Some(Sound::MeetingSoon));
+        assert_eq!(b.ring(&events, 9_710, &HashSet::new()), None, "once");
+        assert_eq!(b.ring(&events, 9_940, &HashSet::new()), Some(Sound::MeetingNow));
+        assert_eq!(b.ring(&events, 10_100, &HashSet::new()), None);
     }
 
     #[test]
     fn launching_inside_the_window_is_quiet_and_both_marks_at_once_ring_the_nearer() {
         let mut b = Bells::default();
         let events = [meeting("late", 10_000)];
-        assert_eq!(b.ring(&events, 9_800), None);
+        assert_eq!(b.ring(&events, 9_800, &HashSet::new()), None);
         let mut b = Bells::default();
-        b.ring(&events, 9_000);
-        assert_eq!(b.ring(&events, 9_950), Some(Sound::MeetingNow), "asleep past both marks");
+        b.ring(&events, 9_000, &HashSet::new());
+        assert_eq!(b.ring(&events, 9_950, &HashSet::new()), Some(Sound::MeetingNow), "asleep past both marks");
         let mut declined = meeting("no", 10_000);
         declined.declined = true;
         let mut b = Bells::default();
-        b.ring(&[declined.clone()], 9_000);
-        assert_eq!(b.ring(&[declined], 9_950), None);
+        b.ring(&[declined.clone()], 9_000, &HashSet::new());
+        assert_eq!(b.ring(&[declined], 9_950, &HashSet::new()), None);
     }
 }

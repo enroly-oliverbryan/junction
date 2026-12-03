@@ -205,11 +205,11 @@ pub struct CalEvent {
 pub const MEETING_LEAD_SECS: i64 = 15 * 60;
 
 /// The meeting the countdown is about: the one on now, else the next one starting within
-/// `MEETING_LEAD_SECS`. Skips all-day and declined events.
-pub fn next_event(events: &[CalEvent], now: i64) -> Option<&CalEvent> {
+/// `MEETING_LEAD_SECS`. Skips all-day and declined events, and ones dismissed (by id).
+pub fn next_event<'a>(events: &'a [CalEvent], now: i64, dismissed: &std::collections::HashSet<String>) -> Option<&'a CalEvent> {
     events
         .iter()
-        .filter(|e| !e.all_day && !e.declined && e.end > now)
+        .filter(|e| !e.all_day && !e.declined && e.end > now && !dismissed.contains(&e.id))
         .min_by_key(|e| (e.start, e.end))
         .filter(|e| e.start - now <= MEETING_LEAD_SECS)
 }
@@ -652,17 +652,26 @@ mod tests {
         let mut declined = ev("declined", 1_000, 2_000);
         declined.declined = true;
         let events = [ev("past", 100, 500), all_day, declined, ev("later", 3_000, 4_000), ev("soon", 1_500, 2_500)];
-        assert_eq!(next_event(&events, 1_000).unwrap().id, "soon");
-        assert_eq!(next_event(&events, 2_000).unwrap().id, "soon", "on now");
-        assert_eq!(next_event(&events, 2_600).unwrap().id, "later");
-        assert!(next_event(&events, 5_000).is_none());
+        let none = Default::default();
+        assert_eq!(next_event(&events, 1_000, &none).unwrap().id, "soon");
+        assert_eq!(next_event(&events, 2_000, &none).unwrap().id, "soon", "on now");
+        assert_eq!(next_event(&events, 2_600, &none).unwrap().id, "later");
+        assert!(next_event(&events, 5_000, &none).is_none());
     }
 
     #[test]
     fn next_event_waits_until_fifteen_minutes_before() {
         let events = [ev("later", 10_000, 11_000)];
-        assert!(next_event(&events, 10_000 - MEETING_LEAD_SECS - 1).is_none());
-        assert_eq!(next_event(&events, 10_000 - MEETING_LEAD_SECS).unwrap().id, "later");
+        let none = Default::default();
+        assert!(next_event(&events, 10_000 - MEETING_LEAD_SECS - 1, &none).is_none());
+        assert_eq!(next_event(&events, 10_000 - MEETING_LEAD_SECS, &none).unwrap().id, "later");
+    }
+
+    #[test]
+    fn a_dismissed_meeting_gives_way_to_the_next() {
+        let events = [ev("now", 1_000, 2_000), ev("next", 2_000, 3_000)];
+        let dismissed = ["now".to_owned()].into_iter().collect();
+        assert_eq!(next_event(&events, 1_500, &dismissed).unwrap().id, "next");
     }
 
     #[test]

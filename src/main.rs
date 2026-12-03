@@ -77,6 +77,9 @@ pub struct State {
     pub chime: chime::Chime,
     /// The meeting bells rung.
     pub bells: sounds::Bells,
+    /// Meetings whose countdown card was dismissed, by event id: no card and no bells for them.
+    /// Kept for the run.
+    pub dismissed_meetings: std::collections::HashSet<String>,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -331,6 +334,7 @@ fn init() -> State {
         updates: update::Updates::default(),
         chime: chime::Chime::default(),
         bells: sounds::Bells::default(),
+        dismissed_meetings: Default::default(),
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
@@ -1097,6 +1101,18 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("agenda").is_some());
         assert!(rt.state.settings.agenda_open);
+    }
+
+    #[test]
+    fn the_next_meeting_can_be_dismissed() {
+        let mut rt = runtime(scene_board);
+        settle(&mut rt);
+        let (x, y) = rt.find("dismiss-meeting").expect("the meeting's ×");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("next-meeting").is_none());
+        assert!(rt.find("today-header").is_some(), "Today stays");
     }
 
     #[test]

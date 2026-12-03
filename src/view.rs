@@ -506,7 +506,7 @@ fn today(s: &State, k: &Kit) -> El {
         }
     }
 
-    if let Some(next) = next_event(&s.events, s.now) {
+    if let Some(next) = next_event(&s.events, s.now, &s.dismissed_meetings) {
         section = section.child(next_meeting(next, s.now, k));
     }
     if folded {
@@ -524,9 +524,28 @@ fn today(s: &State, k: &Kit) -> El {
     section.child(list)
 }
 
+/// The meeting on now or coming up, with Join. Its × dismisses it for the run, giving way to
+/// the next one and silencing its bells.
 fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
     let c = &k.c;
     let soon = e.start - now <= 5 * 60;
+    let id = e.id.clone();
+    let head = row()
+        .w_full()
+        .center_y()
+        .gap(6.0)
+        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber(k) } else { c.text_base }).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(
+            IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Dismiss meeting")
+                .help("Dismiss")
+                .on_press(move |s: &mut State| {
+                    s.dismissed_meetings.insert(id.clone());
+                })
+                .build(k)
+                .key("dismiss-meeting"),
+        );
     let mut card = col()
         .key("next-meeting")
         .w_full()
@@ -535,7 +554,7 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .radius(k.radius.md)
         .fill(c.layer_02)
         .border(1.0, if soon { amber(k) } else { c.border_muted })
-        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber(k) } else { c.text_base }))
+        .child(head)
         .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
         .child(text(time_range(e)).font(k.ty.small).color(c.text_faint));
     if let Some(url) = &e.join_url {
