@@ -1,5 +1,6 @@
 //! Themes: the kit the window builds from. Dark and Light are rune-kit's neutral kits, Dark with
-//! darker, untinted grounds (`dark_window`, `dark_panel`); Custom is
+//! darker, untinted grounds (`dark_window`, `dark_panel`); Red is a preset custom theme
+//! (`Theme::red`); Custom is
 //! five colours from the theme maker in Settings: three background shades (window, panel, card),
 //! text and accent. `Kit::from_palette` derives the rest from the panel, text and accent, then
 //! the window and card shades replace the ones it would derive. Focus rings are the accent in
@@ -16,16 +17,19 @@ pub enum Appearance {
     #[default]
     Dark,
     Light,
+    /// A dark theme on deep red grounds: [`Theme::red`].
+    Red,
     Custom,
 }
 
 impl Appearance {
-    pub const ALL: [Appearance; 3] = [Appearance::Light, Appearance::Dark, Appearance::Custom];
+    pub const ALL: [Appearance; 4] = [Appearance::Light, Appearance::Dark, Appearance::Red, Appearance::Custom];
 
     pub fn label(self) -> &'static str {
         match self {
             Appearance::Dark => "Dark",
             Appearance::Light => "Light",
+            Appearance::Red => "Red",
             Appearance::Custom => "Custom",
         }
     }
@@ -120,6 +124,11 @@ impl Theme {
         }
     }
 
+    /// The Red theme: deep red grounds, warm off-white text, a red accent.
+    pub fn red() -> Theme {
+        Theme { window: "#120607".into(), bg: "#1a0a0c".into(), card: "#261012".into(), fg: "#f4e4e4".into(), accent: "#e5484d".into() }
+    }
+
     /// A kit's colours, so the maker starts from what's on screen.
     pub fn from_kit(k: &Kit) -> Theme {
         let c = &k.c;
@@ -170,7 +179,8 @@ impl Theme {
     }
 }
 
-/// What a window's kit is built from: the appearance, with the custom colours when Custom.
+/// What a window's kit is built from: the appearance, with the custom colours when Custom. Red
+/// is a preset custom theme.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Look {
     #[default]
@@ -183,6 +193,7 @@ impl Look {
     pub fn new(appearance: Appearance, theme: Option<&Theme>) -> Look {
         match (appearance, theme) {
             (Appearance::Light, _) => Look::Light,
+            (Appearance::Red, _) => Look::Custom(Theme::red()),
             (Appearance::Custom, Some(t)) => Look::Custom(t.clone()),
             _ => Look::Dark,
         }
@@ -311,6 +322,14 @@ mod tests {
         assert_eq!(hex(k.c.layer_01), "#202020");
         assert_eq!(k.c.border_focus, k.c.bg_accent);
         assert_eq!(Theme::from_kit(&k), t, "a kit reads back as the theme it came from");
+    }
+
+    #[test]
+    fn red_is_a_dark_red_theme_that_reads() {
+        let k = kit(&Look::new(Appearance::Red, None));
+        assert!(k.dark);
+        assert_eq!(Theme::from_kit(&k), Theme::red());
+        assert!(Theme::red().contrast().unwrap() >= 4.5);
     }
 
     #[test]
