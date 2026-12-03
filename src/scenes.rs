@@ -406,14 +406,15 @@ pub(crate) fn scene_new_session(s: &mut State) {
     }
 }
 
-/// A standalone session's chat open, listed under Sessions on the board.
+/// A standalone session's chat open, in a worktree, listed under Sessions on the board.
 pub(crate) fn scene_agent_standalone(s: &mut State) {
     scene_agent_chat(s);
     let a = &mut s.agents.sessions[0];
     a.ticket_key = String::new();
     a.title = "Add a copy-link button beside each feature env's Open button".into();
     a.checkout = "junction".into();
-    a.worktree = false;
+    a.worktree = true;
+    a.directory = "/Users/sam/.local/share/opencode/worktree/misty-moon".into();
     s.selected = None;
     s.inspector.set_open(false);
     s.agents.live.composer = rune::TextEdit::new("");

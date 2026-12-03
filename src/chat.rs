@@ -790,9 +790,14 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_press(|s: &mut State| s.close_chat())
         .build(k)
         .key("close-chat");
-    // A ticket's session is titled "KEY: summary"; a standalone one goes by its checkout.
+    // A ticket's session is titled "KEY: summary"; a standalone one goes by its checkout. Either
+    // says when it works in a worktree, by the worktree's name.
     let label = a.ticket().map_or_else(|| a.checkout.clone(), str::to_owned);
-    let mut top = row().w_full().center_y().gap(8.0).child(text(label).font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
+    let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(label).font(k.ty.ui_medium).color(c.text_muted));
+    if let Some(w) = a.worktree_name() {
+        place = place.child(crate::view::worktree_mark(&w, Some(&a.directory), k.ty.ui, c.text_faint).key("chat-worktree"));
+    }
+    let mut top = row().w_full().center_y().gap(8.0).child(place).child(el().grow(1.0));
     let open_id = a.id.clone();
     // The editor's mark when Desktop has one, else its name.
     let editor = s.settings.editor.as_deref();
