@@ -106,6 +106,12 @@ Open diff and Commit, and is marked when its files changed since it was suggeste
 
 ![Suggested commits](docs/screenshots/agent-commits.png)
 
+Pull requests work the same way: the agent suggests the title, description and base (or an update
+to the session's open one), you edit it in a popover, and Junction pushes the branch and opens it
+with `gh` as your GitHub account.
+
+![A suggested pull request](docs/screenshots/agent-pr-open.png)
+
 ### Usage limits
 
 The chat composer shows the session's context usage beside the send button: tokens in the context
@@ -169,7 +175,7 @@ The screenshots in `docs/screenshots` are Junction's headless scenes, rendered f
 
 ```sh
 cargo build
-for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits usage update-ready connections light agent-custom; do
+for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits agent-pr-open usage update-ready connections light agent-custom; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
 ```

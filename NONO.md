@@ -40,7 +40,7 @@ Junction assumes a single service found through `service.json`. The client, `Eve
 
 ## Things that keep working
 
-- **`junction` MCP** (`suggest_commit`, `install_build`): Junction dials the server's WebSocket (`opencode-kit`'s `client/mcp`), so the sandboxed server makes no loopback call back to Junction and `deny_domain`'s `localhost` entry doesn't touch it.
+- **`junction` MCP** (`suggest_commit`, `suggest_pr`, `session_context`, `install_build`): Junction dials the server's WebSocket (`opencode-kit`'s `client/mcp`), so the sandboxed server makes no loopback call back to Junction and `deny_domain`'s `localhost` entry doesn't touch it.
 - **Commit suggestions**: Junction runs git on the host, outside the sandbox, as now.
 
 ## Open questions
