@@ -10,6 +10,7 @@
 //! until it's opened or dismissed.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, TextArea, TextInput, glyphs};
@@ -27,9 +28,9 @@ pub struct Prs {
     pub list: Vec<PrSuggestion>,
     /// The Open pull request popover, while open.
     pub form: Option<PrForm>,
-    /// The pull request last opened or updated here, per session: its title, its URL and
-    /// whether it was an update. Shown under the tray until dismissed.
-    pub opened: HashMap<String, (String, String, bool)>,
+    /// The pull request last opened or updated here, per session: its title, its URL, whether
+    /// it was an update, and when. Shown under the tray for `commits::LAST_FOR` (`commits::expire`).
+    pub opened: HashMap<String, (String, String, bool, Instant)>,
 }
 
 pub struct PrForm {
@@ -158,10 +159,6 @@ impl State {
         self.send(Command::Git(job));
     }
 
-    pub fn dismiss_opened_pr(&mut self, session: &str) {
-        self.agents.prs.opened.remove(session);
-    }
-
     /// The worker's answer to a `GitJob::PrBranch` or `GitJob::OpenPr`.
     pub fn got_pr_git(&mut self, done: GitDone) {
         match done {
@@ -177,7 +174,7 @@ impl State {
                     let update = prs.list.iter().find(|p| p.id == id).is_some_and(|p| p.number.is_some());
                     let title = prs.form.as_ref().filter(|f| f.id == id).map(|f| f.title.text.trim().to_owned());
                     let title = title.or_else(|| prs.list.iter().find(|p| p.id == id).map(|p| p.title.clone())).unwrap_or_default();
-                    prs.opened.insert(session.clone(), (title, url.clone(), update));
+                    prs.opened.insert(session.clone(), (title, url.clone(), update, Instant::now()));
                     self.settle_pr(id, PrState::Opened(url));
                     // The push moved the branch, and the board's pull requests have a new one.
                     self.check_commits(&session);
@@ -257,16 +254,7 @@ pub fn tray_rows(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Vec<
         out.push(text(label).font(k.ty.small).color(c.text_faint).key("pr-label"));
         out.push(suggestion_row(s, p, k, layer));
     }
-    if let Some((title, url, update)) = s.agents.prs.opened.get(session) {
-        let sid = session.to_owned();
-        let close = IconButton::new(&glyphs::CLOSE)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(rune_kit::ControlSize::Small)
-            .label("Dismiss")
-            .help("Dismiss")
-            .on_press(move |s: &mut State| s.dismiss_opened_pr(&sid))
-            .build(k)
-            .key("pr-opened-dismiss");
+    if let Some((title, url, update, _)) = s.agents.prs.opened.get(session) {
         let what = if *update { "Updated" } else { "Opened" };
         out.push(
             row()
@@ -275,8 +263,7 @@ pub fn tray_rows(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Vec<
                 .gap(8.0)
                 .center_y()
                 .child(text(format!("{what} pull request: {title}")).font(k.ty.small).color(crate::view::green(k)).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(crate::view::open_button("View", url, "pr-opened-view", k))
-                .child(close),
+                .child(crate::view::open_button("View", url, "pr-opened-view", k)),
         );
     }
     out
@@ -444,7 +431,6 @@ mod tests {
         s.confirm_pr();
         assert!(s.agents.prs.form.as_ref().unwrap().opening);
         s.close_pr_form();
-        s.dismiss_opened_pr("ses_2");
         assert!(s.agents.prs.form.is_some(), "not closed mid-open");
         s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Err("no remote".into()) });
         let f = s.agents.prs.form.as_ref().unwrap();
@@ -452,8 +438,12 @@ mod tests {
         s.agents.prs.form.as_mut().unwrap().title = TextEdit::new("Copy button (edited)");
         s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok("https://github.com/lumen-labs/lumen/pull/12".into()) });
         assert!(s.pr_for("ses_2").is_none() && s.agents.prs.form.is_none());
-        assert_eq!(s.agents.prs.opened.get("ses_2"), Some(&("Copy button (edited)".into(), "https://github.com/lumen-labs/lumen/pull/12".into(), false)));
-        s.dismiss_opened_pr("ses_2");
+        let (title, url, update, _) = s.agents.prs.opened.get("ses_2").unwrap();
+        assert_eq!((title.as_str(), url.as_str(), *update), ("Copy button (edited)", "https://github.com/lumen-labs/lumen/pull/12", false));
+        let mut tx = rune::Tx::default();
+        assert!(!crate::commits::expire(&mut s, &mut tx), "still showing");
+        s.agents.prs.opened.get_mut("ses_2").unwrap().3 = Instant::now() - crate::commits::LAST_FOR;
+        assert!(crate::commits::expire(&mut s, &mut tx), "gone after LAST_FOR");
         assert!(s.agents.prs.opened.is_empty());
     }
 

@@ -327,21 +327,29 @@ impl State {
     }
 }
 
-/// How long "Committed <sha>" under the tray and "Pushed …" in the chat's header show.
-const LAST_FOR: Duration = Duration::from_secs(3);
+/// How long "Committed <sha>" and "Opened pull request" under the tray and "Pushed …" in the
+/// chat's header show.
+pub(crate) const LAST_FOR: Duration = Duration::from_secs(3);
 
-/// Drops "Committed <sha>" and "Pushed …" lines shown for `LAST_FOR` (a failed push stays), and
-/// wakes when the next one is due. From `poll`; whether any went.
+/// Drops "Committed <sha>", "Pushed …" and "Opened pull request" lines shown for `LAST_FOR` (a
+/// failed push stays), and wakes when the next one is due. From `poll`; whether any went.
 pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
-    let c = &mut s.agents.commits;
-    let before = c.last.len() + c.pushed.len();
+    let (c, prs) = (&mut s.agents.commits, &mut s.agents.prs);
+    let count = |c: &Commits, prs: &crate::pr_suggest::Prs| c.last.len() + c.pushed.len() + prs.opened.len();
+    let before = count(c, prs);
     c.last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
     c.pushed.retain(|_, (result, at)| result.is_err() || at.elapsed() < LAST_FOR);
-    let shown = c.last.values().map(|(_, _, at)| at).chain(c.pushed.values().filter(|(r, _)| r.is_ok()).map(|(_, at)| at));
+    prs.opened.retain(|_, (_, _, _, at)| at.elapsed() < LAST_FOR);
+    let shown = c
+        .last
+        .values()
+        .map(|(_, _, at)| at)
+        .chain(c.pushed.values().filter(|(r, _)| r.is_ok()).map(|(_, at)| at))
+        .chain(prs.opened.values().map(|(_, _, _, at)| at));
     if let Some(left) = shown.map(|at| LAST_FOR.saturating_sub(at.elapsed())).min() {
         tx.wake_after(left);
     }
-    c.last.len() + c.pushed.len() != before
+    count(c, prs) != before
 }
 
 /// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
