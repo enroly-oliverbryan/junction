@@ -31,7 +31,6 @@ static LINK: Icon = Icon {
     body: r#"<path d="M6.8 9.2L9.2 6.8M7.4 4.6L8.4 3.6C9.5 2.5 11.3 2.5 12.4 3.6C13.5 4.7 13.5 6.5 12.4 7.6L11.4 8.6M4.6 7.4L3.6 8.4C2.5 9.5 2.5 11.3 3.6 12.4C4.7 13.5 6.5 13.5 7.6 12.4L8.6 11.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// Two sliders: Settings.
 /// Two arrows chasing round a circle: the toolbar's Sync.
 static SYNC: Icon = Icon {
     name: "junction-sync",
@@ -39,6 +38,7 @@ static SYNC: Icon = Icon {
     body: r#"<path d="M13 8A5 5 0 0 1 4.2 11.3M3 8A5 5 0 0 1 11.8 4.7M11.8 2.2V4.7H9.3M4.2 13.8V11.3H6.7" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+/// Two sliders: Settings.
 static SETTINGS: Icon = Icon {
     name: "junction-settings",
     view: 16.0,
