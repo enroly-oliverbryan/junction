@@ -314,16 +314,28 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
 }
 
 /// Sessions: the ones linked to tickets, a divider, then standalone ones and standalone starts.
+/// The header folds the sessions away, as Today's folds the day; starts under way or failed
+/// still show.
 fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
     let c = &k.c;
-    let mut head = row()
-        .w_full()
+    let folded = !s.settings.sessions_open;
+    let toggle = row()
+        .key("sessions-header")
+        .role("button")
+        .label(if folded { "Show sessions" } else { "Hide sessions" })
+        .grow(1.0)
         .center_y()
         .gap(6.0)
         .px(4.0)
+        .py(2.0)
+        .radius(k.radius.sm)
+        .child(icon(if folded { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN }, 12.0).color(c.text_faint))
         .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
         .child(text((linked.len() + standalone.len()).to_string()).font(k.ty.small).color(c.text_faint))
-        .child(el().grow(1.0));
+        .child(el().grow(1.0))
+        .on_press(|s: &mut State| s.update_settings(|st| st.sessions_open = !st.sessions_open));
+    let (linked, standalone) = if folded { (&[][..], &[][..]) } else { (linked, standalone) };
+    let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle));
     if s.settings.opencode {
         head = head.child(
             IconButton::new(&glyphs::PLUS)

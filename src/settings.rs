@@ -72,6 +72,8 @@ pub struct Settings {
     pub zoom: f32,
     /// The calendar widget shows the day's list under the next meeting. Folded until opened.
     pub agenda_open: bool,
+    /// The widget lists the sessions under its Sessions header. Open until folded.
+    pub sessions_open: bool,
     /// The detail pane's width as last dragged. None until resized.
     pub inspector_width: Option<f32>,
     /// The OpenCode chat pane's width as last dragged. None until resized.
@@ -164,6 +166,7 @@ impl Default for Settings {
             onboarded: false,
             zoom: 1.0,
             agenda_open: false,
+            sessions_open: true,
             inspector_width: None,
             chat_width: None,
             appearance: Appearance::default(),

@@ -1100,6 +1100,20 @@ mod tests {
     }
 
     #[test]
+    fn the_widgets_sessions_fold_from_their_header_and_stay_folded() {
+        let mut rt = runtime(scene_board);
+        settle(&mut rt);
+        assert!(rt.find("session-ses_t2").is_some(), "open at first");
+        let (x, y) = rt.find("sessions-header").expect("the sessions header");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.find("session-ses_t2").is_none());
+        assert!(rt.find("new-session").is_some(), "the + stays");
+        assert!(!rt.state.settings.sessions_open);
+    }
+
+    #[test]
     fn list_sections_start_open_and_folding_is_saved() {
         let mut rt = runtime(scene_board);
         assert!(rt.state.settings.folded.is_empty(), "every section open at first");
