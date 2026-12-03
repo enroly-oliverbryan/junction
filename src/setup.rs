@@ -3,10 +3,10 @@
 //! into tabs: Customisation (theme, chat, notifications, sounds, the status-to-column map), Connections
 //! (the integrations) and Models.
 
-use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{
-    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner,
-    Slider, Switch, TextInput, glyphs,
+    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Slider,
+    SortableItem, SortableList, SortableState, Spinner, Switch, TextInput, glyphs,
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
@@ -42,10 +42,17 @@ impl SettingsTab {
     }
 }
 
-/// Setup's form state: text being typed, open menus, and what the sources reported.
 /// How long the theme maker's colours rest before they're saved.
 const THEME_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// Six dots: a checkout's handle, dragged to reorder the list.
+static GRIP: Icon = Icon {
+    name: "junction-grip",
+    view: 16.0,
+    body: r#"<circle cx="6" cy="4" r="1.1" fill="currentColor"/><circle cx="10" cy="4" r="1.1" fill="currentColor"/><circle cx="6" cy="8" r="1.1" fill="currentColor"/><circle cx="10" cy="8" r="1.1" fill="currentColor"/><circle cx="6" cy="12" r="1.1" fill="currentColor"/><circle cx="10" cy="12" r="1.1" fill="currentColor"/>"#,
+};
+
+/// Setup's form state: text being typed, open menus, and what the sources reported.
 pub struct Form {
     pub project: TextEdit,
     pub google_id: TextEdit,
@@ -67,6 +74,8 @@ pub struct Form {
     pub theme_hex: [TextEdit; 5],
     /// Each checkout's name field, by its index in `Settings::checkouts`.
     pub checkout_names: Vec<TextEdit>,
+    /// The checkouts' drag (or keyboard lift) to reorder them.
+    pub checkout_order: SortableState,
     /// Why the last folder picked couldn't be added.
     pub checkout_error: Option<String>,
     /// The installed editors, by `open-in` id; None until looked for.
@@ -102,6 +111,7 @@ impl Form {
             theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
             theme_hex: std::array::from_fn(|_| TextEdit::new("")),
             checkout_names: checkout_names(settings),
+            checkout_order: SortableState::new(),
             checkout_error: None,
             editors: None,
             mono_fonts: None,
@@ -156,6 +166,19 @@ impl State {
         if i < self.settings.checkouts.len() {
             self.update_settings(|s| {
                 s.checkouts.remove(i);
+            });
+        }
+        self.form.checkout_names = checkout_names(&self.settings);
+    }
+
+    /// Moves checkout `from` to `to` (its place once it's out of the list). The order is the one
+    /// the Start agent dialog offers them in.
+    fn move_checkout(&mut self, from: usize, to: usize) {
+        let len = self.settings.checkouts.len();
+        if from < len && to < len {
+            self.update_settings(|s| {
+                let c = s.checkouts.remove(from);
+                s.checkouts.insert(to, c);
             });
         }
         self.form.checkout_names = checkout_names(&self.settings);
@@ -959,16 +982,20 @@ fn opencode_service(mut sec: El, s: &State, k: &Kit) -> El {
     sec.child(Divider::horizontal().build(k)).child(checkouts(s, k))
 }
 
-/// The checkouts an agent can start in: a name field, the path and Remove for each, then Add.
+/// The checkouts an agent can start in: a grip, a name field, the path and Remove for each, then
+/// Add. A row drags by its grip (or lifts with Space from the keyboard) to a new place in the
+/// list, the order the Start agent dialog offers them in.
 fn checkouts(s: &State, k: &Kit) -> El {
     let mut list = col()
         .key("checkouts")
         .w_full()
         .gap(10.0)
         .child(text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base))
-        .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one.", k));
+        .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one, in this order: drag a checkout to move it.", k));
+    let mut rows = Vec::with_capacity(s.settings.checkouts.len());
     for (i, c) in s.settings.checkouts.iter().enumerate() {
         let Some(edit) = s.form.checkout_names.get(i) else { continue };
+        let grip = row().key(format!("checkout-grip-{i}")).size(16.0, 28.0).center().cursor(rune::Cursor::Grab).child(icon(&GRIP, 16.0).color(k.c.icon_muted)).a11y_hidden();
         let name = TextInput::new(edit)
             .label(format!("Name of {}", c.path))
             .width(Some(180.0))
@@ -985,7 +1012,18 @@ fn checkouts(s: &State, k: &Kit) -> El {
             .on_press(move |s: &mut State| s.remove_checkout(i))
             .build(k)
             .key(format!("checkout-remove-{i}"));
-        list = list.child(row().key(format!("checkout-{i}")).w_full().center_y().gap(12.0).child(name).child(path).child(remove));
+        let content = row().key(format!("checkout-{i}")).w_full().center_y().gap(12.0).child(grip).child(name).child(path).child(remove);
+        rows.push(SortableItem::new(c.path.clone(), c.name.clone(), content));
+    }
+    if !rows.is_empty() {
+        let sortable = SortableList::new("checkout-list")
+            .label("Checkouts")
+            .gap(6.0)
+            .items(rows)
+            .state(&s.form.checkout_order, |s: &mut State| &mut s.form.checkout_order)
+            .on_move(|s: &mut State, mv| s.move_checkout(mv.from_index, mv.to_index))
+            .build(k);
+        list = list.child(sortable);
     }
     if let Some(err) = &s.form.checkout_error {
         list = list.child(error(err.clone(), k));

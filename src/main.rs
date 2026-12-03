@@ -913,6 +913,42 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_checkout_reorders_the_list() {
+        let mut s = init();
+        scene_connections(&mut s);
+        // Tall enough that the Connections tab's checkouts are on screen without scrolling.
+        let mut rt = Runtime::new(s, view::view, (1480.0, 1400.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        settle(&mut rt);
+        let names = |s: &State| s.settings.checkouts.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&rt.state), ["lumen", "junction"]);
+        let (x, y) = rt.find("checkout-grip-0").expect("the first checkout's grip");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        for step in 1..=8 {
+            rt.pointer_move(x, y + step as f32 * 6.0);
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.form.checkout_order.target().map(|t| t.gap), Some(2), "it would land after the second");
+        rt.pointer_up(x, y + 48.0);
+        settle(&mut rt);
+        assert_eq!(names(&rt.state), ["junction", "lumen"]);
+        assert_eq!(rt.state.form.checkout_names.iter().map(|e| e.text.clone()).collect::<Vec<_>>(), ["junction", "lumen"], "the name fields follow");
+
+        // A drag in a name field selects its text and leaves the order be.
+        let (x, y) = rt.find("checkout-name-0").expect("the first checkout's name");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        for step in 1..=8 {
+            rt.pointer_move(x, y + step as f32 * 6.0);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x, y + 48.0);
+        settle(&mut rt);
+        assert_eq!(names(&rt.state), ["junction", "lumen"]);
+    }
+
+    #[test]
     fn show_others_toggle_reveals_their_tickets() {
         let mut rt = runtime(|s| {
             scene_board(s);
