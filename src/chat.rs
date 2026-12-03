@@ -250,7 +250,12 @@ impl TimelineHost for State {
     fn copied_state(&self) -> &session_view::copied::Copied {
         &self.agents.live.view.copied
     }
+    /// session-view asks for this mutably only to show a copy button's tick (a press copied) or,
+    /// from `session_view::poll`, to drop expired ticks: outside that poll it's a copy.
     fn copied_state_mut(&mut self) -> &mut session_view::copied::Copied {
+        if !self.agents.live.view_polling {
+            self.sound(crate::sounds::Sound::Copy);
+        }
         &mut self.agents.live.view.copied
     }
     fn working_state(&self) -> &session_view::working::Working {
@@ -668,7 +673,9 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.poll_menus(tx);
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
+        s.agents.live.view_polling = true;
         changed |= session_view::poll(s, now, tx);
+        s.agents.live.view_polling = false;
         changed |= crate::pickers::poll(s, now, tx);
     }
     // The prompts' menus and Settings' editor picker (open with no chat) share one popup.

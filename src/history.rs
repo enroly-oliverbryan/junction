@@ -312,6 +312,9 @@ impl RewindHost for State {
     }
     fn open_message_popup(&mut self, menu: Menu, anchor: String, session: String, message_id: String, tx: &mut Tx) {
         popup::open(self, menu, anchor, tx, move |s: &mut State, picked: Option<&str>, tx: &mut Tx| {
+            if picked == Some("copy") {
+                s.sound(crate::sounds::Sound::Copy);
+            }
             rewind::on_message_menu_picked(s, &session, &message_id, picked, tx);
         });
     }

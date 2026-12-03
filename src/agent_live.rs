@@ -63,6 +63,9 @@ pub struct AgentLive {
     viewed: HashMap<String, i64>,
     /// The session view's own state: its disclosures, media, scroll ends and composer.
     pub view: session_view::ViewState,
+    /// `session_view::poll` is running: its copy-tick upkeep isn't a copy (`chat.rs`'s
+    /// `copied_state_mut`).
+    pub view_polling: bool,
     /// The question dock's picks and typed answers.
     pub dock: session_view::dock::Dock,
     /// The session view's tuning values, at their defaults.
@@ -126,6 +129,7 @@ impl Default for AgentLive {
             answered: HashSet::new(),
             viewed: HashMap::new(),
             view: session_view::ViewState::default(),
+            view_polling: false,
             dock: session_view::dock::Dock::default(),
             knobs: rune_knobs::Knobs::default(),
             clock: 0.0,
