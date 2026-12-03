@@ -206,11 +206,13 @@ fn window_row(p: Provider, w: &Window, now: i64, k: &Kit) -> El {
 pub fn settings_section(s: &State, k: &Kit) -> El {
     let mut sec = crate::setup::section("setup-usage", "Usage limits", None, k);
     for p in Provider::ALL {
-        let on = Switch::new(s.settings.usage.contains(&p))
-            .label(p.label())
-            .on_toggle(move |s: &mut State| s.toggle_usage_provider(p))
-            .build(k)
-            .key(format!("usage-{}-enabled", p.key()));
+        let on = crate::setup::switch_row(
+            Switch::new(s.settings.usage.contains(&p))
+                .label(p.label())
+                .on_toggle(move |s: &mut State| s.toggle_usage_provider(p))
+                .build(k),
+        )
+        .key(format!("usage-{}-enabled", p.key()));
         sec = sec.child(on);
         if let Some(Read { result: Some(Err(e)), .. }) = s.usage.reads.get(&p) {
             sec = sec.child(text(format!("{}: {e}", p.label())).font(k.ty.small).color(red(k)).wrap());

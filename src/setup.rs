@@ -515,6 +515,12 @@ fn left(e: El) -> El {
     row().child(e)
 }
 
+/// A built `Switch` as a settings row: its label on the left, the switch at the row's right edge,
+/// so a section's switches line up whatever their labels' lengths. The whole row still toggles.
+pub(crate) fn switch_row(e: El) -> El {
+    e.w_full().justify_between()
+}
+
 /// A spinner beside what's under way.
 fn busy(msg: &str, k: &Kit) -> El {
     row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(note(msg, k))
@@ -683,11 +689,13 @@ fn calendar_section(s: &State, k: &Kit) -> El {
     } else {
         Some(("Not connected".into(), k.c.text_faint))
     };
-    let on = Switch::new(s.settings.calendar)
-        .label("Show today's meetings over the board")
-        .on_toggle(|s: &mut State| s.update_settings(|st| st.calendar = !st.calendar))
-        .build(k)
-        .key("calendar-enabled");
+    let on = switch_row(
+        Switch::new(s.settings.calendar)
+            .label("Show today's meetings over the board")
+            .on_toggle(|s: &mut State| s.update_settings(|st| st.calendar = !st.calendar))
+            .build(k),
+    )
+    .key("calendar-enabled");
     let mut sec = section("setup-calendar", "Google Calendar", state, k).child(on);
     if !s.settings.calendar {
         return sec;
@@ -764,24 +772,28 @@ fn opencode_section(s: &State, k: &Kit) -> El {
         (true, Some(Status::Connected { .. })) => connected(k),
         (true, Some(_)) => Some(("Not connected".into(), k.c.text_faint)),
     };
-    let on = Switch::new(s.settings.opencode)
-        .label("Connect to OpenCode on this Mac")
-        .on_toggle(|s: &mut State| {
-            s.opencode = None;
-            s.update_settings(|st| st.opencode = !st.opencode);
-            s.reset_agent_live();
-        })
-        .build(k)
-        .key("opencode-enabled");
+    let on = switch_row(
+        Switch::new(s.settings.opencode)
+            .label("Connect to OpenCode on this Mac")
+            .on_toggle(|s: &mut State| {
+                s.opencode = None;
+                s.update_settings(|st| st.opencode = !st.opencode);
+                s.reset_agent_live();
+            })
+            .build(k),
+    )
+    .key("opencode-enabled");
     let mut sec = section("setup-opencode", "OpenCode", state, k).child(on);
     if !s.settings.opencode {
         return sec.child(note("Uses OpenCode's service on this Mac, the one OpenCode Desktop and the CLI share.", k));
     }
-    let start = Switch::new(s.settings.opencode_start)
-        .label("Start the service when it isn't running")
-        .on_toggle(|s: &mut State| s.update_settings(|st| st.opencode_start = !st.opencode_start))
-        .build(k)
-        .key("opencode-start");
+    let start = switch_row(
+        Switch::new(s.settings.opencode_start)
+            .label("Start the service when it isn't running")
+            .on_toggle(|s: &mut State| s.update_settings(|st| st.opencode_start = !st.opencode_start))
+            .build(k),
+    )
+    .key("opencode-start");
     sec = sec.child(start);
     let retry = || {
         left(
@@ -1000,25 +1012,29 @@ fn editor_section(s: &State, k: &Kit) -> El {
         mono = mono.suffix("Looking for installed fonts.");
     }
     let preview = text(MONO_PREVIEW).font(k.ty.mono).color(k.c.text_muted).wrap().key("mono-font-preview");
-    let wrap = Switch::new(s.settings.wrap_code)
-        .label("Wrap long lines in code blocks")
-        .on_toggle(|s: &mut State| {
-            s.agents.live.code_wrap.clear();
-            s.update_settings(|st| st.wrap_code = !st.wrap_code);
-        })
-        .build(k)
-        .key("wrap-code");
+    let wrap = switch_row(
+        Switch::new(s.settings.wrap_code)
+            .label("Wrap long lines in code blocks")
+            .on_toggle(|s: &mut State| {
+                s.agents.live.code_wrap.clear();
+                s.update_settings(|st| st.wrap_code = !st.wrap_code);
+            })
+            .build(k),
+    )
+    .key("wrap-code");
     section("setup-editor", "Chat", None, k)
         .child(field.build(k))
         .child(mono.build(k))
         .child(preview)
         .child(wrap)
         .child(
-            Switch::new(s.settings.prompt_suggestions)
-                .label("Suggest the next prompt")
-                .on_toggle(|s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions))
-                .build(k)
-                .key("prompt-suggestions"),
+            switch_row(
+                Switch::new(s.settings.prompt_suggestions)
+                    .label("Suggest the next prompt")
+                    .on_toggle(|s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions))
+                    .build(k),
+            )
+            .key("prompt-suggestions"),
         )
 }
 
@@ -1123,11 +1139,13 @@ fn notify_section(s: &State, k: &Kit) -> El {
     let mut sec = section("setup-notify", "Notifications", None, k);
     for (kind, label, key) in kinds {
         sec = sec.child(
-            Switch::new(s.settings.notify.get(kind))
-                .label(label)
-                .on_toggle(move |s: &mut State| s.update_settings(|st| st.notify.set(kind, !st.notify.get(kind))))
-                .build(k)
-                .key(key),
+            switch_row(
+                Switch::new(s.settings.notify.get(kind))
+                    .label(label)
+                    .on_toggle(move |s: &mut State| s.update_settings(|st| st.notify.set(kind, !st.notify.get(kind))))
+                    .build(k),
+            )
+            .key(key),
         );
     }
     sec
@@ -1145,21 +1163,23 @@ fn sounds_section(s: &State, k: &Kit) -> El {
     let mut sec = section("setup-sounds", "Sounds", None, k);
     for (group, label, sample, key) in groups {
         sec = sec.child(
-            Switch::new(s.settings.sounds.on(group))
-                .label(label)
-                .on_toggle(move |s: &mut State| {
-                    s.update_settings(|st| {
-                        let on = match group {
-                            Group::Events => &mut st.sounds.events,
-                            Group::Actions => &mut st.sounds.actions,
-                            Group::Errors => &mut st.sounds.errors,
-                        };
-                        *on = !*on;
-                    });
-                    s.sound(sample);
-                })
-                .build(k)
-                .key(key),
+            switch_row(
+                Switch::new(s.settings.sounds.on(group))
+                    .label(label)
+                    .on_toggle(move |s: &mut State| {
+                        s.update_settings(|st| {
+                            let on = match group {
+                                Group::Events => &mut st.sounds.events,
+                                Group::Actions => &mut st.sounds.actions,
+                                Group::Errors => &mut st.sounds.errors,
+                            };
+                            *on = !*on;
+                        });
+                        s.sound(sample);
+                    })
+                    .build(k),
+            )
+            .key(key),
         );
     }
     let volume = s.settings.sounds.volume;

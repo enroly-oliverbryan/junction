@@ -495,18 +495,22 @@ pub fn settings_section(s: &State, k: &Kit) -> El {
         "Junction builds updates in the background and installs one when you press Restart. Agents working on Junction offer their changes the same way, with the junction MCP's install_build.",
         k,
     ));
-    let check = Switch::new(s.settings.updates)
-        .label("Check master for updates")
-        .on_toggle(|s: &mut State| s.update_settings(|st| st.updates = !st.updates))
-        .build(k)
-        .key("updates-enabled");
+    let check = crate::setup::switch_row(
+        Switch::new(s.settings.updates)
+            .label("Check master for updates")
+            .on_toggle(|s: &mut State| s.update_settings(|st| st.updates = !st.updates))
+            .build(k),
+    )
+    .key("updates-enabled");
     sec = sec.child(check);
     if s.settings.updates {
-        let auto = Switch::new(s.settings.update_auto_build)
-            .label("Build new commits straight away")
-            .on_toggle(|s: &mut State| s.update_settings(|st| st.update_auto_build = !st.update_auto_build))
-            .build(k)
-            .key("updates-auto-build");
+        let auto = crate::setup::switch_row(
+            Switch::new(s.settings.update_auto_build)
+                .label("Build new commits straight away")
+                .on_toggle(|s: &mut State| s.update_settings(|st| st.update_auto_build = !st.update_auto_build))
+                .build(k),
+        )
+        .key("updates-auto-build");
         sec = sec.child(auto);
     }
     let repo = s.settings.update_repo.clone().unwrap_or_else(|| "The checkout this build came from".into());
