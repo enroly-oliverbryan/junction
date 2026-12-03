@@ -109,7 +109,7 @@ mod tests {
         for (_, rows) in groups() {
             for (label, keys) in rows {
                 let sets = match &keys {
-                    Keys::Chords(chords) => chords.iter().filter(|c| Keybind::new(c).chords().first().is_some()).count(),
+                    Keys::Chords(chords) => chords.iter().filter(|c| !Keybind::new(c).chords().is_empty()).count(),
                     Keys::Chat(b) => usize::from(!b.keycaps().is_empty()),
                     Keys::View(b) => usize::from(!b.label().is_empty()),
                     Keys::Caps(caps) => caps.len(),

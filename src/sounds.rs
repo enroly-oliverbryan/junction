@@ -198,13 +198,16 @@ struct Voice {
     decay: f32,
     amp: f32,
     /// Overtones as (multiple of the frequency, gain).
-    partials: &'static [(f32, f32)],
+    partials: Partials,
     noise: bool,
     /// Seconds to full volume.
     attack: f32,
 }
 
-const PURE: &[(f32, f32)] = &[(1.0, 1.0)];
+/// Overtones as (multiple of the frequency, gain).
+type Partials = &'static [(f32, f32)];
+
+const PURE: Partials = &[(1.0, 1.0)];
 
 fn v(at: f32, f0: f32, len: f32, decay: f32, amp: f32) -> Voice {
     Voice { at, f0, f1: f0, len, decay, amp, partials: PURE, noise: false, attack: 0.004 }
@@ -230,7 +233,7 @@ enum Mat {
 fn hit(at: f32, f: f32, mat: Mat) -> [Voice; 2] {
     // (partials, length, decay, loudness, pitch at the end against the start), then the click's
     // (cutoff from, cutoff to, loudness).
-    let (partials, len, decay, amp, drop, click): (&'static [(f32, f32)], f32, f32, f32, f32, (f32, f32, f32)) = match mat {
+    let (partials, len, decay, amp, drop, click): (Partials, f32, f32, f32, f32, (f32, f32, f32)) = match mat {
         Mat::Tick => (PURE, 0.03, 120.0, 0.18, 1.0, (6000.0, 3000.0, 0.1)),
         Mat::Wood => (&[(1.0, 1.0), (2.76, 0.25)], 0.05, 80.0, 0.2, 0.96, (5000.0, 2500.0, 0.1)),
         Mat::Hollow => (&[(1.0, 1.0), (1.5, 0.15), (3.0, 0.06)], 0.09, 55.0, 0.34, 0.85, (1800.0, 600.0, 0.14)),

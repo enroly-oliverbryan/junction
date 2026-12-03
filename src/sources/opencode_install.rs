@@ -164,7 +164,7 @@ fn run(cmd: &mut std::process::Command, log: &Path, timeout: Duration) -> Result
 /// The output's last line with something in it, colour codes dropped.
 fn last_line(out: &str) -> String {
     let plain = strip_ansi(out);
-    plain.lines().map(str::trim).filter(|l| !l.is_empty()).next_back().unwrap_or("").to_owned()
+    plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").to_owned()
 }
 
 fn strip_ansi(s: &str) -> String {
