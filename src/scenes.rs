@@ -24,6 +24,7 @@ pub const ALL: &[Scene] = &[
     ("calendar-sign-in", scene_calendar_sign_in),
     ("sign-in", scene_sign_in),
     ("setup", scene_setup),
+    ("setup-opencode-update", scene_setup_opencode_update),
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
     ("shortcuts", scene_shortcuts),
@@ -221,6 +222,19 @@ pub(crate) fn scene_setup(s: &mut State) {
         sources::github::Account { login: "samrivera".into(), active: true },
         sources::github::Account { login: "sam-personal".into(), active: false },
     ]));
+    s.form.opencode_cli = Some(sources::opencode_install::Cli { installed: None, latest: Some("2.4.4".into()) });
+}
+
+/// The OpenCode CLI as installed in scenes, at `version`, with 2.4.4 the newest.
+fn cli_fixture(version: &str) -> sources::opencode_install::Cli {
+    let installed = sources::opencode_install::Installed { path: "/Users/sam/.opencode/bin/opencode".into(), version: version.into() };
+    sources::opencode_install::Cli { installed: Some(installed), latest: Some("2.4.4".into()) }
+}
+
+/// Setup with OpenCode 1 installed: OpenCode 2 is required, so it offers the update.
+pub(crate) fn scene_setup_opencode_update(s: &mut State) {
+    scene_setup(s);
+    s.form.opencode_cli = Some(cli_fixture("1.19.6"));
 }
 
 /// The usage popover open over the chat composer's context indicator, on Claude Code's and
@@ -300,6 +314,7 @@ pub(crate) fn scene_connections(s: &mut State) {
     s.settings.checkouts = checkout_fixtures();
     s.form.checkout_names = Form::new(&s.settings).checkout_names;
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
+    s.form.opencode_cli = Some(cli_fixture("2.4.3"));
     s.settings.usage = vec![sources::usage::Provider::Claude];
     s.updates.installed = Some(update::fixture_installed());
     s.settings.update_repo = Some("/Users/sam/work/junction".into());

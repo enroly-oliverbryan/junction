@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{opencode, opencode_live, opencode_service, self_update, usage};
+use crate::sources::{opencode, opencode_install, opencode_live, opencode_service, self_update, usage};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -49,6 +49,12 @@ pub enum Command {
     CheckOpenCode,
     /// Start the OpenCode service now, if it isn't running (answered with `Event::OpenCode`).
     StartOpenCode,
+    /// Find the `opencode` CLI, its version and the newest release (answered with
+    /// `Event::OpenCodeCli`).
+    CheckOpenCodeCli,
+    /// Install OpenCode 2, or update the installed CLI to this release (the newest when None),
+    /// on its own thread (answered with `Event::OpenCodeInstalled`).
+    InstallOpenCode(Option<String>),
     /// Start an OpenCode session on a ticket (answered with `Event::AgentSessions`, or
     /// `Event::AgentFailed`).
     StartAgent(Box<opencode::StartRequest>),
@@ -133,6 +139,9 @@ pub enum Event {
     GhAccounts(Result<Vec<github::Account>, String>),
     /// What the OpenCode probe found (sent on every probe while OpenCode is on).
     OpenCode(opencode::Status),
+    OpenCodeCli(opencode_install::Cli),
+    /// An install or update finished: the CLI after it, or why it didn't take.
+    OpenCodeInstalled(Result<opencode_install::Installed, String>),
     /// Every recorded agent session, after one was added or its first prompt went (or didn't).
     /// `seq` orders the reads: one older than the last applied is stale.
     AgentSessions { seq: u64, sessions: Vec<AgentSession> },
@@ -374,6 +383,27 @@ impl Worker {
                         self.service_tried = None;
                         self.check_opencode(true);
                         opencode_tick.reset();
+                    }
+                    Some(Command::CheckOpenCodeCli) => {
+                        let emit = self.emit.clone();
+                        tokio::spawn(async move {
+                            let installed = tokio::task::spawn_blocking(opencode_install::installed);
+                            let latest = opencode_install::latest(&crate::sources::http()).await;
+                            if let Err(e) = &latest {
+                                crate::log::error(format_args!("opencode latest release: {e}"));
+                            }
+                            let installed = installed.await.ok().flatten();
+                            emit.send(Event::OpenCodeCli(opencode_install::Cli { installed, latest: latest.ok() }));
+                        });
+                    }
+                    Some(Command::InstallOpenCode(version)) => {
+                        let emit = self.emit.clone();
+                        let spawned = std::thread::Builder::new()
+                            .name("junction-opencode-install".into())
+                            .spawn(move || emit.send(Event::OpenCodeInstalled(opencode_install::install(version.as_deref()))));
+                        if let Err(e) = spawned {
+                            self.send(Event::OpenCodeInstalled(Err(format!("couldn't start the install: {e}"))));
+                        }
                     }
                     Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),

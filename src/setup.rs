@@ -14,6 +14,7 @@ use crate::settings::{Checkout, Settings, valid_project_key};
 use crate::sources::github::{self, Account};
 use crate::sources::google;
 use crate::sources::jira::{self, Site};
+use crate::sources::opencode_install;
 use crate::sync::{Command, Source};
 use crate::theme::{self, Appearance, Role, Theme};
 use crate::view::button;
@@ -77,6 +78,12 @@ pub struct Form {
     /// When the theme maker last changed a colour not saved yet: a drag changes it every
     /// frame, so it's saved once the pickers rest (`save_theme_if_rested`).
     pub theme_unsaved: Option<std::time::Instant>,
+    /// The `opencode` CLI and the newest release; None until looked for.
+    pub opencode_cli: Option<opencode_install::Cli>,
+    /// An install or update of OpenCode is under way.
+    pub opencode_installing: bool,
+    /// Why the last install or update didn't take.
+    pub opencode_install_error: Option<String>,
 }
 
 impl Form {
@@ -100,6 +107,9 @@ impl Form {
             mono_fonts: None,
             model_filter: TextEdit::new(""),
             theme_unsaved: None,
+            opencode_cli: None,
+            opencode_installing: false,
+            opencode_install_error: None,
         }
         .with_theme(settings.theme.as_ref())
     }
@@ -261,6 +271,9 @@ impl State {
         if self.settings.opencode {
             self.send(Command::CheckOpenCode);
         }
+        if !self.form.opencode_installing {
+            self.send(Command::CheckOpenCodeCli);
+        }
         if crate::live() {
             self.form.google_client = google::client_id();
         }
@@ -269,7 +282,11 @@ impl State {
     fn finish_setup(&mut self) {
         self.commit_project();
         if setup_blocker(self).is_none() {
-            self.update_settings(|s| s.onboarded = true);
+            // OpenCode is required: setup turns it on.
+            self.update_settings(|s| {
+                s.onboarded = true;
+                s.opencode = true;
+            });
             self.settings_open = false;
             self.form.open = None;
         }
@@ -298,6 +315,35 @@ impl State {
         self.form.accounts = Some(accounts);
     }
 
+    /// Installs OpenCode 2, or updates the installed CLI to the newest release.
+    fn install_opencode(&mut self) {
+        self.form.opencode_installing = true;
+        self.form.opencode_install_error = None;
+        let latest = self.form.opencode_cli.as_ref().and_then(|c| c.latest.clone());
+        self.send(Command::InstallOpenCode(latest));
+    }
+
+    /// An install or update finished: on success, look at the service again (it may have
+    /// restarted onto the new version) and its models.
+    pub(crate) fn opencode_installed(&mut self, result: Result<opencode_install::Installed, String>) {
+        self.form.opencode_installing = false;
+        match result {
+            Ok(installed) => {
+                let latest = self.form.opencode_cli.take().and_then(|c| c.latest);
+                self.form.opencode_cli = Some(opencode_install::Cli { installed: Some(installed), latest });
+                if self.settings.opencode {
+                    self.opencode = None;
+                    self.send(Command::CheckOpenCode);
+                    self.send(Command::ListModels);
+                }
+            }
+            Err(e) => {
+                self.form.opencode_install_error = Some(e);
+                self.send(Command::CheckOpenCodeCli);
+            }
+        }
+    }
+
     fn save_google_client(&mut self) {
         match google::save_client(&self.form.google_id.text, &self.form.google_secret.text) {
             Ok(signed_in) => {
@@ -322,6 +368,12 @@ fn setup_blocker(s: &State) -> Option<&'static str> {
         Some("Enter a Jira project key")
     } else if s.settings.github_account.is_none() {
         Some("Pick a GitHub account to continue")
+    } else if s.form.opencode_installing {
+        Some("Installing OpenCode")
+    } else if let Some(cli) = s.form.opencode_cli.as_ref().filter(|c| !c.usable()) {
+        Some(if cli.installed.is_some() { "Update OpenCode to continue" } else { "Install OpenCode to continue" })
+    } else if s.form.opencode_cli.is_none() {
+        Some("Looking for OpenCode")
     } else {
         None
     }
@@ -333,7 +385,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     let first_run = !s.settings.ready();
     let (title, intro) = if first_run {
-        ("Set up Junction", "Junction needs Jira and GitHub. Calendar and OpenCode are optional, and everything here can be changed later in Settings.")
+        ("Set up Junction", "Junction needs Jira, GitHub and OpenCode. Calendar is optional, and everything here can be changed later in Settings.")
     } else {
         ("Settings", "Changes apply straight away.")
     };
@@ -765,14 +817,29 @@ fn short_client(id: &str) -> String {
 
 fn opencode_section(s: &State, k: &Kit) -> El {
     use crate::sources::opencode::Status;
-    let state = match (s.settings.opencode, &s.opencode) {
+    // First run: OpenCode is required, so there's no switch and it's treated as on.
+    let first_run = !s.settings.ready();
+    let on = s.settings.opencode || first_run;
+    let cli = s.form.opencode_cli.as_ref();
+    let state = match (on, &s.opencode) {
         (false, _) => Some(("Off".into(), k.c.text_faint)),
+        _ if s.form.opencode_installing => Some(("Installing".into(), k.c.text_muted)),
+        _ if cli.is_some_and(|c| c.installed.is_none()) => Some(("Not installed".into(), crate::view::red(k))),
+        _ if cli.is_some_and(|c| !c.usable()) => Some(("Update needed".into(), crate::view::red(k))),
         (true, None) => Some(("Checking".into(), k.c.text_muted)),
         (true, Some(Status::Starting)) => Some(("Starting".into(), k.c.text_muted)),
         (true, Some(Status::Connected { .. })) => connected(k),
         (true, Some(_)) => Some(("Not connected".into(), k.c.text_faint)),
     };
-    let on = switch_row(
+    let mut sec = section("setup-opencode", "OpenCode", state, k);
+    if first_run {
+        sec = sec.child(note("Junction starts its agents in OpenCode 2, through the service OpenCode Desktop and the CLI share.", k)).child(opencode_cli(s, k));
+        if !s.form.opencode_cli.as_ref().is_some_and(opencode_install::Cli::usable) || !s.settings.opencode {
+            return sec;
+        }
+        return opencode_service(sec, s, k);
+    }
+    let switch = switch_row(
         Switch::new(s.settings.opencode)
             .label("Connect to OpenCode on this Mac")
             .on_toggle(|s: &mut State| {
@@ -783,10 +850,63 @@ fn opencode_section(s: &State, k: &Kit) -> El {
             .build(k),
     )
     .key("opencode-enabled");
-    let mut sec = section("setup-opencode", "OpenCode", state, k).child(on);
+    sec = sec.child(switch);
     if !s.settings.opencode {
         return sec.child(note("Uses OpenCode's service on this Mac, the one OpenCode Desktop and the CLI share.", k));
     }
+    opencode_service(sec.child(opencode_cli(s, k)), s, k)
+}
+
+/// The `opencode` CLI: its version, and Install or Update when it's missing, OpenCode 1 or older
+/// than the newest release.
+fn opencode_cli(s: &State, k: &Kit) -> El {
+    let installing = s.form.opencode_installing;
+    let mut out = col().key("opencode-cli").w_full().gap(10.0);
+    if let Some(err) = &s.form.opencode_install_error {
+        out = out.child(error(err.clone(), k));
+    }
+    let Some(cli) = &s.form.opencode_cli else {
+        return out.child(busy("Looking for the opencode CLI", k));
+    };
+    let latest = cli.latest.as_deref();
+    let (msg, action) = match &cli.installed {
+        None => ("OpenCode isn't installed on this Mac. Junction installs it with OpenCode's installer, into ~/.opencode/bin.".to_owned(), Some("Install OpenCode")),
+        Some(i) if !cli.usable() => {
+            let found = if i.version.is_empty() { "a version it can't read".to_owned() } else { format!("OpenCode {}", i.version) };
+            (format!("{} is {found}; Junction needs OpenCode {}.", i.path.display(), opencode_install::REQUIRED_MAJOR), Some("Update OpenCode"))
+        }
+        Some(i) if cli.outdated() => (format!("OpenCode {} is installed; {} is out. Updating restarts OpenCode's service.", i.version, latest.unwrap_or_default()), Some("Update OpenCode")),
+        Some(i) => {
+            let newest = if latest.is_some() { ", the newest," } else { "" };
+            (format!("OpenCode {}{newest} at {}", i.version, i.path.display()), None)
+        }
+    };
+    if installing {
+        let doing = match (&cli.installed, latest) {
+            (None, _) => "Installing OpenCode".to_owned(),
+            (Some(_), Some(v)) => format!("Updating OpenCode to {v}"),
+            (Some(_), None) => "Updating OpenCode".to_owned(),
+        };
+        return out.child(busy(&doing, k));
+    }
+    out = out.child(note(msg, k));
+    let check = button("Check again")
+        .on_press(|s: &mut State| {
+            s.form.opencode_cli = None;
+            s.form.opencode_install_error = None;
+            s.send(Command::CheckOpenCodeCli);
+        })
+        .build(k)
+        .key("opencode-cli-check");
+    match action {
+        Some(label) => out.child(row().gap(8.0).child(button(label).on_press(|s: &mut State| s.install_opencode()).build(k).key("opencode-install")).child(check)),
+        None => out,
+    }
+}
+
+/// The service's half of the OpenCode section: starting it, its state, and the checkouts.
+fn opencode_service(mut sec: El, s: &State, k: &Kit) -> El {
+    use crate::sources::opencode::Status;
     let start = switch_row(
         Switch::new(s.settings.opencode_start)
             .label("Start the service when it isn't running")
@@ -820,7 +940,7 @@ fn opencode_section(s: &State, k: &Kit) -> El {
     sec = match &s.opencode {
         None => sec.child(busy("Looking for the OpenCode service", k)),
         Some(Status::Starting) => sec.child(busy("Starting OpenCode's service (opencode serve --service)", k)),
-        Some(Status::Connected { version, url }) => sec.child(note(format!("OpenCode {version} at {url}"), k)),
+        Some(Status::Connected { version, url }) => sec.child(note(format!("The service runs OpenCode {version} at {url}"), k)),
         Some(Status::Unauthorized { url }) => {
             sec = sec.child(error(format!("The service at {url} refused the password in its registration."), k));
             sec.child(note("Restart the service so it registers again:", k)).child(command("opencode serve --service", k)).child(retry())

@@ -217,6 +217,8 @@ impl State {
                 self.opencode = Some(status);
                 self.refresh_menus_server();
             }
+            Event::OpenCodeCli(cli) => self.form.opencode_cli = Some(cli),
+            Event::OpenCodeInstalled(result) => self.opencode_installed(result),
             Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
             Event::Models(models) => self.got_models(*models),
@@ -951,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn first_run_shows_setup_until_jira_and_github_are_picked() {
+    fn first_run_shows_setup_until_jira_github_and_opencode_are_ready() {
         let mut rt = runtime(|_| {});
         assert!(rt.find("setup").is_some() && rt.find("board").is_none());
         rt.update(|s, _| s.got_sites(view::site_fixtures()));
@@ -963,7 +965,22 @@ mod tests {
             ]))
         });
         assert_eq!(rt.state.settings.github_account.as_deref(), Some("work"), "gh's active account is suggested");
+        // OpenCode 1 is installed: setup offers OpenCode 2 and waits for it.
+        let cli = |version: &str| {
+            let installed = sources::opencode_install::Installed { path: "/x/opencode".into(), version: version.into() };
+            sources::opencode_install::Cli { installed: Some(installed), latest: Some("2.4.4".into()) }
+        };
+        rt.update(|s, _| s.apply(sync::Event::OpenCodeCli(cli("1.19.6"))));
         rt.frame(1.0 / 60.0);
+        assert!(rt.find("opencode-install").is_some(), "an Update button");
+        let (x, y) = rt.find("finish-setup").expect("finish button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.settings.ready(), "OpenCode 1 doesn't finish setup");
+        rt.update(|s, _| s.apply(sync::Event::OpenCodeInstalled(Ok(cli("2.4.4").installed.unwrap()))));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("opencode-install").is_none(), "nothing to update");
         let (x, y) = rt.find("finish-setup").expect("finish button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -971,6 +988,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.state.settings.ready());
+        assert!(rt.state.settings.opencode, "setup turns OpenCode on");
         assert!(rt.find("board").is_some());
     }
 

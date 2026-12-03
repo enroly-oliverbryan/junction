@@ -23,8 +23,7 @@ pub fn log_path() -> PathBuf {
 
 /// Starts the service and waits until it answers. Blocking (seconds): run it off the UI thread.
 pub fn start() -> Result<Status, String> {
-    let installs = [".opencode/bin/opencode", ".bun/bin/opencode", ".local/bin/opencode"];
-    let cli = shell_env::find_cli("opencode", shell_env::path().as_deref(), &installs).ok_or("the opencode CLI isn't installed (looked on PATH and in ~/.opencode/bin)")?;
+    let cli = super::opencode_install::find().ok_or("the opencode CLI isn't installed (looked on PATH and in ~/.opencode/bin)")?;
     let log = log_path();
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);

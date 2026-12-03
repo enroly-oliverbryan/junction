@@ -144,7 +144,7 @@ impl Default for Settings {
             github_account: None,
             calendar: false,
             usage: Vec::new(),
-            opencode: false,
+            opencode: true,
             opencode_start: true,
             checkouts: Vec::new(),
             agent_worktree: false,
