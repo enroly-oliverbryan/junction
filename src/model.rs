@@ -161,6 +161,37 @@ pub enum CommitState {
     Dismissed,
 }
 
+/// A pull request an agent in one of Junction's sessions suggested (`pr_suggest.rs`): one to
+/// open, or an open one (`number`) to update.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrSuggestion {
+    /// The store's row id; 0 until stored.
+    pub id: i64,
+    /// The recorded (root) session it belongs to.
+    pub session: String,
+    /// The folder it's in: the session's checkout or worktree.
+    pub directory: String,
+    pub title: String,
+    pub body: String,
+    /// The branch to merge into; empty for the repository's default.
+    pub base: String,
+    /// The open pull request to update instead of opening one.
+    pub number: Option<u64>,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub state: PrState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrState {
+    Pending,
+    /// Opened or updated from Junction, at this URL.
+    Opened(String),
+    Dismissed,
+    /// A newer suggestion from the same session took its place.
+    Replaced,
+}
+
 /// Something on a ticket waiting for me.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need<'a> {

@@ -1,6 +1,7 @@
 //! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
-//! taken from the watched families only: `suggest_commit` (`commit_tool`) and `session_context`
-//! (`context_tool`) everywhere, and `install_build` (`self_update`) in a Junction checkout.
+//! taken from the watched families only: `suggest_commit` (`commit_tool`), `suggest_pr`
+//! (`pr_tool`) and `session_context` (`context_tool`) everywhere, and `install_build`
+//! (`self_update`) in a Junction checkout.
 //! Calls come with the calling session's id from the OpenCode server, which Junction trusts as
 //! it trusts the server itself (local, found through its own registration).
 
@@ -12,13 +13,14 @@ use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, McpTool};
 
 use super::{Msg, Runner};
-use crate::sources::{commit_tool, context_tool, self_update};
+use crate::sources::{commit_tool, context_tool, pr_tool, self_update};
 
 /// The tools served on `dir`, and the MCP's instructions there.
 fn tools(dir: &str) -> (Vec<McpTool>, String) {
     let mut tools = commit_tool::tools();
+    tools.push(pr_tool::tool());
     tools.push(context_tool::tool());
-    let mut instructions = format!("{}\n\n{}", commit_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS);
+    let mut instructions = format!("{}\n\n{}\n\n{}", commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS);
     if self_update::is_checkout(Path::new(dir)) {
         tools.push(self_update::tool());
         instructions = format!("{instructions}\n\n{}", self_update::INSTRUCTIONS);
@@ -44,10 +46,11 @@ impl Runner {
     }
 
     /// A `junction` MCP call from a watched family (a subagent's counts as its root's), answered
-    /// on its own thread: `suggest_commit` is checked against git there, `session_context` reads
-    /// the store, git and Jira there, and `install_build` asks the UI for a build.
+    /// on its own thread: `suggest_commit` is checked against git there, `suggest_pr` against
+    /// git and the session's pull requests, `session_context` reads the store, git and Jira
+    /// there, and `install_build` asks the UI for a build.
     pub(super) fn call(&mut self, call: McpCall) {
-        if ![commit_tool::TOOL, context_tool::TOOL, self_update::TOOL].contains(&call.name.as_str()) {
+        if ![commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, self_update::TOOL].contains(&call.name.as_str()) {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
@@ -60,6 +63,7 @@ impl Runner {
             let not_junction = match call.name.as_str() {
                 self_update::TOOL => self_update::NOT_JUNCTION,
                 context_tool::TOOL => context_tool::NOT_JUNCTION,
+                pr_tool::TOOL => pr_tool::NOT_JUNCTION,
                 _ => commit_tool::NOT_JUNCTION,
             };
             let Some(root) = root else { return call.respond(McpResult::error(not_junction)) };
@@ -77,6 +81,16 @@ impl Runner {
                 call.respond(McpResult::text(self_update::reply(&directory)));
                 let _ = tx.send(Msg::Build { session: root, directory });
                 return;
+            }
+            if call.name == pr_tool::TOOL {
+                let prs = context_tool::open_prs(&reads, &root, &call.directory);
+                return match pr_tool::suggest(&call.directory, &root, &call.arguments, &prs, chrono::Utc::now().timestamp()) {
+                    Ok(p) => {
+                        call.respond(McpResult::text(pr_tool::reply(&p)));
+                        let _ = tx.send(Msg::Pr(p));
+                    }
+                    Err(e) => call.respond(McpResult::error(e)),
+                };
             }
             match commit_tool::suggest(&call.directory, &root, &call.arguments, chrono::Utc::now().timestamp()) {
                 Ok(c) => {
@@ -120,9 +134,9 @@ mod tests {
     fn install_build_is_served_in_a_junction_checkout_only() {
         let names = |dir: &str| tools(dir).0.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
         let here = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(names(here), [commit_tool::TOOL, context_tool::TOOL, self_update::TOOL]);
+        assert_eq!(names(here), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, self_update::TOOL]);
         assert!(tools(here).1.contains("install_build"));
-        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, context_tool::TOOL]);
-        assert!(tools("/Users/sam/work/lumen").1.contains("session_context"));
+        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL]);
+        assert!(tools("/Users/sam/work/lumen").1.contains("session_context") && tools("/Users/sam/work/lumen").1.contains("suggest_pr"));
     }
 }

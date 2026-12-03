@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PullRequest, Ticket};
+use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -154,6 +154,19 @@ const MIGRATIONS: &[&str] = &[
          path       TEXT,
          bytes      BLOB,
          PRIMARY KEY (session_id, position)
+     );",
+    // Pull requests agents suggested (`pr_suggest.rs`), kept as commit suggestions are.
+    "CREATE TABLE IF NOT EXISTS pr_suggestions (
+         id         INTEGER PRIMARY KEY AUTOINCREMENT,
+         session_id TEXT NOT NULL,
+         directory  TEXT NOT NULL,
+         title      TEXT NOT NULL,
+         body       TEXT NOT NULL,
+         base       TEXT NOT NULL,
+         number     INTEGER,
+         created_at INTEGER NOT NULL,
+         state      TEXT NOT NULL DEFAULT 'pending',
+         url        TEXT
      );",
 ];
 
@@ -390,6 +403,53 @@ impl Store {
         Ok(())
     }
 
+    /// Every pending pull request suggestion, oldest first.
+    pub fn pending_prs(&self) -> rusqlite::Result<Vec<PrSuggestion>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, directory, title, body, base, number, created_at
+             FROM pr_suggestions WHERE state = 'pending' ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PrSuggestion {
+                id: r.get(0)?,
+                session: r.get(1)?,
+                directory: r.get(2)?,
+                title: r.get(3)?,
+                body: r.get(4)?,
+                base: r.get(5)?,
+                number: r.get(6)?,
+                created_at: r.get(7)?,
+                state: PrState::Pending,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Records a suggestion, replacing the session's pending one; returns its id.
+    pub fn add_pr(&self, p: &PrSuggestion) -> rusqlite::Result<i64> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("UPDATE pr_suggestions SET state = 'replaced' WHERE session_id = ?1 AND state = 'pending'", [&p.session])?;
+        tx.execute(
+            "INSERT INTO pr_suggestions (session_id, directory, title, body, base, number, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![p.session, p.directory, p.title, p.body, p.base, p.number, p.created_at],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// A suggestion was opened (at `url`) or dismissed.
+    pub fn settle_pr(&self, id: i64, state: &PrState) -> rusqlite::Result<()> {
+        let (name, url) = match state {
+            PrState::Pending => ("pending", None),
+            PrState::Opened(url) => ("opened", Some(url.as_str())),
+            PrState::Dismissed => ("dismissed", None),
+            PrState::Replaced => ("replaced", None),
+        };
+        self.conn.execute("UPDATE pr_suggestions SET state = ?2, url = ?3 WHERE id = ?1", params![id, name, url])?;
+        Ok(())
+    }
+
     pub fn sync_state(&self, source: &str) -> rusqlite::Result<SyncState> {
         Ok(self
             .conn
@@ -506,6 +566,35 @@ mod tests {
         s.settle_commit(b, &CommitState::Committed("1a2b3c4".into())).unwrap();
         s.settle_commit(d, &CommitState::Dismissed).unwrap();
         assert_eq!(s.pending_commits().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [c.id]);
+    }
+
+    #[test]
+    fn a_pr_suggestion_replaces_the_sessions_pending_one() {
+        let s = Store::in_memory().unwrap();
+        let mut p = PrSuggestion {
+            id: 0,
+            session: "ses_1".into(),
+            directory: "/w/cas-shield".into(),
+            title: "Hide archived tags".into(),
+            body: "Body".into(),
+            base: "master".into(),
+            number: None,
+            created_at: 10,
+            state: PrState::Pending,
+        };
+        let first = s.add_pr(&p).unwrap();
+        let other = s.add_pr(&PrSuggestion { session: "ses_2".into(), number: Some(7), ..p.clone() }).unwrap();
+        p.id = s.add_pr(&PrSuggestion { title: "Second".into(), created_at: 20, ..p.clone() }).unwrap();
+        p.title = "Second".into();
+        p.created_at = 20;
+        let pending = s.pending_prs().unwrap();
+        assert_eq!(pending.iter().map(|x| x.id).collect::<Vec<_>>(), [other, p.id], "the first was replaced");
+        assert_eq!(pending[1], p);
+        assert_eq!(pending[0].number, Some(7));
+        s.settle_pr(other, &PrState::Opened("https://github.com/x/y/pull/7".into())).unwrap();
+        s.settle_pr(p.id, &PrState::Dismissed).unwrap();
+        assert!(s.pending_prs().unwrap().is_empty());
+        assert_ne!(first, p.id);
     }
 
     #[test]

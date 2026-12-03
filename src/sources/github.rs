@@ -58,6 +58,66 @@ fn run_gh(args: &[&str]) -> Result<std::process::Output, Error> {
     super::shell_env::command(&gh).args(args).output().map_err(Into::into)
 }
 
+/// `gh args` in `dir` as `account`, `stdin` written to it, never prompting: its output, or what
+/// it said. Blocking.
+fn gh_in(dir: &std::path::Path, account: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let token = token(account).map_err(|e| e.to_string())?;
+    let path = super::shell_env::path();
+    let gh = super::shell_env::find_cli("gh", path.as_deref(), &[]).ok_or(NO_GH)?;
+    let mut cmd = super::shell_env::command(&gh);
+    cmd.current_dir(dir).args(args).env("GH_TOKEN", token).env("GH_PROMPT_DISABLED", "1").env("NO_COLOR", "1");
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("running gh: {e}"))?;
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(text.as_bytes()).map_err(|e| format!("writing to gh: {e}"))?;
+    }
+    let out = child.wait_with_output().map_err(|e| format!("running gh: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
+    }
+    let said = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).trim().to_owned());
+    let said = said.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    Err(if said.is_empty() { format!("gh exited with {}", out.status) } else { said })
+}
+
+/// A pull request to open from `head`, or the open one `number` to update, in `dir`'s
+/// repository as `account`. An empty `base` is the repository's default branch (or, updating,
+/// the one it has). Blocking. Returns its URL.
+pub struct PrRequest<'a> {
+    pub account: &'a str,
+    pub head: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub base: &'a str,
+    pub number: Option<u64>,
+}
+
+/// `gh`'s arguments for `r`: `pr create`, or `pr edit` on its number. The body goes on stdin.
+fn pr_args(r: &PrRequest) -> Vec<String> {
+    let mut args: Vec<String> = match r.number {
+        Some(n) => vec!["pr".into(), "edit".into(), n.to_string()],
+        None => vec!["pr".into(), "create".into(), "--head".into(), r.head.into()],
+    };
+    args.extend(["--title".into(), r.title.trim().into(), "--body-file".into(), "-".into()]);
+    if !r.base.trim().is_empty() {
+        args.extend(["--base".into(), r.base.trim().into()]);
+    }
+    args
+}
+
+pub fn open_pr(dir: &std::path::Path, r: &PrRequest) -> Result<String, String> {
+    let args = pr_args(r);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = gh_in(dir, r.account, &args, Some(r.body))?;
+    match r.number {
+        // `pr create` prints the new one's URL last.
+        None => out.lines().rev().map(str::trim).find(|l| l.starts_with("https://")).map(str::to_owned).ok_or_else(|| format!("gh didn't say where it opened it: {out}")),
+        Some(n) => gh_in(dir, r.account, &["pr", "view", &n.to_string(), "--json", "url", "--jq", ".url"], None),
+    }
+}
+
 pub fn token(account: &str) -> Result<String, Error> {
     let out = run_gh(&["auth", "token", "--hostname", "github.com", "--user", account])?;
     if !out.status.success() {
@@ -505,6 +565,14 @@ mod tests {
         // Not fetched, or truncated: fall back to the rollup.
         assert_eq!(ci_from_checks(&Value::Null), None);
         assert_eq!(ci_from_checks(&json!({"checkSuites": {"totalCount": 51, "nodes": []}})), None);
+    }
+
+    #[test]
+    fn a_pr_is_created_from_its_head_or_its_number_edited() {
+        let r = PrRequest { account: "sam", head: "lum-1", title: " Copy button ", body: "b", base: "", number: None };
+        assert_eq!(pr_args(&r), ["pr", "create", "--head", "lum-1", "--title", "Copy button", "--body-file", "-"]);
+        let r = PrRequest { base: "main", number: Some(7), ..r };
+        assert_eq!(pr_args(&r), ["pr", "edit", "7", "--title", "Copy button", "--body-file", "-", "--base", "main"]);
     }
 
     /// Hits the real API: `cargo test live_github -- --ignored --nocapture`.

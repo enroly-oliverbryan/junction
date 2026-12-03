@@ -7,7 +7,8 @@
 //! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
-//! leads with `BRIEFING` (`briefed`), in a Junction checkout followed by `BUILD_BRIEFING` on
+//! leads with `BRIEFING` (`briefed`) and `pr_tool`'s line on `suggest_pr`, in a Junction
+//! checkout followed by `BUILD_BRIEFING` on
 //! `self_update`'s `install_build`, which the live thread takes out of the transcripts it hands
 //! the chat (`unbriefed`).
 
@@ -16,6 +17,7 @@ use std::path::Path;
 use opencode_kit::client_mcp::McpTool;
 use serde_json::{Value, json};
 
+use super::pr_tool::BRIEFING as PR_BRIEFING;
 use super::{git, self_update};
 use crate::model::{CommitState, CommitSuggestion};
 
@@ -54,7 +56,7 @@ const BRIEFING_END: &str = "\n\n---\n\n";
 /// session's folder `dir` is a Junction checkout), then the text.
 pub fn briefed(text: &str, dir: &Path) -> String {
     let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
-    format!("{BRIEFING}{build}{BRIEFING_END}{}", text.trim_end())
+    format!("{BRIEFING}{PR_BRIEFING}{build}{BRIEFING_END}{}", text.trim_end())
 }
 
 /// How far `briefed` moves the text along, in UTF-16 units as mentions count: a mention's
@@ -67,6 +69,8 @@ pub fn briefing_len(dir: &Path) -> usize {
 /// (or, from Junctions before it moved, ends one).
 pub fn unbriefed(text: &str) -> &str {
     if let Some(rest) = text.strip_prefix(BRIEFING) {
+        // Briefings from before `suggest_pr` lack its line.
+        let rest = rest.strip_prefix(PR_BRIEFING).unwrap_or(rest);
         let rest = rest.strip_prefix(BUILD_BRIEFING).unwrap_or(rest);
         return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
     }
@@ -152,6 +156,7 @@ mod tests {
         assert!(p.starts_with("## Committing in Junction"), "{p}");
         assert!(p.ends_with("\n\n---\n\nAdd a copy button"), "{p}");
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
+        assert!(p.contains("tools.junction.suggest_pr"), "{p}");
         assert!(!p.contains("install_build"), "only a Junction checkout builds: {p}");
     }
 
@@ -168,6 +173,7 @@ mod tests {
         assert_eq!(unbriefed(&briefed("Add a copy button", &elsewhere.0)), "Add a copy button");
         assert_eq!(unbriefed(&briefed("Add a copy button", Path::new(env!("CARGO_MANIFEST_DIR")))), "Add a copy button");
         assert_eq!(unbriefed(&format!("Add a copy button\n\n{BRIEFING}\n")), "Add a copy button", "as an older Junction sent it");
+        assert_eq!(unbriefed(&format!("{BRIEFING}{BUILD_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before suggest_pr");
         assert_eq!(unbriefed("Add a copy button"), "Add a copy button");
     }
 

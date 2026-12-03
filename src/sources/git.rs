@@ -162,6 +162,16 @@ pub fn push(dir: &Path) -> Result<String, String> {
     Ok(format!("{branch} to {remote}"))
 }
 
+/// The remote's default branch as last fetched (`origin/HEAD`, else the only remote's), without
+/// its remote's name. None when no remote says.
+pub fn default_branch(dir: &Path) -> Option<String> {
+    let remotes = run(dir, &["remote"], &[], None).ok()?;
+    let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let remote = if remotes.contains(&"origin") { "origin" } else { remotes.first().copied()? };
+    let head = run(dir, &["rev-parse", "--abbrev-ref", &format!("{remote}/HEAD")], &[], None).ok()?;
+    head.trim().strip_prefix(&format!("{remote}/")).filter(|b| !b.is_empty() && *b != "HEAD").map(str::to_owned)
+}
+
 /// How many commits `push` would send, without asking the remote: those ahead of the upstream
 /// as last fetched, or, on a branch with none, those on no remote at all. 0 on a detached HEAD,
 /// which `push` refuses.
@@ -460,10 +470,14 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&remote);
         run(&r.0, &["init", "-q", "--bare", remote.to_str().unwrap()], &[], None).unwrap();
         assert!(push(&r.0).unwrap_err().contains("no remote"));
+        assert_eq!(default_branch(&r.0), None, "no remote");
         r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
         assert_eq!(unpushed(&r.0), Ok(1), "no upstream: the commit no remote has");
         assert_eq!(push(&r.0), Ok("main to origin".into()), "the first push sets the upstream");
         assert_eq!(unpushed(&r.0), Ok(0), "nothing left to push");
+        assert_eq!(default_branch(&r.0), None, "origin/HEAD not set yet");
+        r.git(&["remote", "set-head", "origin", "main"]);
+        assert_eq!(default_branch(&r.0).as_deref(), Some("main"));
         r.write("a.txt", "pushed\n");
         commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap();
         assert_eq!(unpushed(&r.0), Ok(1), "ahead of the upstream");

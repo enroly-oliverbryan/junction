@@ -14,14 +14,14 @@ use opencode_kit::client_mcp::McpTool;
 use serde_json::json;
 
 use super::{git, jira};
-use crate::model::{AgentSession, Ci, CommitSuggestion, PullRequest, Review, Ticket, feature_env, feature_env_url};
+use crate::model::{AgentSession, Ci, CommitSuggestion, PrSuggestion, PullRequest, Review, Ticket, feature_env, feature_env_url};
 use crate::store::Store;
 
 pub const TOOL: &str = "session_context";
 
 const DESCRIPTION: &str = "What Junction knows about this session: its Jira ticket (description, comments, parent, subtasks and linked tickets), \
-its pull requests (CI, reviews, approvals, conflicts, CodeRabbit) and the feature env they deploy to, the branch, unpushed commits, \
-and the commit suggestions waiting on the user. Read the session's ticket with this rather than other Jira tools, \
+its pull requests (number, CI, reviews, approvals, conflicts, CodeRabbit) and the feature env they deploy to, the branch, unpushed commits, \
+and the commit and pull request suggestions waiting on the user. Read the session's ticket with this rather than other Jira tools, \
 and call it again for the pull requests' current state. No arguments.";
 
 pub const INSTRUCTIONS: &str = "This server's `session_context` tool has this session's Jira ticket (with comments, parent, subtasks and links), \
@@ -72,6 +72,8 @@ pub struct Context {
     pub branch: Option<String>,
     pub unpushed: Result<usize, String>,
     pub commits: Vec<CommitSuggestion>,
+    /// The pull request suggested and waiting on the user, if any.
+    pub pr_suggestion: Option<PrSuggestion>,
 }
 
 /// Gathers the context of `root`, a recorded session. Blocking (the store, git, Jira).
@@ -83,6 +85,7 @@ pub fn gather(reads: &Reads, root: &str) -> Result<Context, String> {
     let branch = git::branch(dir).ok().flatten();
     let prs = session_prs(store.prs().unwrap_or_default(), session.ticket(), branch.as_deref());
     let commits = store.pending_commits().unwrap_or_default().into_iter().filter(|c| c.session == root).collect();
+    let pr_suggestion = store.pending_prs().unwrap_or_default().into_iter().find(|p| p.session == root);
     let ticket = session.ticket().map(|key| {
         let board = || store.tickets().unwrap_or_default().into_iter().find(|t| t.key == key);
         let reader = reads.jira.lock().ok().and_then(|r| r.clone());
@@ -97,7 +100,17 @@ pub fn gather(reads: &Reads, root: &str) -> Result<Context, String> {
         }
     });
     let unpushed = git::unpushed(dir);
-    Ok(Context { session, ticket, prs, branch, unpushed, commits })
+    Ok(Context { session, ticket, prs, branch, unpushed, commits, pr_suggestion })
+}
+
+/// The pull requests of `root`, a recorded session working in `dir`, as last synced: for
+/// `suggest_pr` to steer a new one to an open one. Empty when the store can't be read.
+/// Blocking (the store, git).
+pub fn open_prs(reads: &Reads, root: &str, dir: &str) -> Vec<PullRequest> {
+    let Some(store) = reads.store.as_deref().and_then(|p| Store::open(p).ok()) else { return Vec::new() };
+    let ticket = store.agent_sessions().unwrap_or_default().into_iter().find(|s| s.id == root).map(|s| s.ticket_key);
+    let branch = git::branch(Path::new(dir)).ok().flatten();
+    session_prs(store.prs().unwrap_or_default(), ticket.as_deref().filter(|k| !k.is_empty()), branch.as_deref())
 }
 
 /// The pull requests that belong to a session: ones naming its ticket, or on its branch.
@@ -139,6 +152,14 @@ pub fn render(c: &Context) -> String {
             let subject = cs.message.lines().next().unwrap_or_default();
             let _ = writeln!(o, "  - \"{subject}\": {}", cs.files.join(", "));
         }
+    }
+    if let Some(p) = &c.pr_suggestion {
+        let what = match p.number {
+            Some(n) => format!("an update to #{n}"),
+            None if p.base.is_empty() => "a new one".to_owned(),
+            None => format!("a new one into {}", p.base),
+        };
+        let _ = writeln!(o, "- Pull request suggestion waiting on the user: \"{}\" ({what})", p.title);
     }
     match &c.ticket {
         Some(TicketRead::Jira(i)) => render_issue(&mut o, i),
@@ -330,6 +351,17 @@ mod tests {
                 created_at: 0,
                 state: CommitState::Pending,
             }],
+            pr_suggestion: Some(PrSuggestion {
+                id: 1,
+                session: "ses_1".into(),
+                directory: String::new(),
+                title: "Copy button".into(),
+                body: String::new(),
+                base: String::new(),
+                number: Some(7),
+                created_at: 0,
+                state: crate::model::PrState::Pending,
+            }),
         };
         let out = render(&c);
         for want in [
@@ -337,6 +369,7 @@ mod tests {
             "- Branch: lum-1",
             "- Unpushed commits: 2",
             "\"Add the button\": src/a.rs",
+            "- Pull request suggestion waiting on the user: \"Copy button\" (an update to #7)",
             "# Ticket LUM-1: Copy button",
             "- Parent: LUM-0: Polish",
             "- is blocked by LUM-9: API (Done)",
@@ -369,7 +402,7 @@ mod tests {
             mine: true,
             description: Some("Board text".into()),
         };
-        let mut c = Context { session: session("LUM-1"), ticket: None, prs: vec![], branch: None, unpushed: Err("no repo".into()), commits: vec![] };
+        let mut c = Context { session: session("LUM-1"), ticket: None, prs: vec![], branch: None, unpushed: Err("no repo".into()), commits: vec![], pr_suggestion: None };
         c.ticket = Some(TicketRead::Board { ticket: Box::new(t), error: "offline".into() });
         let out = render(&c);
         assert!(out.contains("Jira couldn't be read just now (offline)") && out.contains("Board text"), "{out}");
@@ -382,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_standalone_session_has_no_ticket() {
-        let c = Context { session: session(""), ticket: None, prs: vec![], branch: Some("main".into()), unpushed: Ok(0), commits: vec![] };
+        let c = Context { session: session(""), ticket: None, prs: vec![], branch: Some("main".into()), unpushed: Ok(0), commits: vec![], pr_suggestion: None };
         let out = render(&c);
         assert!(out.contains("- Ticket: none (a standalone session)") && !out.contains("# Ticket"), "{out}");
         assert!(out.contains("None found on this branch."), "{out}");
