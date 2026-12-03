@@ -252,6 +252,19 @@ fn v(at: f32, f0: f32, len: f32, decay: f32, amp: f32) -> Voice {
     Voice { at, f0, f1: f0, len, decay, amp, partials: WARM, noise: false, attack: 0.004 }
 }
 
+/// A soft square wave's odd harmonics: a chip-tune bleep without the harshness.
+const BLEEP: &[(f32, f32)] = &[(1.0, 1.0), (3.0, 0.3), (5.0, 0.12), (7.0, 0.05)];
+
+/// A short square-ish note, instant on and stopping clean: tactile, not ringing.
+fn bleep(at: f32, f: f32, len: f32) -> Voice {
+    Voice { partials: BLEEP, attack: 0.002, ..v(at, f, len, 12.0, 0.22) }
+}
+
+/// A key's tick under a bleep's onset.
+fn click(at: f32) -> Voice {
+    Voice { noise: true, f1: 3000.0, attack: 0.0005, ..v(at, 7000.0, 0.008, 400.0, 0.3) }
+}
+
 fn voices(sound: Sound) -> Vec<Voice> {
     use Sound::*;
     match sound {
@@ -274,15 +287,18 @@ fn voices(sound: Sound) -> Vec<Voice> {
         MeetingNow => vec![Voice { partials: BELL, ..v(0.0, 1046.5, 0.9, 3.2, 0.32) }, Voice { partials: BELL, ..v(0.45, 1046.5, 1.6, 2.6, 0.32) }],
         // A small high ding.
         UpdateReady => vec![Voice { partials: BELL, ..v(0.0, 1568.0, 0.7, 6.0, 0.22) }],
-        // A low knock with a click on top: a key bottoming out.
+        // Two bleeps stepping up a fifth, on a click: done, locked in.
         Committed => vec![
-            Voice { partials: PURE, f1: 95.0, ..v(0.0, 150.0, 0.12, 30.0, 0.7) },
-            Voice { noise: true, f1: 2500.0, attack: 0.001, ..v(0.0, 4000.0, 0.025, 120.0, 0.25) },
+            click(0.0),
+            bleep(0.0, 1046.5, 0.045),
+            bleep(0.06, 1568.0, 0.07),
         ],
-        // Air rushing up, with a faint rising tone.
+        // Three bleeps climbing fast: off it goes.
         Pushed => vec![
-            Voice { noise: true, f1: 6000.0, attack: 0.12, ..v(0.0, 500.0, 0.32, 3.0, 0.35) },
-            Voice { partials: PURE, f1: 900.0, attack: 0.1, ..v(0.0, 300.0, 0.3, 4.0, 0.08) },
+            click(0.0),
+            bleep(0.0, 1046.5, 0.035),
+            bleep(0.045, 1318.5, 0.035),
+            bleep(0.09, 2093.0, 0.06),
         ],
         Sent => vec![
             Voice { partials: PURE, attack: 0.001, ..v(0.0, 1900.0, 0.03, 120.0, 0.18) },
@@ -372,7 +388,7 @@ mod tests {
 
     #[test]
     fn actions_are_short() {
-        for s in Sound::ALL.iter().filter(|s| s.group() == Group::Actions && **s != Sound::Pushed) {
+        for s in Sound::ALL.iter().filter(|s| s.group() == Group::Actions) {
             assert!(render(*s).len() < RATE as usize / 5, "{s:?} is too long for an action");
         }
     }
