@@ -200,7 +200,7 @@ impl State {
         }
     }
 
-    /// Light, Dark, Red or Custom. The first time Custom is picked, it starts from the colours on
+    /// Light, Dark or Custom. The first time Custom is picked, it starts from the colours on
     /// screen, so the maker opens on the theme you were looking at.
     pub fn set_appearance(&mut self, appearance: Appearance) {
         let theme = match (&self.settings.theme, appearance) {
@@ -491,13 +491,6 @@ static MOON: rune::Icon = rune::Icon {
     body: r#"<path d="M13.2 9.6A5.5 5.5 0 1 1 6.4 2.8A4.4 4.4 0 0 0 13.2 9.6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// A drop: the Red theme.
-static DROP: rune::Icon = rune::Icon {
-    name: "junction-drop",
-    view: 16.0,
-    body: r#"<path d="M8 2.2C8 2.2 3.6 7 3.6 9.6A4.4 4.4 0 0 0 12.4 9.6C12.4 7 8 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
-};
-
 /// A painter's palette: the Custom theme.
 static PALETTE: rune::Icon = rune::Icon {
     name: "junction-palette",
@@ -505,7 +498,7 @@ static PALETTE: rune::Icon = rune::Icon {
     body: r#"<path d="M8 2.2C4.8 2.2 2.2 4.7 2.2 7.8C2.2 10.9 4.7 13.8 7.6 13.8C8.6 13.8 9 13.1 8.7 12.3C8.4 11.5 8.8 10.7 9.8 10.7H11.2C12.6 10.7 13.8 9.6 13.8 7.9C13.8 4.7 11.2 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><circle cx="5.2" cy="7.6" r="0.95" fill="currentColor"/><circle cx="6.9" cy="5" r="0.95" fill="currentColor"/><circle cx="9.9" cy="5.2" r="0.95" fill="currentColor"/>"#,
 };
 
-/// The theme: Light, Dark, Red, or Custom with a picker per colour. Changes apply as they're made.
+/// The theme: Light, Dark, or Custom with a picker per colour. Changes apply as they're made.
 /// Each is an icon in a square segment, its name its tooltip and accessible name.
 fn theme_section(s: &State, k: &Kit) -> El {
     let appearance = s.settings.appearance;
@@ -514,7 +507,6 @@ fn theme_section(s: &State, k: &Kit) -> El {
         match a {
             Appearance::Light => &SUN,
             Appearance::Dark => &MOON,
-            Appearance::Red => &DROP,
             Appearance::Custom => &PALETTE,
         }
     };

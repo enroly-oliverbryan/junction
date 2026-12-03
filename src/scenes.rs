@@ -18,7 +18,6 @@ pub const ALL: &[Scene] = &[
     ("detail-list", scene_detail_list),
     ("detail-env", scene_detail_env),
     ("light", scene_light),
-    ("red", scene_red),
     ("custom", scene_custom),
     ("others", scene_others),
     ("meeting-now", scene_meeting_now),
@@ -179,12 +178,6 @@ pub(crate) fn scene_others(s: &mut State) {
 pub(crate) fn scene_light(s: &mut State) {
     scene_detail(s);
     s.settings.appearance = theme::Appearance::Light;
-}
-
-/// The detail scene in the Red theme.
-pub(crate) fn scene_red(s: &mut State) {
-    scene_detail(s);
-    s.settings.appearance = theme::Appearance::Red;
 }
 
 /// The detail scene in a custom theme: black window, a lifted panel and cards, orange accent.
