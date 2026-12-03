@@ -1130,7 +1130,13 @@ fn notify_section(s: &State, k: &Kit) -> El {
                 .key(key),
         );
     }
-    sec
+    sec.child(
+        Switch::new(s.settings.needs_me_sound)
+            .label("Play a sound when something needs me")
+            .on_toggle(|s: &mut State| s.update_settings(|st| st.needs_me_sound = !st.needs_me_sound))
+            .build(k)
+            .key("notify-needs-me-sound"),
+    )
 }
 
 /// The statuses to map: every status on the board, plus any with an override.

@@ -5,6 +5,7 @@ mod agent;
 mod agent_live;
 mod chat;
 mod chat_features;
+mod chime;
 mod commits;
 mod composer;
 mod editor;
@@ -71,6 +72,8 @@ pub struct State {
     pub usage: usage::Usage,
     /// Junction's own updates: master's, and builds agents asked for.
     pub updates: update::Updates,
+    /// What Needs me held, for the chime when something new lands there.
+    pub chime: chime::Chime,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -317,6 +320,7 @@ fn init() -> State {
         agents: agent::Agents::default(),
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
+        chime: chime::Chime::default(),
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
@@ -418,6 +422,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     for ev in events {
         s.apply(ev);
     }
+    chime::poll(s);
     // The countdown moves a minute at a time: wake at the next minute boundary.
     let unix = chrono::Utc::now().timestamp();
     if unix / 60 != s.now / 60 {

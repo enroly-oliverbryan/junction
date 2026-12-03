@@ -53,6 +53,8 @@ pub struct Settings {
     pub prompt_suggestions: bool,
     /// Which OpenCode events post a system notification while Junction isn't focused.
     pub notify: opencode_feature_notifications::Kinds,
+    /// Play "ba dink!" when something new lands in Needs me (`chime.rs`).
+    pub needs_me_sound: bool,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -154,6 +156,7 @@ impl Default for Settings {
             prompt_suggestions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
+            needs_me_sound: true,
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             folded: Vec::new(),
