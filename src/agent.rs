@@ -408,7 +408,10 @@ fn card(body: El, k: &Kit) -> El {
 
 fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
     let c = &k.c;
-    let place = if sess.worktree { format!("{} · worktree {}", sess.checkout, folder_name(&sess.directory)) } else { sess.checkout.clone() };
+    let mut place = row().center_y().gap(8.0).grow(1.0).shrink().w(0.0).child(text(sess.checkout.clone()).font(k.ty.ui).color(c.text_base).truncate().shrink().min_w(0.0));
+    if let Some(w) = sess.worktree_name() {
+        place = place.child(crate::view::worktree_mark(&w, Some(&sess.directory), k.ty.ui, c.text_muted));
+    }
     let id = sess.id.clone();
     let disconnect = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
         .variant(rune_kit::IconButtonVariant::GhostMuted)
@@ -424,7 +427,7 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
         .w_full()
         .items_start()
         .gap(8.0)
-        .child(text(place).font(k.ty.ui).color(c.text_base).wrap().grow(1.0).shrink().w(0.0))
+        .child(place)
         .child(disconnect);
     let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(head);
     if sess.sent {

@@ -389,6 +389,24 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     section.child(list)
 }
 
+/// A session's worktree: OpenCode's worktree mark and the worktree's name, in `font` and `color`,
+/// its full folder on hover when `folder` is given. Beside the checkout's name wherever a session
+/// says where it works.
+pub fn worktree_mark(name: &str, folder: Option<&str>, font: rune::TextStyle, color: Color) -> El {
+    let mark = row()
+        .center_y()
+        .gap(3.0)
+        .shrink()
+        .min_w(0.0)
+        .label(format!("Worktree {name}"))
+        .child(icon(&rune_theme_opencode::icons::OUTLINE_WORKTREE, font.size).color(color).a11y_hidden())
+        .child(text(name.to_owned()).font(font).color(color).truncate().shrink().min_w(0.0));
+    match folder {
+        Some(f) => mark.help(f.to_owned()),
+        None => mark.help(format!("Worktree {name}")),
+    }
+}
+
 /// A session with its state and its ticket's key, opening its chat on click.
 fn session_row(sess: &Session, k: &Kit) -> El {
     let c = &k.c;
@@ -396,7 +414,12 @@ fn session_row(sess: &Session, k: &Kit) -> El {
     if let Some(key) = &sess.ticket_key {
         meta = meta.child(text(key.clone()).font(k.ty.small_medium).color(c.text_muted));
     }
-    meta = meta.child(text(format!("{} · {}", sess.project, sess.state.label())).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    // Where it works gives way before its state does: a worktree's name can run long.
+    let mut place = row().center_y().gap(4.0).shrink().min_w(0.0).child(text(sess.project.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    if let Some(w) = &sess.worktree {
+        place = place.child(worktree_mark(w, None, k.ty.small, c.text_faint));
+    }
+    meta = meta.child(place.child(text(format!("· {}", sess.state.label())).font(k.ty.small).color(c.text_faint)));
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);

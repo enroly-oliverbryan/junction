@@ -440,6 +440,7 @@ impl State {
                 title: a.title.clone(),
                 provider: OPENCODE.into(),
                 project: a.checkout.clone(),
+                worktree: a.worktree_name(),
                 state: l.state,
                 ticket_key: a.ticket().map(str::to_owned),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),

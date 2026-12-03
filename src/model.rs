@@ -43,6 +43,8 @@ pub struct Session {
     pub provider: String,
     /// The checkout it works in.
     pub project: String,
+    /// The worktree's folder name, when it works in one (`AgentSession::worktree_name`).
+    pub worktree: Option<String>,
     pub state: SessionState,
     pub ticket_key: Option<String>,
     /// RFC 3339.
@@ -109,6 +111,11 @@ impl AgentSession {
     /// The ticket it works on; None for a standalone session.
     pub fn ticket(&self) -> Option<&str> {
         Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
+    }
+
+    /// The worktree's folder name, when it works in one rather than in the checkout.
+    pub fn worktree_name(&self) -> Option<String> {
+        self.worktree.then(|| std::path::Path::new(&self.directory).file_name().map_or_else(|| self.directory.clone(), |n| n.to_string_lossy().into_owned()))
     }
 
     /// Its title as shown beside its ticket's key: without the "KEY: " a ticket's session is
@@ -801,6 +808,7 @@ mod tests {
             title: id.into(),
             provider: OPENCODE.into(),
             project: "cas-shield".into(),
+            worktree: None,
             state,
             ticket_key: key.map(String::from),
             last_activity: "2026-11-27T10:00:00Z".into(),
