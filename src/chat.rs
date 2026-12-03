@@ -425,6 +425,7 @@ impl ComposerHost for State {
         };
         self.clear_agent_error(&session);
         session_view::composer::land(self, &session, &id, "prompt", tx);
+        self.sound(crate::sounds::Sound::Sent);
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert });
         tx.instant();
     }
@@ -492,6 +493,7 @@ impl DockHost for State {
         let Some(session) = self.agents.live.request(id).map(|p| p.session().to_owned()) else { return };
         self.agents.live.answered.insert(id.to_owned());
         self.clear_agent_error(&session);
+        self.sound(if decision == "reject" { crate::sounds::Sound::Deny } else { crate::sounds::Sound::Approve });
         self.live(LiveCommand::Reply { session, request: id.to_owned(), decision: decision.to_owned() });
     }
     fn dock_submit_form(&mut self, id: &str) {
@@ -499,11 +501,13 @@ impl DockHost for State {
         let Some(answer) = self.agents.live.dock.answer(id, &fields) else { return };
         self.agents.live.answered.insert(id.to_owned());
         self.clear_agent_error(&session);
+        self.sound(crate::sounds::Sound::Approve);
         self.live(LiveCommand::Answer { session, form: id.to_owned(), answer });
     }
     fn dock_dismiss_form(&mut self, id: &str) {
         let Some(session) = self.agents.live.request(id).map(|p| p.session().to_owned()) else { return };
         self.agents.live.answered.insert(id.to_owned());
+        self.sound(crate::sounds::Sound::Deny);
         self.live(LiveCommand::CancelForm { session, form: id.to_owned() });
     }
     fn dock_waiting(&self, id: &str) -> bool {

@@ -1137,6 +1137,7 @@ fn copy_button(s: &State, key: &str, label: &str, text: String, k: &Kit) -> El {
             tx.copy_then(text.clone(), move |s: &mut State, res, _| {
                 if res.is_ok() {
                     s.copied = Some((key.clone(), std::time::Instant::now()));
+                    s.sound(crate::sounds::Sound::Copy);
                 }
             });
         })

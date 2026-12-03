@@ -17,6 +17,7 @@ use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Sp
 
 use crate::State;
 use crate::model::{CommitState, CommitSuggestion};
+use crate::sounds::Sound;
 use crate::sources::git::{self, Freshness};
 use crate::sync::Command;
 use crate::view::{amber, button, red};
@@ -267,6 +268,8 @@ impl State {
                 }
             }
             GitDone::Pushed { session, result } => {
+                self.sound(if result.is_ok() { Sound::Pushed } else { Sound::Error });
+                let commits = &mut self.agents.commits;
                 commits.pushing.remove(&session);
                 commits.pushed.insert(session.clone(), (result, Instant::now()));
                 self.check_unpushed(&session);
@@ -276,6 +279,8 @@ impl State {
             }
             GitDone::Committed { id, result } => match result {
                 Ok(sha) => {
+                    self.sound(Sound::Committed);
+                    let commits = &mut self.agents.commits;
                     let Some(c) = commits.list.iter().find(|c| c.id == id) else {
                         // Dismissed while it committed: it was still committed.
                         return self.persist(|db| db.settle_commit(id, &CommitState::Committed(sha)));
@@ -289,6 +294,8 @@ impl State {
                     self.check_commits(&session);
                 }
                 Err(e) => {
+                    self.sound(Sound::Error);
+                    let commits = &mut self.agents.commits;
                     if let Some(f) = commits.form.as_mut().filter(|f| f.id == id) {
                         f.committing = false;
                         f.error = Some(e);

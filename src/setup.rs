@@ -1,12 +1,12 @@
 //! Setup and Settings: one page with a section per integration. It's the whole window on first
 //! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which splits
-//! into tabs: Customisation (theme, chat, notifications, the status-to-column map), Connections
+//! into tabs: Customisation (theme, chat, notifications, sounds, the status-to-column map), Connections
 //! (the integrations) and Models.
 
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Spinner,
-    Switch, TextInput, glyphs,
+    Slider, Switch, TextInput, glyphs,
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
@@ -172,7 +172,7 @@ impl State {
     }
 
     /// Saves the settings as they are and tells the sync worker.
-    fn save_settings(&mut self) {
+    pub(crate) fn save_settings(&mut self) {
         self.form.theme_unsaved = None;
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
@@ -364,7 +364,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let panel = col().key(PANEL).w_full().gap(20.0);
     let panel = match tab {
         SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(editor_section(s, &k)).child(notify_section(s, &k)).child(columns_section(s, &k, &mut layer))
+            panel.child(theme_section(s, &k)).child(editor_section(s, &k)).child(notify_section(s, &k)).child(sounds_section(s, &k)).child(columns_section(s, &k, &mut layer))
         }
         SettingsTab::Models => panel.children(models_sections(s, &k)),
         SettingsTab::Connections => panel
@@ -1130,12 +1130,72 @@ fn notify_section(s: &State, k: &Kit) -> El {
                 .key(key),
         );
     }
+    sec
+}
+
+/// Which groups of sound effects play, and how loud (`sounds.rs`). Turning one on, or letting go
+/// of the volume, plays a sample; under each group a button per sound previews it, on or off.
+fn sounds_section(s: &State, k: &Kit) -> El {
+    use crate::sounds::{Group, Sound};
+    let groups = [
+        (Group::Events, "Events: something needs me, an agent waits or finishes, a meeting's near, an update's ready", Sound::NeedsMe, "sounds-events"),
+        (Group::Actions, "Actions: committing, pushing, sending, answering, copying", Sound::Committed, "sounds-actions"),
+        (Group::Errors, "Errors: a sync, build, commit or push failing", Sound::Error, "sounds-errors"),
+    ];
+    let mut sec = section("setup-sounds", "Sounds", None, k);
+    for (group, label, sample, key) in groups {
+        sec = sec.child(
+            Switch::new(s.settings.sounds.on(group))
+                .label(label)
+                .on_toggle(move |s: &mut State| {
+                    s.update_settings(|st| {
+                        let on = match group {
+                            Group::Events => &mut st.sounds.events,
+                            Group::Actions => &mut st.sounds.actions,
+                            Group::Errors => &mut st.sounds.errors,
+                        };
+                        *on = !*on;
+                    });
+                    s.sound(sample);
+                })
+                .build(k)
+                .key(key),
+        );
+        let mut previews = row().w_full().flex_wrap().gap(6.0).key(format!("{key}-previews"));
+        for sound in Sound::ALL.into_iter().filter(|x| x.group() == group) {
+            previews = previews.child(
+                button(sound.label())
+                    .control_size(rune_kit::ControlSize::Small)
+                    .help(format!("Play the {} sound", sound.label().to_lowercase()))
+                    .on_press(move |s: &mut State| {
+                        if crate::live() {
+                            crate::sounds::play(sound, s.settings.sounds.volume);
+                        }
+                    })
+                    .build(k)
+                    .key(format!("sound-preview-{sound:?}").to_lowercase()),
+            );
+        }
+        sec = sec.child(previews);
+    }
+    let volume = s.settings.sounds.volume;
     sec.child(
-        Switch::new(s.settings.needs_me_sound)
-            .label("Play a sound when something needs me")
-            .on_toggle(|s: &mut State| s.update_settings(|st| st.needs_me_sound = !st.needs_me_sound))
-            .build(k)
-            .key("notify-needs-me-sound"),
+        Slider::new("sounds-volume", volume)
+            .label("Volume")
+            .value_text(format!("{:.0}%", volume * 100.0))
+            .step(0.05)
+            // Saved, and a sample played, once let go.
+            .on_change(|s: &mut State, v, done| {
+                s.settings.sounds.volume = v;
+                if done {
+                    s.save_settings();
+                    // Whichever groups are on: this is the volume's sample.
+                    if crate::live() {
+                        crate::sounds::play(Sound::NeedsMe, v);
+                    }
+                }
+            })
+            .build(k),
     )
 }
 

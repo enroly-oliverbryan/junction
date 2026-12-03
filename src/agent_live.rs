@@ -347,6 +347,16 @@ impl State {
                 if ty.starts_with("session.execution.") {
                     self.check_commits(&root);
                 }
+                // A subagent's request waits on me too; only the root's run ending counts.
+                let sound = match ty.as_str() {
+                    "permission.asked" | "form.created" => Some(crate::sounds::Sound::Waiting),
+                    "session.execution.succeeded" if session == root && !running_child => Some(crate::sounds::Sound::Finished),
+                    "session.execution.failed" if session == root => Some(crate::sounds::Sound::Failed),
+                    _ => None,
+                };
+                if let Some(sound) = sound {
+                    self.sound(sound);
+                }
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
             LiveEvent::CommitSuggested(c) => self.got_commit(c),

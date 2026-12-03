@@ -53,8 +53,8 @@ pub struct Settings {
     pub prompt_suggestions: bool,
     /// Which OpenCode events post a system notification while Junction isn't focused.
     pub notify: opencode_feature_notifications::Kinds,
-    /// Play "ba dink!" when something new lands in Needs me (`chime.rs`).
-    pub needs_me_sound: bool,
+    /// Which groups of sound effects play, and how loud (`sounds.rs`).
+    pub sounds: crate::sounds::Sounds,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -156,7 +156,7 @@ impl Default for Settings {
             prompt_suggestions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
-            needs_me_sound: true,
+            sounds: crate::sounds::Sounds::default(),
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             folded: Vec::new(),
@@ -188,7 +188,15 @@ impl Settings {
             Err(_) => Self::field_by_field(s),
         };
         // Before Light/Dark/Custom, a saved theme was the one in use, with three colours.
-        let had_appearance = serde_json::from_str::<serde_json::Value>(s).is_ok_and(|v| v.get("appearance").is_some());
+        let stored = serde_json::from_str::<serde_json::Value>(s).ok();
+        // Before Sounds, the Needs me chime had a switch of its own: off turns the events off.
+        if let Some(v) = &stored
+            && v.get("sounds").is_none()
+            && v.get("needs_me_sound") == Some(&serde_json::Value::Bool(false))
+        {
+            settings.sounds.events = false;
+        }
+        let had_appearance = stored.is_some_and(|v| v.get("appearance").is_some());
         if settings.theme.is_some() && !had_appearance {
             settings.appearance = Appearance::Custom;
         }

@@ -16,6 +16,7 @@ use rune::{El, col, row, text};
 use rune_kit::{Kit, Placement, Popover, Spinner, Switch};
 use serde::{Deserialize, Serialize};
 
+use crate::sounds::Sound;
 use crate::sources::self_update::{self, Job, Remote, Source, Staged, Update, Version};
 use crate::sync::Command;
 use crate::view::{amber, button, green, red};
@@ -200,10 +201,12 @@ impl State {
             }
             Update::Built { id, result } => {
                 if let Some(b) = u_.build.as_mut().filter(|b| b.id == id) {
+                    let sound = if result.is_ok() { Sound::UpdateReady } else { Sound::Error };
                     b.phase = match result {
                         Ok(staged) => Phase::Ready(staged),
                         Err(e) => Phase::Failed(e),
                     };
+                    self.sound(sound);
                 }
             }
             Update::Installing(e) => {
@@ -211,6 +214,7 @@ impl State {
                 if let Some(b) = u_.build.as_mut() {
                     b.phase = Phase::Failed(format!("The installer didn't start: {e}"));
                 }
+                self.sound(Sound::Error);
             }
         }
     }

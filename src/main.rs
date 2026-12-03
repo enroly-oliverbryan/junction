@@ -20,6 +20,7 @@ mod scenes;
 mod settings;
 mod setup;
 mod shortcuts;
+mod sounds;
 mod sources;
 mod store;
 mod sync;
@@ -74,6 +75,8 @@ pub struct State {
     pub updates: update::Updates,
     /// What Needs me held, for the chime when something new lands there.
     pub chime: chime::Chime,
+    /// The meeting bells rung.
+    pub bells: sounds::Bells,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -246,6 +249,10 @@ impl State {
                 self.keep_selection_valid();
             }
             Event::Failed(src, msg) => {
+                // Only as it starts failing: retries of a sync that's down stay quiet.
+                if self.status(src).error.is_none() {
+                    self.sound(sounds::Sound::Error);
+                }
                 let st = self.status(src);
                 st.syncing = false;
                 st.signing_in = false;
@@ -321,6 +328,7 @@ fn init() -> State {
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
         chime: chime::Chime::default(),
+        bells: sounds::Bells::default(),
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
@@ -423,6 +431,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.apply(ev);
     }
     chime::poll(s);
+    sounds::poll(s);
     // The countdown moves a minute at a time: wake at the next minute boundary.
     let unix = chrono::Utc::now().timestamp();
     if unix / 60 != s.now / 60 {
