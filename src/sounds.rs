@@ -65,45 +65,6 @@ pub enum Group {
 }
 
 impl Sound {
-    /// Every sound, in Settings' order.
-    pub const ALL: [Sound; 14] = [
-        Sound::NeedsMe,
-        Sound::Waiting,
-        Sound::Finished,
-        Sound::Failed,
-        Sound::MeetingSoon,
-        Sound::MeetingNow,
-        Sound::UpdateReady,
-        Sound::Committed,
-        Sound::Pushed,
-        Sound::Sent,
-        Sound::Approve,
-        Sound::Deny,
-        Sound::Copy,
-        Sound::Error,
-    ];
-
-    /// Its preview button's label in Settings.
-    pub fn label(self) -> &'static str {
-        use Sound::*;
-        match self {
-            NeedsMe => "Needs me",
-            Waiting => "Agent waiting",
-            Finished => "Run finished",
-            Failed => "Run failed",
-            MeetingSoon => "Meeting in 5 min",
-            MeetingNow => "Meeting in 1 min",
-            UpdateReady => "Update ready",
-            Committed => "Commit",
-            Pushed => "Push",
-            Sent => "Send",
-            Approve => "Allow",
-            Deny => "Deny",
-            Copy => "Copy",
-            Error => "Error",
-        }
-    }
-
     pub fn group(self) -> Group {
         use Sound::*;
         match self {
@@ -385,9 +346,26 @@ mod tests {
     use super::*;
     use crate::model::CalEvent;
 
+    const ALL: [Sound; 14] = [
+        Sound::NeedsMe,
+        Sound::Waiting,
+        Sound::Finished,
+        Sound::Failed,
+        Sound::MeetingSoon,
+        Sound::MeetingNow,
+        Sound::UpdateReady,
+        Sound::Committed,
+        Sound::Pushed,
+        Sound::Sent,
+        Sound::Approve,
+        Sound::Deny,
+        Sound::Copy,
+        Sound::Error,
+    ];
+
     #[test]
     fn every_sound_is_audible_and_doesnt_clip() {
-        for s in Sound::ALL {
+        for s in ALL {
             let pcm = render(s);
             let peak = pcm.iter().fold(0f32, |m, x| m.max(x.abs()));
             assert!(peak > 0.05, "{s:?} is silent ({peak})");
@@ -400,7 +378,7 @@ mod tests {
 
     #[test]
     fn actions_are_short() {
-        for s in Sound::ALL.iter().filter(|s| s.group() == Group::Actions) {
+        for s in ALL.iter().filter(|s| s.group() == Group::Actions) {
             assert!(render(*s).len() < RATE as usize / 5, "{s:?} is too long for an action");
         }
     }

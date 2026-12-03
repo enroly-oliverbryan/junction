@@ -1134,7 +1134,7 @@ fn notify_section(s: &State, k: &Kit) -> El {
 }
 
 /// Which groups of sound effects play, and how loud (`sounds.rs`). Turning one on, or letting go
-/// of the volume, plays a sample; under each group a button per sound previews it, on or off.
+/// of the volume, plays a sample.
 fn sounds_section(s: &State, k: &Kit) -> El {
     use crate::sounds::{Group, Sound};
     let groups = [
@@ -1161,22 +1161,6 @@ fn sounds_section(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key(key),
         );
-        let mut previews = row().w_full().flex_wrap().gap(6.0).key(format!("{key}-previews"));
-        for sound in Sound::ALL.into_iter().filter(|x| x.group() == group) {
-            previews = previews.child(
-                button(sound.label())
-                    .control_size(rune_kit::ControlSize::Small)
-                    .help(format!("Play the {} sound", sound.label().to_lowercase()))
-                    .on_press(move |s: &mut State| {
-                        if crate::live() {
-                            crate::sounds::play(sound, s.settings.sounds.volume);
-                        }
-                    })
-                    .build(k)
-                    .key(format!("sound-preview-{sound:?}").to_lowercase()),
-            );
-        }
-        sec = sec.child(previews);
     }
     let volume = s.settings.sounds.volume;
     sec.child(
