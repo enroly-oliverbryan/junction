@@ -407,7 +407,8 @@ pub fn worktree_mark(name: &str, folder: Option<&str>, font: rune::TextStyle, co
     }
 }
 
-/// A session with its state and its ticket's key, opening its chat on click.
+/// A session with its state and its ticket's key, opening its chat on click, with Disconnect
+/// at its top right on hover.
 fn session_row(sess: &Session, k: &Kit) -> El {
     let c = &k.c;
     let mut meta = row().w_full().center_y().gap(6.0);
@@ -423,6 +424,19 @@ fn session_row(sess: &Session, k: &Kit) -> El {
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
+    // Disconnect, top right, shown while the row is hovered or it has focus; it asks first.
+    let id = sess.id.clone();
+    let disconnect = IconButton::new(&crate::chat::UNLINK)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Disconnect session")
+        .help(match &sess.ticket_key {
+            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
+            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
+        })
+        .on_press(move |s: &mut State| s.ask_disconnect(&id))
+        .build(k)
+        .key(format!("session-disconnect-{}", sess.id))
+        .group_opacity(0.0, 1.0);
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")
@@ -443,6 +457,8 @@ fn session_row(sess: &Session, k: &Kit) -> El {
                 .child(text(title.to_owned()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
                 .child(meta),
         )
+        .child(disconnect)
+        .hover_group()
         .on_press(open_session(sess));
     k.interactive(row_)
 }
