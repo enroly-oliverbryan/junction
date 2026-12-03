@@ -18,7 +18,7 @@ pub const ALL: &[Scene] = &[
     ("detail-list", scene_detail_list),
     ("detail-env", scene_detail_env),
     ("light", scene_light),
-    ("custom", scene_custom),
+    ("accent", scene_accent),
     ("others", scene_others),
     ("meeting-now", scene_meeting_now),
     ("calendar-sign-in", scene_calendar_sign_in),
@@ -47,7 +47,7 @@ pub const ALL: &[Scene] = &[
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
     ("agent-disconnect", scene_agent_disconnect),
-    ("agent-custom", scene_agent_custom),
+    ("agent-accent", scene_agent_accent),
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-commits", scene_agent_commits),
     ("agent-commit", scene_agent_commit),
@@ -182,17 +182,10 @@ pub(crate) fn scene_light(s: &mut State) {
     s.settings.appearance = theme::Appearance::Light;
 }
 
-/// The detail scene in a custom theme: black window, a lifted panel and cards, orange accent.
-pub(crate) fn scene_custom(s: &mut State) {
+/// The detail scene in Dark with an orange accent.
+pub(crate) fn scene_accent(s: &mut State) {
     scene_detail(s);
-    s.settings.appearance = theme::Appearance::Custom;
-    s.settings.theme = Some(theme::Theme {
-        window: "#000000".into(),
-        bg: "#0e0e10".into(),
-        card: "#1a1a1d".into(),
-        fg: "#ededed".into(),
-        accent: "#e2703a".into(),
-    });
+    s.settings.accent = Some("#f97316".into());
 }
 
 pub(crate) fn scene_detail(s: &mut State) {
@@ -807,17 +800,11 @@ pub(crate) fn scene_agent_model(s: &mut State) {
     s.open_picker(Kind::Model);
 }
 
-/// The chat in a light custom theme: warm paper, teal accent.
-pub(crate) fn scene_agent_custom(s: &mut State) {
+/// The chat in Light with a teal accent.
+pub(crate) fn scene_agent_accent(s: &mut State) {
     scene_agent_chat(s);
-    s.settings.appearance = theme::Appearance::Custom;
-    s.settings.theme = Some(theme::Theme {
-        window: "#e9dfcf".into(),
-        bg: "#f6efe3".into(),
-        card: "#fffaf1".into(),
-        fg: "#2b2118".into(),
-        accent: "#1f7a6b".into(),
-    });
+    s.settings.appearance = theme::Appearance::Light;
+    s.settings.accent = Some("#14b8a6".into());
 }
 
 /// The agent asking a question with options.

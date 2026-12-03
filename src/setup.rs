@@ -16,7 +16,7 @@ use crate::sources::google;
 use crate::sources::jira::{self, Site};
 use crate::sources::opencode_install;
 use crate::sync::{Command, Source};
-use crate::theme::{self, Appearance, Role, Theme};
+use crate::theme::{self, Appearance};
 use crate::view::button;
 use opencode_ui::popup::{self, Item, Menu, MenuButton, PopupHost};
 use crate::{SourceStatus, State};
@@ -42,8 +42,8 @@ impl SettingsTab {
     }
 }
 
-/// How long the theme maker's colours rest before they're saved.
-const THEME_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the accent picker rests before its colour is saved.
+const ACCENT_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Six dots: a checkout's handle, dragged to reorder the list.
 static GRIP: Icon = Icon {
@@ -68,10 +68,10 @@ pub struct Form {
     /// None until `gh` answered.
     pub accounts: Option<Result<Vec<Account>, String>>,
     pub tab: SettingsTab,
-    /// The theme maker's colours by `Role`: what each picker shows (it keeps the hue through
-    /// greys, which a hex code can't), and its hex field.
-    pub theme_hsv: [Hsv; 5],
-    pub theme_hex: [TextEdit; 5],
+    /// The accent picker's colour (it keeps the hue through greys, which a hex code can't), and
+    /// its hex field.
+    pub accent_hsv: Hsv,
+    pub accent_hex: TextEdit,
     /// Each checkout's name field, by its index in `Settings::checkouts`.
     pub checkout_names: Vec<TextEdit>,
     /// The checkouts' drag (or keyboard lift) to reorder them.
@@ -84,9 +84,9 @@ pub struct Form {
     pub mono_fonts: Option<Vec<String>>,
     /// Settings › Models' filter.
     pub model_filter: TextEdit,
-    /// When the theme maker last changed a colour not saved yet: a drag changes it every
-    /// frame, so it's saved once the pickers rest (`save_theme_if_rested`).
-    pub theme_unsaved: Option<std::time::Instant>,
+    /// When the accent picker last changed the accent not saved yet: a drag changes it every
+    /// frame, so it's saved once the picker rests (`save_accent_if_rested`).
+    pub accent_unsaved: Option<std::time::Instant>,
     /// The `opencode` CLI and the newest release; None until looked for.
     pub opencode_cli: Option<opencode_install::Cli>,
     /// An install or update of OpenCode is under way.
@@ -97,7 +97,7 @@ pub struct Form {
 
 impl Form {
     pub fn new(settings: &Settings) -> Form {
-        Form {
+        let mut form = Form {
             project: TextEdit::new(&settings.jira_project),
             google_id: TextEdit::new(""),
             google_secret: TextEdit::new(""),
@@ -108,36 +108,28 @@ impl Form {
             sites: Vec::new(),
             accounts: None,
             tab: SettingsTab::default(),
-            theme_hsv: [Hsv::new(0.0, 0.0, 0.0); 5],
-            theme_hex: std::array::from_fn(|_| TextEdit::new("")),
+            accent_hsv: Hsv::new(0.0, 0.0, 0.0),
+            accent_hex: TextEdit::new(""),
             checkout_names: checkout_names(settings),
             checkout_order: SortableState::new(),
             checkout_error: None,
             editors: None,
             mono_fonts: None,
             model_filter: TextEdit::new(""),
-            theme_unsaved: None,
+            accent_unsaved: None,
             opencode_cli: None,
             opencode_installing: false,
             opencode_install_error: None,
-        }
-        .with_theme(settings.theme.as_ref())
+        };
+        form.show_accent(settings);
+        form
     }
 
-    fn with_theme(mut self, theme: Option<&Theme>) -> Form {
-        if let Some(t) = theme {
-            self.show_theme(t);
-        }
-        self
-    }
-
-    /// Points the theme maker's pickers at `theme`.
-    fn show_theme(&mut self, shown: &Theme) {
-        for (i, role) in Role::ALL.into_iter().enumerate() {
-            let hsv = Hsv::from_hex(shown.get(role)).unwrap_or(Hsv::new(0.0, 0.0, 0.0)).keep_hue(self.theme_hsv[i]);
-            self.theme_hsv[i] = hsv;
-            ColorPicker::sync_hex(&mut self.theme_hex[i], hsv);
-        }
+    /// Points the accent picker at the accent on screen: the one picked, else the theme's own.
+    pub(crate) fn show_accent(&mut self, settings: &Settings) {
+        let hsv = Hsv::from_color(theme::kit(&settings.look()).c.bg_accent).keep_hue(self.accent_hsv);
+        self.accent_hsv = hsv;
+        ColorPicker::sync_hex(&mut self.accent_hex, hsv);
     }
 }
 
@@ -206,48 +198,41 @@ impl State {
 
     /// Saves the settings as they are and tells the sync worker.
     pub(crate) fn save_settings(&mut self) {
-        self.form.theme_unsaved = None;
+        self.form.accent_unsaved = None;
         let json = self.settings.to_json();
         self.persist(|db| db.set_setting(crate::settings::STORE_KEY, &json));
         let next = self.settings.clone();
         self.send(Command::Settings(Box::new(next)));
     }
 
-    /// Saves the theme maker's colours once it hasn't changed them for `THEME_SAVE_AFTER`; else
-    /// wakes when it will have. From `poll`.
-    pub fn save_theme_if_rested(&mut self, tx: &mut rune::Tx) {
-        let Some(at) = self.form.theme_unsaved else { return };
-        match THEME_SAVE_AFTER.checked_sub(at.elapsed()) {
+    /// Saves the accent once the picker hasn't changed it for `ACCENT_SAVE_AFTER`; else wakes
+    /// when it will have. From `poll`.
+    pub fn save_accent_if_rested(&mut self, tx: &mut rune::Tx) {
+        let Some(at) = self.form.accent_unsaved else { return };
+        match ACCENT_SAVE_AFTER.checked_sub(at.elapsed()) {
             Some(left) if !left.is_zero() => tx.wake_after(left),
             _ => self.save_settings(),
         }
     }
 
-    /// Light, Dark or Custom. The first time Custom is picked, it starts from the colours on
-    /// screen, so the maker opens on the theme you were looking at.
+    /// Light or Dark. With no accent picked, the picker follows the theme's own.
     pub fn set_appearance(&mut self, appearance: Appearance) {
-        let theme = match (&self.settings.theme, appearance) {
-            (None, Appearance::Custom) => Some(Theme::from_kit(&theme::kit(&self.settings.look()))),
-            (t, _) => t.clone(),
-        };
-        if let Some(t) = &theme {
-            self.form.show_theme(t);
-        }
-        self.update_settings(|s| {
-            s.appearance = appearance;
-            s.theme = theme;
-        });
+        self.update_settings(|s| s.appearance = appearance);
+        self.form.show_accent(&self.settings);
     }
 
-    /// One colour from the theme maker's pickers: shown at once, saved once the pickers rest.
-    pub(crate) fn set_theme_color(&mut self, role: Role, hsv: Hsv, tx: &mut rune::Tx) {
-        self.form.theme_hsv[role.index()] = hsv;
-        let mut theme = self.settings.theme.clone().unwrap_or_else(|| Theme::from_kit(&theme::kit(&self.settings.look())));
-        theme.set(role, hsv.hex());
-        self.settings.appearance = Appearance::Custom;
-        self.settings.theme = Some(theme);
-        self.form.theme_unsaved = Some(std::time::Instant::now());
-        tx.wake_after(THEME_SAVE_AFTER);
+    /// The accent from the picker: shown at once, saved once the picker rests.
+    pub(crate) fn set_accent(&mut self, hsv: Hsv, tx: &mut rune::Tx) {
+        self.form.accent_hsv = hsv;
+        self.settings.accent = Some(hsv.hex());
+        self.form.accent_unsaved = Some(std::time::Instant::now());
+        tx.wake_after(ACCENT_SAVE_AFTER);
+    }
+
+    /// Back to the theme's own accent.
+    pub(crate) fn reset_accent(&mut self) {
+        self.update_settings(|s| s.accent = None);
+        self.form.show_accent(&self.settings);
     }
 
     /// Takes the project key field's text when it's a valid key.
@@ -514,15 +499,9 @@ static MOON: rune::Icon = rune::Icon {
     body: r#"<path d="M13.2 9.6A5.5 5.5 0 1 1 6.4 2.8A4.4 4.4 0 0 0 13.2 9.6Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// A painter's palette: the Custom theme.
-static PALETTE: rune::Icon = rune::Icon {
-    name: "junction-palette",
-    view: 16.0,
-    body: r#"<path d="M8 2.2C4.8 2.2 2.2 4.7 2.2 7.8C2.2 10.9 4.7 13.8 7.6 13.8C8.6 13.8 9 13.1 8.7 12.3C8.4 11.5 8.8 10.7 9.8 10.7H11.2C12.6 10.7 13.8 9.6 13.8 7.9C13.8 4.7 11.2 2.2 8 2.2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><circle cx="5.2" cy="7.6" r="0.95" fill="currentColor"/><circle cx="6.9" cy="5" r="0.95" fill="currentColor"/><circle cx="9.9" cy="5.2" r="0.95" fill="currentColor"/>"#,
-};
-
-/// The theme: Light, Dark, or Custom with a picker per colour. Changes apply as they're made.
-/// Each is an icon in a square segment, its name its tooltip and accessible name.
+/// The theme: Light or Dark, each an icon in a square segment (its name its tooltip and
+/// accessible name), and the accent: a picker with suggested swatches, and a button back to the
+/// theme's own once one is picked. Changes apply as they're made.
 fn theme_section(s: &State, k: &Kit) -> El {
     let appearance = s.settings.appearance;
     let selected = Appearance::ALL.iter().position(|a| *a == appearance);
@@ -530,7 +509,6 @@ fn theme_section(s: &State, k: &Kit) -> El {
         match a {
             Appearance::Light => &SUN,
             Appearance::Dark => &MOON,
-            Appearance::Custom => &PALETTE,
         }
     };
     let mut choice = SegmentedControl::new(&Appearance::ALL.map(|_| ""), selected).label("Theme").icons(&Appearance::ALL.map(|a| Some(icon(a))));
@@ -542,29 +520,19 @@ fn theme_section(s: &State, k: &Kit) -> El {
         .on_pick(|s: &mut State, i, _| s.set_appearance(Appearance::ALL[i]))
         .build(&crate::view::square_segments(k))
         .key("theme-appearance");
-    let mut sec = section("setup-theme", "Theme", None, k).child(left(choice));
-    if appearance != Appearance::Custom {
-        return sec;
+    let picker = ColorPicker::new(s.form.accent_hsv)
+        .label("Accent")
+        .size(240.0, 120.0)
+        .swatches(theme::ACCENTS.iter().filter_map(|c| Hsv::from_hex(c)))
+        .on_change(|s: &mut State, hsv, tx| s.set_accent(hsv, tx))
+        .hex_field(&s.form.accent_hex, |s: &mut State| &mut s.form.accent_hex)
+        .build(k)
+        .key("theme-accent");
+    let mut accent = col().gap(10.0).child(picker);
+    if s.settings.accent.is_some() {
+        accent = accent.child(left(button("Use the theme's accent").on_press(|s: &mut State| s.reset_accent()).build(k).key("theme-accent-default")));
     }
-    let mut pickers = row().w_full().flex_wrap().gap(20.0);
-    for role in Role::ALL {
-        let i = role.index();
-        let picker = ColorPicker::new(s.form.theme_hsv[i])
-            .label(role.label())
-            .size(184.0, 110.0)
-            .on_change(move |s: &mut State, hsv, tx| s.set_theme_color(role, hsv, tx))
-            .hex_field(&s.form.theme_hex[i], move |s: &mut State| &mut s.form.theme_hex[i])
-            .build(k)
-            .key(format!("theme-{}", role.key()));
-        pickers = pickers.child(picker);
-    }
-    sec = sec
-        .child(note("Window is the detail pane and frame; Panel is the board; Card is cards and these sections. Borders, muted text and the rest come from these.", k))
-        .child(pickers);
-    if let Some(ratio) = s.settings.theme.as_ref().and_then(Theme::contrast).filter(|r| *r < 4.5) {
-        sec = sec.child(error(format!("Text contrast is {ratio:.1}:1 on one of the backgrounds. 4.5:1 or more reads comfortably."), k));
-    }
-    sec
+    section("setup-theme", "Theme", None, k).child(left(choice)).child(left(accent))
 }
 
 /// One integration: a title with its state on the right, then its controls.

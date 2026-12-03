@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn every_row_has_keys() {
-        let k = crate::theme::kit(&crate::theme::Look::Dark);
+        let k = crate::theme::kit(&crate::theme::Look::default());
         for (_, rows) in groups() {
             for (label, keys) in rows {
                 let sets = match &keys {

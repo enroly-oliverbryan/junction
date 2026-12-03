@@ -43,40 +43,28 @@ pub fn palette(k: &Kit) -> &'static Pal {
     pal(k.dark)
 }
 
-/// The OpenCode theme a custom look registers as.
+/// The OpenCode theme Junction's look registers as.
 const THEME_ID: &str = "junction";
 
-/// The OpenCode theme Dark registers as: OpenCode's own with Junction's darker grounds.
-const DARK_THEME_ID: &str = "junction-dark";
-
-/// Paints the session view in Junction's look: Light is OpenCode's own theme, Dark is OpenCode's
-/// with Junction's darker grounds (`dark_tokens`), a custom theme is registered as an OpenCode
-/// theme made from Junction's kit (`theme_tokens`). Cheap to call every frame: it re-registers
-/// only when the look changes.
+/// Paints the session view in Junction's look, registered as an OpenCode theme laid over
+/// OpenCode's own: Dark with Junction's darker grounds (`dark_tokens`), and either with the
+/// accent picked (`accent_tokens`). Cheap to call every frame: it re-registers only when the look
+/// changes.
 pub fn sync_theme(look: &crate::theme::Look, k: &Kit) {
     use crate::theme::Look;
     use std::sync::Mutex;
     static LAST: Mutex<Option<Look>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_ref() != Some(look) {
-        match look {
-            Look::Custom(_) => {
-                let tokens = theme_tokens(k);
-                session_view::themes::register(THEME_ID, "Junction", [tokens.clone(), tokens]);
-            }
-            Look::Dark => session_view::themes::register(DARK_THEME_ID, "Junction Dark", [Default::default(), dark_tokens()]),
-            Look::Light => {}
-        }
+        let accent = if look.accent().is_some() { accent_tokens(k) } else { Default::default() };
+        let mut dark = dark_tokens();
+        dark.extend(accent.clone());
+        session_view::themes::register(THEME_ID, "Junction", [accent, dark]);
         *last = Some(look.clone());
     }
     drop(last);
     // Per thread in `opencode-ui`: set on the thread that draws, every time.
-    let id = match look {
-        Look::Custom(_) => THEME_ID,
-        Look::Dark => DARK_THEME_ID,
-        Look::Light => session_view::themes::DEFAULT,
-    };
-    session_view::themes::set_active(id);
+    session_view::themes::set_active(THEME_ID);
 }
 
 /// OpenCode's dark grounds (deep #080808, base #161616, layers #242424 and #2e2e2e) moved onto
@@ -96,66 +84,21 @@ fn dark_tokens() -> serde_json::Map<String, serde_json::Value> {
     .collect()
 }
 
-/// OpenCode theme tokens from Junction's kit, whose palette names the same roles. What it leaves
-/// out (syntax, diff and agent colours) stays OpenCode's for the kit's appearance.
-fn theme_tokens(k: &Kit) -> serde_json::Map<String, serde_json::Value> {
+/// OpenCode's accent tokens from Junction's kit, for an accent picked in Settings.
+fn accent_tokens(k: &Kit) -> serde_json::Map<String, serde_json::Value> {
     let c = &k.c;
-    let pairs = [
-        ("background-bg-base", c.bg_base),
-        ("background-bg-deep", c.bg_deep),
-        ("background-bg-layer-01", c.layer_01),
-        ("background-bg-layer-02", c.layer_02),
-        ("background-bg-layer-03", c.layer_03),
-        ("background-bg-layer-04", c.layer_04),
-        ("background-bg-contrast", c.bg_contrast),
+    [
         ("background-bg-accent", c.bg_accent),
-        ("background-bg-button-neutral", c.bg_button_neutral),
-        ("background-bg-icon-button-contrast", c.bg_icon_button_contrast),
-        ("background-bg-inverse", c.bg_inverse),
-        ("background-stronger", c.layer_02),
-        ("text-text-base", c.text_base),
-        ("text-text-muted", c.text_muted),
-        ("text-text-faint", c.text_faint),
         ("text-text-accent", c.text_accent),
         ("text-text-accent-hover", c.text_accent),
-        ("text-text-inverse", c.text_inverse),
-        ("text-text-contrast", c.text_contrast),
-        ("text-stronger", c.text_strong),
-        ("text-strong", c.text_strong),
-        ("text-base", c.text_base),
-        ("text-weak", c.text_weak),
-        ("icon-icon-base", c.icon_base),
-        ("icon-icon-muted", c.icon_muted),
-        ("icon-icon-faint", c.icon_faint),
-        ("icon-icon-contrast", c.icon_contrast),
-        ("icon-icon-inverse", c.icon_inverse),
         ("icon-icon-accent", c.icon_accent),
         ("icon-icon-accent-hover", c.icon_accent),
-        ("icon-base", c.icon_base),
-        ("icon-weak-base", c.icon_muted),
         ("icon-interactive-base", c.icon_accent),
-        ("icon-warning-base", c.warning.icon),
-        ("border-border-base", c.border_base),
-        ("border-border-muted", c.border_muted),
-        ("border-border-strong", c.border_strong),
         ("border-border-focus", c.border_focus),
-        ("overlay-simple-overlay-hover", c.hover),
-        ("overlay-simple-overlay-pressed", c.pressed),
-        ("overlay-simple-overlay-contrast-hover", c.contrast_hover),
-        ("overlay-simple-overlay-contrast-pressed", c.contrast_pressed),
-        ("overlay-simple-overlay-scrim", c.scrim),
-        ("surface-raised-base-hover", c.surface_raised_hover),
-    ];
-    let states = [("success", &c.success), ("danger", &c.danger), ("warning", &c.warning), ("info", &c.info)];
-    let states = states.into_iter().flat_map(|(name, st)| {
-        [(format!("state-bg-{name}"), st.bg), (format!("state-fg-{name}"), st.fg), (format!("state-border-{name}"), st.border)]
-    });
-    pairs
-        .into_iter()
-        .map(|(name, color)| (name.to_owned(), color))
-        .chain(states)
-        .map(|(name, color)| (name, serde_json::Value::String(color.hex())))
-        .collect()
+    ]
+    .into_iter()
+    .map(|(name, color)| (name.to_owned(), serde_json::Value::String(color.hex())))
+    .collect()
 }
 
 impl TimelineHost for State {

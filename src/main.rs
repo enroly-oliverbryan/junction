@@ -417,7 +417,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     s.save_pane_widths();
-    s.save_theme_if_rested(tx);
+    s.save_accent_if_rested(tx);
     fonts::apply(s.settings.mono_font.as_deref(), tx);
     let mut copied_changed = false;
     if let Some((_, at)) = &s.copied {
@@ -813,26 +813,27 @@ mod tests {
     }
 
     #[test]
-    fn custom_starts_from_the_theme_on_screen_and_is_kept_while_light_is_picked() {
-        use theme::{Appearance, Role, Theme};
+    fn the_accent_picker_follows_the_theme_until_one_is_picked() {
+        use theme::Appearance;
         let mut s = init();
         s.set_appearance(Appearance::Light);
-        let light = Theme::from_kit(&theme::kit(&s.settings.look()));
-        s.set_appearance(Appearance::Custom);
-        assert_eq!(s.settings.theme.as_ref(), Some(&light), "Custom opens on the Light colours");
-        assert_eq!(s.form.theme_hex[Role::Card.index()].text, light.card);
+        let own = rune_kit::Hsv::from_color(theme::kit(&s.settings.look()).c.bg_accent).hex();
+        assert_eq!(s.form.accent_hex.text, own, "the picker opens on the theme's own accent");
 
         let mut tx = rune::Tx::default();
-        s.set_theme_color(Role::Accent, rune_kit::Hsv::from_hex("#ff0000").unwrap(), &mut tx);
-        assert_eq!(s.settings.theme.as_ref().unwrap().accent, "#ff0000");
-        assert!(s.form.theme_unsaved.is_some(), "saved once the pickers rest");
-        s.form.theme_unsaved = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
-        s.save_theme_if_rested(&mut tx);
-        assert!(s.form.theme_unsaved.is_none());
+        s.set_accent(rune_kit::Hsv::from_hex("#ff0000").unwrap(), &mut tx);
+        assert_eq!(s.settings.accent.as_deref(), Some("#ff0000"));
+        assert!(s.form.accent_unsaved.is_some(), "saved once the picker rests");
+        s.form.accent_unsaved = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        s.save_accent_if_rested(&mut tx);
+        assert!(s.form.accent_unsaved.is_none());
 
         s.set_appearance(Appearance::Dark);
-        assert_eq!(s.settings.look(), theme::Look::Dark);
-        assert_eq!(s.settings.theme.as_ref().unwrap().accent, "#ff0000", "the custom theme is kept");
+        assert_eq!(s.settings.accent.as_deref(), Some("#ff0000"), "the accent is kept across appearances");
+        s.reset_accent();
+        assert_eq!(s.settings.accent, None);
+        let own = rune_kit::Hsv::from_color(theme::kit(&s.settings.look()).c.bg_accent).hex();
+        assert_eq!(s.form.accent_hex.text, own);
     }
 
     #[test]

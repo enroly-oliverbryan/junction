@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Column;
-use crate::theme::{Appearance, Look, Theme};
+use crate::theme::{Appearance, Look};
 
 /// The `settings` row this is stored under.
 pub const STORE_KEY: &str = "settings";
@@ -78,10 +78,10 @@ pub struct Settings {
     pub inspector_width: Option<f32>,
     /// The OpenCode chat pane's width as last dragged. None until resized.
     pub chat_width: Option<f32>,
-    /// Light, Dark, or the custom theme below.
+    /// Light or Dark.
     pub appearance: Appearance,
-    /// The theme maker's colours, kept while Light or Dark is picked. None until made.
-    pub theme: Option<Theme>,
+    /// The accent, `#rrggbb`. None: the theme's own.
+    pub accent: Option<String>,
     /// Check Junction's repository for commits on master the installed build doesn't have
     /// (`update.rs`).
     pub updates: bool,
@@ -170,7 +170,7 @@ impl Default for Settings {
             inspector_width: None,
             chat_width: None,
             appearance: Appearance::default(),
-            theme: None,
+            accent: None,
             updates: true,
             update_auto_build: true,
             update_repo: None,
@@ -186,32 +186,24 @@ impl Settings {
     /// The stored settings, and the fields that no longer read (their defaults are used). A field
     /// that doesn't deserialise (an enum variant renamed, say) costs only itself, not the rest.
     pub fn parse(s: &str) -> (Settings, Vec<String>) {
-        let (mut settings, dropped) = match serde_json::from_str::<Settings>(s) {
-            Ok(settings) => (settings, Vec::new()),
-            Err(_) => Self::field_by_field(s),
+        let Ok(serde_json::Value::Object(mut stored)) = serde_json::from_str::<serde_json::Value>(s) else {
+            return (Settings::default(), vec!["(not a JSON object)".into()]);
         };
-        // Before Light/Dark/Custom, a saved theme was the one in use, with three colours.
-        let stored = serde_json::from_str::<serde_json::Value>(s).ok();
         // Before Sounds, the Needs me chime had a switch of its own: off turns the events off.
-        if let Some(v) = &stored
-            && v.get("sounds").is_none()
-            && v.get("needs_me_sound") == Some(&serde_json::Value::Bool(false))
-        {
+        let chime_off = !stored.contains_key("sounds") && stored.get("needs_me_sound") == Some(&serde_json::Value::Bool(false));
+        from_custom_theme(&mut stored);
+        let (mut settings, dropped) = match serde_json::from_value::<Settings>(serde_json::Value::Object(stored.clone())) {
+            Ok(settings) => (settings, Vec::new()),
+            Err(_) => Self::field_by_field(stored),
+        };
+        if chime_off {
             settings.sounds.events = false;
         }
-        let had_appearance = stored.is_some_and(|v| v.get("appearance").is_some());
-        if settings.theme.is_some() && !had_appearance {
-            settings.appearance = Appearance::Custom;
-        }
-        settings.theme = settings.theme.map(Theme::filled);
         (settings, dropped)
     }
 
     /// Takes each stored field onto the defaults on its own, keeping the ones that read.
-    fn field_by_field(s: &str) -> (Settings, Vec<String>) {
-        let Ok(serde_json::Value::Object(stored)) = serde_json::from_str::<serde_json::Value>(s) else {
-            return (Settings::default(), vec!["(not a JSON object)".into()]);
-        };
+    fn field_by_field(stored: serde_json::Map<String, serde_json::Value>) -> (Settings, Vec<String>) {
         let mut merged = match serde_json::to_value(Settings::default()) {
             Ok(serde_json::Value::Object(m)) => m,
             _ => return (Settings::default(), stored.keys().cloned().collect()),
@@ -233,7 +225,7 @@ impl Settings {
 
     /// What the windows' kits are built from.
     pub fn look(&self) -> Look {
-        Look::new(self.appearance, self.theme.as_ref())
+        Look { appearance: self.appearance, accent: self.accent.clone() }
     }
 
     pub fn to_json(&self) -> String {
@@ -243,6 +235,28 @@ impl Settings {
     /// Jira and GitHub are picked and setup was finished: the board can show.
     pub fn ready(&self) -> bool {
         self.onboarded && self.jira_site.is_some() && self.github_account.is_some() && valid_project_key(&self.jira_project)
+    }
+}
+
+/// Custom themes (a `theme` of colours, in use when `appearance` was `custom` or, before
+/// Light/Dark/Custom, missing) went for an accent: a custom theme in use becomes Light or Dark
+/// by its text against its panel, with its accent. A theme kept while Light or Dark was picked
+/// is dropped.
+fn from_custom_theme(stored: &mut serde_json::Map<String, serde_json::Value>) {
+    use serde_json::Value;
+    let Some(Value::Object(theme)) = stored.remove("theme") else { return };
+    let in_use = match stored.get("appearance") {
+        None => true,
+        Some(a) => a == "custom",
+    };
+    if !in_use {
+        return;
+    }
+    let shade = |key: &str| theme.get(key).and_then(Value::as_str).and_then(crate::theme::color).map(|c| c.luminance());
+    let light = matches!((shade("fg"), shade("bg")), (Some(fg), Some(bg)) if fg < bg);
+    stored.insert("appearance".into(), Value::String(if light { "light" } else { "dark" }.into()));
+    if let Some(accent) = theme.get("accent").and_then(Value::as_str).filter(|a| crate::theme::color(a).is_some()) {
+        stored.insert("accent".into(), Value::String(accent.to_owned()));
     }
 }
 
@@ -270,11 +284,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_theme_saved_before_appearance_loads_as_custom() {
+    fn a_custom_theme_in_use_becomes_its_appearance_and_accent() {
         let s = Settings::from_json(r##"{"jira_project":"ENROLY","theme":{"bg":"#101010","fg":"#ffffff","accent":"#ff0000"}}"##);
-        assert_eq!(s.appearance, Appearance::Custom);
+        assert_eq!((s.appearance, s.accent.as_deref()), (Appearance::Dark, Some("#ff0000")), "saved before Light/Dark/Custom");
         assert_eq!(s.jira_project, "ENROLY", "the rest still loads");
-        assert_eq!(s.theme.unwrap().window, "#101010");
+        let (s, dropped) = Settings::parse(
+            r##"{"appearance":"custom","theme":{"window":"#e9dfcf","bg":"#f6efe3","card":"#fffaf1","fg":"#2b2118","accent":"#1f7a6b"}}"##,
+        );
+        assert_eq!((s.appearance, s.accent.as_deref()), (Appearance::Light, Some("#1f7a6b")));
+        assert!(dropped.is_empty());
+        let s = Settings::from_json(r##"{"appearance":"light","theme":{"bg":"#101010","fg":"#ffffff","accent":"#ff0000"}}"##);
+        assert_eq!((s.appearance, s.accent), (Appearance::Light, None), "a theme kept while Light was picked goes");
         assert_eq!(Settings::from_json(r#"{"jira_project":"ENROLY"}"#).appearance, Appearance::Dark);
     }
 

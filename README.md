@@ -146,11 +146,11 @@ use; which column each Jira status goes in.
 
 ![Settings › Connections](docs/screenshots/connections.png)
 
-Light, Dark, or a custom theme from five colours. The chat follows it.
+Light or Dark, with an accent colour of your choice. The chat follows it.
 
 ![Light theme](docs/screenshots/light.png)
 
-![A custom theme](docs/screenshots/agent-custom.png)
+![Light with a teal accent](docs/screenshots/agent-accent.png)
 
 ## Develop
 
@@ -175,7 +175,7 @@ The screenshots in `docs/screenshots` are Junction's headless scenes, rendered f
 
 ```sh
 cargo build
-for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits agent-pr-open usage update-ready connections light agent-custom; do
+for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits agent-pr-open usage update-ready connections light agent-accent; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
 ```
