@@ -1,1 +1,6 @@
 # todo.md
+
+## `junction` MCP tools
+
+- `session_context` (read-only): what Junction knows about the calling session that the agent can't easily get. The session's ticket (key, summary, status, type, priority, assignee, description), its pull requests from the board's sync (CI, review, approvals against required, conflicts, CodeRabbit), the feature env and its admin URL (`model::feature_env`, `feature_env_url`), the session's branch, unpushed commits (`git::unpushed`) and pending commit suggestions. The live thread needs a snapshot of the UI's state for this, pushed over as `LiveCommand::Folders` is. Ticket details beyond the board's (comments, links, subtasks, parent) fetched on demand through Junction's own Atlassian MCP client (`jira.rs`, `getJiraIssue`), so the `ticket` skill can read the ticket from here rather than needing the Atlassian MCP set up in OpenCode. Standalone sessions get no ticket. Read-only, so no briefing line
+- `suggest_pr`: the agent suggests a pull request (title, body, base) instead of opening one. It shows in the tray over the composer beside commit suggestions; the user edits and confirms it, and Junction pushes (`git::push`) and opens it with `gh pr create` as the `gh` account from Settings. A store table for it (or a kind on `commit_suggestions`), and a line in `BRIEFING`
