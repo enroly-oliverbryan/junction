@@ -302,12 +302,13 @@ impl TimelineHost for State {
     fn user_menu_open_on(&self, id: &str) -> bool {
         crate::history::user_menu_open_on(self, id)
     }
-    /// A `suggest_commit` call's row: Commit, while its suggestion is pending (`commits.rs`).
+    /// A `suggest_commit` call's row: Commit, while its suggestion is pending (`commits.rs`); a
+    /// `suggest_pr` call's: Open pull request (`pr_suggest.rs`).
     fn tool_row_action(&self, _p: &Pal, session: &str, call: &session_view::tools::Call) -> Option<El> {
-        crate::commits::row_action(self, session, call)
+        crate::commits::row_action(self, session, call).or_else(|| crate::pr_suggest::row_action(self, session, call))
     }
     fn tool_row_action_version(&self, _id: &str) -> u64 {
-        crate::commits::row_action_version(self)
+        crate::commits::row_action_version(self) ^ crate::pr_suggest::row_action_version(self).rotate_left(1)
     }
 }
 

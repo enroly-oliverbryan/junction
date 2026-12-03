@@ -71,6 +71,11 @@ pub enum GitJob {
     Push { session: String, dir: String },
     /// How many commits a push of the session's folder would send.
     Unpushed { session: String, dir: String },
+    /// HEAD's branch, for a pull request suggestion's popover (`pr_suggest`).
+    PrBranch { id: i64, dir: String },
+    /// Pushes the branch and opens a pull request suggestion (or updates its open one) as
+    /// `account` (`pr_tool::open`).
+    OpenPr { id: i64, session: String, dir: String, account: String, title: String, body: String, base: String, number: Option<u64> },
 }
 
 #[derive(Debug)]
@@ -81,6 +86,9 @@ pub enum GitDone {
     Committed { id: i64, result: Result<String, String> },
     Pushed { session: String, result: Result<String, String> },
     Unpushed { session: String, result: Result<usize, String> },
+    PrBranch { id: i64, result: Result<Option<String>, String> },
+    /// The pull request's URL.
+    PrOpened { id: i64, session: String, result: Result<String, String> },
 }
 
 /// Does a job. Blocking: the worker runs it on its own thread.
@@ -97,6 +105,10 @@ pub fn run(job: GitJob) -> GitDone {
         GitJob::Unpushed { session, dir } => GitDone::Unpushed { session, result: git::unpushed(Path::new(&dir)) },
         GitJob::Commit { id, dir, files, message, branch, expect } => {
             GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref(), expect.as_deref()) }
+        }
+        GitJob::PrBranch { id, dir } => GitDone::PrBranch { id, result: git::branch(Path::new(&dir)) },
+        GitJob::OpenPr { id, session, dir, account, title, body, base, number } => {
+            GitDone::PrOpened { id, session, result: crate::sources::pr_tool::open(Path::new(&dir), &account, &title, &body, &base, number) }
         }
     }
 }
@@ -247,8 +259,12 @@ impl State {
     }
 
     pub fn got_git(&mut self, done: GitDone) {
+        if matches!(done, GitDone::PrBranch { .. } | GitDone::PrOpened { .. }) {
+            return self.got_pr_git(done);
+        }
         let commits = &mut self.agents.commits;
         match done {
+            GitDone::PrBranch { .. } | GitDone::PrOpened { .. } => {}
             GitDone::Checked(results) => {
                 for (id, r) in results {
                     if commits.list.iter().any(|c| c.id == id) {
@@ -382,13 +398,14 @@ pub fn row_action_version(s: &State) -> u64 {
     h.finish()
 }
 
-/// The tray over the chat's composer: the session's pending suggestions, and the last commit
-/// made here. None when there's neither.
+/// The tray over the chat's composer: the session's pending suggestions, the last commit made
+/// here, then its pull request suggestion (`pr_suggest`). None when there's none of these.
 pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El> {
     let c = &k.c;
     let mine: Vec<&CommitSuggestion> = s.commits_for(session).collect();
     let last = s.agents.commits.last.get(session);
-    if mine.is_empty() && last.is_none() {
+    let pr = crate::pr_suggest::tray_rows(s, k, session, layer);
+    if mine.is_empty() && last.is_none() && pr.is_empty() {
         return None;
     }
     let mut list = col().key("commit-tray").w_full().px(16.0).pb(8.0).gap(6.0);
@@ -402,7 +419,7 @@ pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El
     if let Some((sha, subject, _)) = last {
         list = list.child(text(format!("Committed {sha}: {subject}")).font(k.ty.small).color(c.text_muted).truncate().key("commit-last"));
     }
-    Some(list)
+    Some(list.children(pr))
 }
 
 fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El>) -> El {

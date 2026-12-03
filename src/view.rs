@@ -1174,7 +1174,7 @@ fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
     head.child(el().grow(1.0)).child(close)
 }
 
-fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
+pub(crate) fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
     button(label).on_press_tx(opens(url.to_owned())).build(k).key(key.to_string())
 }
 

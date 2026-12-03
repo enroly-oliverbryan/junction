@@ -16,6 +16,7 @@ mod login;
 mod model;
 mod notifications;
 mod pickers;
+mod pr_suggest;
 mod scenes;
 mod settings;
 mod setup;
@@ -347,6 +348,7 @@ fn init() -> State {
                 s.prs = db.prs().unwrap_or_default();
                 s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
                 s.agents.commits.list = db.pending_commits().unwrap_or_default();
+                s.agents.prs.list = db.pending_prs().unwrap_or_default();
                 // Yesterday's cached agenda isn't today's.
                 let today = chrono::Local::now().date_naive();
                 s.events = db

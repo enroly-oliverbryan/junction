@@ -51,6 +51,8 @@ pub const ALL: &[Scene] = &[
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-commits", scene_agent_commits),
     ("agent-commit", scene_agent_commit),
+    ("agent-pr", scene_agent_pr),
+    ("agent-pr-open", scene_agent_pr_open),
     ("agent-todos", scene_agent_todos),
     ("agent-find", scene_agent_find),
     ("agent-reverted", scene_agent_reverted),
@@ -640,6 +642,50 @@ pub(crate) fn scene_agent_commit(s: &mut State) {
     scene_agent_commits(s);
     s.open_commit(1);
     s.got_git(commits::GitDone::Branch { id: 1, result: Ok(None) });
+}
+
+/// The agent's run finished with its commits made and a pull request suggested.
+pub(crate) fn scene_agent_pr(s: &mut State) {
+    scene_agent_chat(s);
+    s.agents.live.sessions[0].state = model::SessionState::Finished;
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    s.settings.github_account = Some("sam-rivera".into());
+    let body = "## What\n\nThe bulk-apply menu no longer lists archived tags.\n\n## Why\n\nLUM-268: archived tags were being applied to new posts.\n\n## Testing\n\n- Unit test for the menu's query\n- Checked the catalog page still lists every tag";
+    s.got_pr(model::PrSuggestion {
+        id: 0,
+        session: "ses_2".into(),
+        directory: s.agents.sessions[0].directory.clone(),
+        title: "LUM-268: Hide archived tags from the bulk-apply menu".into(),
+        body: body.into(),
+        base: "main".into(),
+        number: None,
+        created_at: view::FIXTURE_NOW,
+        state: model::PrState::Pending,
+    });
+    let call = serde_json::json!({"tool": "junction.suggest_pr", "status": "completed", "input": {"title": "LUM-268: Hide archived tags from the bulk-apply menu", "body": body, "base": "main"}});
+    let execute = opencode_kit::model::Part::Tool {
+        id: "t9".into(),
+        name: "execute".into(),
+        status: opencode_kit::model::ToolStatus::Completed,
+        title: String::new(),
+        input: serde_json::json!({"code": "await tools.junction.suggest_pr({ ... })"}),
+        files: vec![],
+        metadata: serde_json::json!({"toolCalls": [call]}),
+    };
+    let summary = opencode_kit::model::Part::Text { text: "Both commits are in. I've suggested the pull request for you to open.".into() };
+    if let Some(t) = &mut s.agents.live.transcript {
+        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary], ..Default::default() }));
+    }
+    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Test that archived tags stay out of the bulk-apply menu".into(), std::time::Instant::now()));
+}
+
+/// The pull request's popover open, on the session's branch.
+pub(crate) fn scene_agent_pr_open(s: &mut State) {
+    scene_agent_pr(s);
+    let id = s.pr_for("ses_2").map(|p| p.id).unwrap_or_default();
+    s.open_pr_form(id);
+    s.got_git(commits::GitDone::PrBranch { id, result: Ok(Some("lum-268-hide-archived-tags".into())) });
 }
 
 /// The agent's run finished, the chat's box empty, with the next prompt it suggests.

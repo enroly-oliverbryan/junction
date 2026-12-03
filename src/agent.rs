@@ -43,6 +43,8 @@ pub struct Agents {
     pub live: crate::agent_live::AgentLive,
     /// Commits the sessions' agents suggested (`commits.rs`).
     pub commits: crate::commits::Commits,
+    /// Pull requests they suggested (`pr_suggest.rs`).
+    pub prs: crate::pr_suggest::Prs,
 }
 
 /// What a session recorded before its first prompt went shows when Junction didn't see the
