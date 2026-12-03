@@ -2,6 +2,7 @@
 //! off the UI thread and writes the results to the store.
 
 pub mod commit_tool;
+pub mod context_tool;
 pub mod git;
 pub mod github;
 pub mod google;

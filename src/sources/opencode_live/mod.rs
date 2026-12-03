@@ -26,6 +26,7 @@ mod suggest;
 pub use live::Live;
 use mcp::close_later;
 
+use super::context_tool;
 use super::opencode::{connect, endpoint};
 use crate::model::{CommitSuggestion, SessionState};
 
@@ -182,10 +183,11 @@ impl Drop for Handle {
     }
 }
 
-pub fn spawn(emit: impl Fn(LiveEvent) + Send + 'static) -> Handle {
+/// `reads`: where the `junction` MCP's `session_context` reads from (`context_tool`).
+pub fn spawn(reads: context_tool::Reads, emit: impl Fn(LiveEvent) + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::channel();
     let stream_tx = tx.clone();
-    let spawned = std::thread::Builder::new().name("junction-opencode-live".into()).spawn(move || Runner::new(stream_tx, Box::new(emit)).run(rx));
+    let spawned = std::thread::Builder::new().name("junction-opencode-live".into()).spawn(move || Runner::new(stream_tx, reads, Box::new(emit)).run(rx));
     if let Err(e) = spawned {
         crate::log::error(format_args!("opencode live thread: {e}"));
     }
@@ -219,6 +221,8 @@ struct Runner {
     folders: Vec<String>,
     mcp: HashMap<String, ClientMcp>,
     calls: Sender<McpCall>,
+    /// Where `session_context` calls read from.
+    reads: context_tool::Reads,
 }
 
 fn now_ms() -> i64 {
@@ -226,7 +230,7 @@ fn now_ms() -> i64 {
 }
 
 impl Runner {
-    fn new(stream_tx: Sender<Msg>, emit: Box<dyn Fn(LiveEvent) + Send>) -> Runner {
+    fn new(stream_tx: Sender<Msg>, reads: context_tool::Reads, emit: Box<dyn Fn(LiveEvent) + Send>) -> Runner {
         let (calls, rx) = mpsc::channel::<McpCall>();
         let tx = stream_tx.clone();
         // Ends once the runner and every connection (the senders) are gone.
@@ -256,6 +260,7 @@ impl Runner {
             folders: Vec::new(),
             mcp: HashMap::new(),
             calls,
+            reads,
         }
     }
 
@@ -831,7 +836,7 @@ mod tests {
         let id = opencode_kit::client::session_id();
         server.create_session_as(&id, env!("CARGO_MANIFEST_DIR"), None, None).unwrap();
         let (tx, rx) = mpsc::channel();
-        let handle = spawn(move |e| {
+        let handle = spawn(context_tool::Reads::none(), move |e| {
             let _ = tx.send(e);
         });
         handle.send(LiveCommand::Watch(vec![id.clone()]));
@@ -891,7 +896,7 @@ mod tests {
         let _cleanup = Cleanup(server.clone(), vec![mine.clone(), other.clone()]);
 
         let (tx, rx) = mpsc::channel();
-        let handle = spawn(move |e| {
+        let handle = spawn(context_tool::Reads::none(), move |e| {
             let _ = tx.send(e);
         });
         handle.send(LiveCommand::Watch(vec![mine.clone()]));
@@ -1011,7 +1016,7 @@ mod tests {
         assert!(std::path::Path::new(&dir).join("README.md").exists(), "the worktree has the repository's files");
 
         let (tx, rx) = mpsc::channel();
-        let handle = spawn(move |e| {
+        let handle = spawn(context_tool::Reads::none(), move |e| {
             let _ = tx.send(e);
         });
         handle.send(LiveCommand::Suggest(true));
@@ -1185,7 +1190,7 @@ mod tests {
     #[test]
     fn a_prompt_the_server_delivers_joins_the_focused_transcript_once() {
         let (tx, _rx) = mpsc::channel();
-        let mut r = Runner::new(tx, Box::new(|_| {}));
+        let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
         r.focus = Some("ses_root".into());
         r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
         let enqueued = |session: &str, id: &str| json!({"sessionID": session, "inboxID": id, "item": {"type": "user", "delivery": "steer", "payload": {"text": "Plan ENROLY-1"}}});
@@ -1205,7 +1210,7 @@ mod tests {
     #[test]
     fn a_sent_prompt_is_echoed_once_into_its_sessions_transcript_and_taken_back_on_failure() {
         let (tx, _rx) = mpsc::channel();
-        let mut r = Runner::new(tx, Box::new(|_| {}));
+        let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
         r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
         r.echo("ses_other", "msg_1", "not this one");
         assert!(r.transcript.as_ref().unwrap().messages.is_empty(), "another session's transcript");

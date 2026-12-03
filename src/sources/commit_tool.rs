@@ -1,4 +1,4 @@
-//! The `junction` client MCP's one tool, `suggest_commit`: how agents in Junction's sessions
+//! The `junction` client MCP's `suggest_commit` tool: how agents in Junction's sessions
 //! suggest a commit for the user to make (`commits.rs`). The live thread serves it on each
 //! recorded session's folder (`opencode_live`); this is the tool's definition and what a call does.
 //!

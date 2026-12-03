@@ -51,8 +51,12 @@ impl Store {
 
     /// Another connection to the same database, for work on its own thread. None in memory.
     pub fn reopen(&self) -> Option<rusqlite::Result<Store>> {
-        let path = self.conn.path().filter(|p| !p.is_empty())?;
-        Some(Store::open(Path::new(path)))
+        Some(Store::open(&self.path()?))
+    }
+
+    /// The database's file. None in memory.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.conn.path().filter(|p| !p.is_empty()).map(PathBuf::from)
     }
 
     #[cfg(test)]

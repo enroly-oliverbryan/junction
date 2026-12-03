@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{opencode, opencode_install, opencode_live, opencode_service, self_update, usage};
+use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, self_update, usage};
 use crate::store::Store;
 
 /// Atlassian allows 250 requests a window; a fetch is two or three calls.
@@ -196,6 +196,7 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 jira_signing_in: false,
                 involved,
                 live: None,
+                jira_reader: Arc::default(),
                 service_starting: Arc::new(AtomicBool::new(false)),
                 service_tried: None,
             };
@@ -304,6 +305,9 @@ struct Worker {
     involved: Vec<String>,
     /// The OpenCode live thread, while OpenCode is on and the UI asked for it.
     live: Option<opencode_live::Handle>,
+    /// The connected Jira's reader on Settings' site, for the live thread's `session_context`
+    /// calls: set as each Jira run hands its client back.
+    jira_reader: Arc<std::sync::Mutex<Option<jira::Reader>>>,
     /// A service start is under way, and when Junction last tried one.
     service_starting: Arc<AtomicBool>,
     service_tried: Option<std::time::Instant>,
@@ -512,6 +516,10 @@ impl Worker {
                 }
             }
             Done::Jira { client, generation, outcome } => {
+                let reader = client.as_ref().zip(self.settings.jira_site.as_deref()).and_then(|(j, site)| j.reader(site));
+                if let Ok(mut r) = self.jira_reader.lock() {
+                    *r = reader;
+                }
                 let (current, again) = self.jira.finish(client, generation);
                 self.jira_signing_in = false;
                 if current {
@@ -675,9 +683,10 @@ impl Worker {
             return;
         }
         let suggest = self.settings.prompt_suggestions;
+        let reads = context_tool::Reads { store: self.store.path(), jira: self.jira_reader.clone(), rt: tokio::runtime::Handle::current() };
         let live = self.live.get_or_insert_with(|| {
             let emit = self.emit.clone();
-            let live = opencode_live::spawn(move |e| emit.send(Event::Live(e)));
+            let live = opencode_live::spawn(reads, move |e| emit.send(Event::Live(e)));
             live.send(opencode_live::LiveCommand::Suggest(suggest));
             live
         });

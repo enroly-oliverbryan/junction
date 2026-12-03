@@ -6,7 +6,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rmcp::{
     RoleClient, ServiceExt,
     model::CallToolRequestParams,
-    service::RunningService,
+    service::{Peer, RunningService},
     transport::{
         AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, CredentialStore, StoredCredentials,
         StreamableHttpClientTransport, auth::OAuthState, streamable_http_client::StreamableHttpClientTransportConfig,
@@ -242,8 +242,153 @@ pub fn flagged_id(page: &Value) -> Option<String> {
     page["data"]["issues"][0]["fields"]["customFields"][FLAGGED_NAME]["id"].as_str().map(String::from)
 }
 
+/// A connected Jira's MCP connection, shared, and the site Settings reads: for reads outside the
+/// board's sync (`context_tool`'s ticket), which go on while a sync holds the `Jira` itself.
+/// Its calls fail once the `Jira` it came from is dropped.
+#[derive(Clone)]
+pub struct Reader {
+    peer: Peer<RoleClient>,
+    site: Site,
+}
+
+impl Jira {
+    /// A `Reader` on `site_url`; None when this account can't read it.
+    pub fn reader(&self, site_url: &str) -> Option<Reader> {
+        let site = self.sites.iter().find(|s| s.url == site_url)?.clone();
+        Some(Reader { peer: self.mcp.peer().clone(), site })
+    }
+}
+
+/// Comments an `Issue` carries at most: the newest.
+const ISSUE_COMMENTS: usize = 30;
+
+/// A ticket as an agent reads it: the board's fields and what the board doesn't read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Issue {
+    pub key: String,
+    pub url: String,
+    pub summary: String,
+    pub status: String,
+    pub issue_type: Option<String>,
+    pub priority: Option<String>,
+    pub assignee: Option<String>,
+    pub reporter: Option<String>,
+    pub labels: Vec<String>,
+    /// Markdown.
+    pub description: Option<String>,
+    pub parent: Option<Related>,
+    pub subtasks: Vec<Related>,
+    pub links: Vec<Related>,
+    /// Oldest first, at most `ISSUE_COMMENTS` (the newest).
+    pub comments: Vec<Comment>,
+    pub comment_total: usize,
+}
+
+/// A ticket related to an `Issue`. `relation` is the link's wording from the issue's side
+/// ("blocks", "is blocked by", "relates to"); empty for a parent or subtask.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Related {
+    pub relation: String,
+    pub key: String,
+    pub summary: String,
+    pub status: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Comment {
+    pub author: String,
+    /// RFC 3339, UTC.
+    pub created: Option<String>,
+    /// Markdown.
+    pub body: String,
+}
+
+impl Reader {
+    /// The ticket `key` with its links, subtasks, parent and comments.
+    pub async fn issue(&self, key: &str) -> Result<Issue, Error> {
+        let fields = ["summary", "description", "status", "issuetype", "priority", "assignee", "reporter", "labels", "parent", "issuelinks", "subtasks"];
+        let issue = call(&self.peer, "getJiraIssue", json!({ "cloudId": self.site.cloud_id, "issueIdOrKey": key, "view": "evidence", "fields": fields }));
+        // Newest first, so a long thread keeps its latest.
+        let comments = call(
+            &self.peer,
+            "listJiraIssueComments",
+            json!({ "cloudId": self.site.cloud_id, "issueIdOrKey": key, "orderBy": "-created", "maxResults": ISSUE_COMMENTS }),
+        );
+        let (issue, comments) = tokio::join!(issue, comments);
+        let mut out = parse_issue(&issue?, &self.site.url)?;
+        // The ticket reads without its comments.
+        match comments {
+            Ok(c) => (out.comments, out.comment_total) = parse_comments(&c),
+            Err(e) => crate::log::error(format_args!("comments on {key}: {e}")),
+        }
+        Ok(out)
+    }
+}
+
+/// `getJiraIssue`'s answer into an `Issue`, without comments.
+pub fn parse_issue(v: &Value, site_url: &str) -> Result<Issue, Error> {
+    let data = &v["data"];
+    let key = data["key"].as_str().ok_or("getJiraIssue answered with no key")?.to_owned();
+    let f = &data["fields"];
+    let name = |v: &Value| v["name"].as_str().map(String::from);
+    let related = |relation: &str, i: &Value| -> Option<Related> {
+        Some(Related {
+            relation: relation.to_owned(),
+            key: i["key"].as_str()?.to_owned(),
+            summary: i["fields"]["summary"].as_str().unwrap_or_default().to_owned(),
+            status: name(&i["fields"]["status"]),
+        })
+    };
+    let links = f["issuelinks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let (side, wording) = if l["outwardIssue"].is_object() { ("outwardIssue", "outward") } else { ("inwardIssue", "inward") };
+            related(l["type"][wording].as_str().unwrap_or("relates to"), &l[side])
+        })
+        .collect();
+    Ok(Issue {
+        url: format!("{site_url}/browse/{key}"),
+        summary: f["summary"].as_str().unwrap_or_default().to_owned(),
+        status: name(&f["status"]).unwrap_or_default(),
+        issue_type: name(&f["issuetype"]),
+        priority: name(&f["priority"]).filter(|p| p != "Unassigned"),
+        assignee: f["assignee"]["displayName"].as_str().map(String::from),
+        reporter: f["reporter"]["displayName"].as_str().map(String::from),
+        labels: f["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(String::from)).collect(),
+        description: f["description"].as_str().and_then(description),
+        parent: related("", &f["parent"]),
+        subtasks: f["subtasks"].as_array().into_iter().flatten().filter_map(|s| related("", s)).collect(),
+        links,
+        comments: Vec::new(),
+        comment_total: 0,
+        key,
+    })
+}
+
+/// A newest-first `listJiraIssueComments` page into comments oldest first, and the issue's total.
+pub fn parse_comments(v: &Value) -> (Vec<Comment>, usize) {
+    let data = &v["data"];
+    let mut comments: Vec<Comment> = data["comments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(Comment {
+                author: c["author"]["displayName"].as_str().unwrap_or("Someone").to_owned(),
+                created: c["created"].as_str().and_then(normalise_time),
+                body: c["body"].as_str().and_then(description)?,
+            })
+        })
+        .collect();
+    comments.reverse();
+    let total = data["total"].as_u64().map_or(comments.len(), |t| t as usize);
+    (comments, total)
+}
+
 /// Calls a tool and parses its first text block as JSON.
-async fn call(mcp: &RunningService<RoleClient, ()>, name: &'static str, args: Value) -> Result<Value, Error> {
+async fn call(mcp: &Peer<RoleClient>, name: &'static str, args: Value) -> Result<Value, Error> {
     let params = CallToolRequestParams::new(name).with_arguments(args.as_object().cloned().unwrap_or_default());
     let res = tokio::time::timeout(CALL_TIMEOUT, mcp.call_tool(params))
         .await
@@ -384,6 +529,44 @@ mod tests {
         }}}]}});
         assert_eq!(flagged_id(&page).as_deref(), Some("customfield_10026"));
         assert_eq!(flagged_id(&json!({"data": {"issues": []}})), None);
+    }
+
+    #[test]
+    fn parses_an_issue_with_its_relations() {
+        let v = json!({"data": {"key": "LUM-7", "fields": {
+            "summary": "Copy button", "description": "Add one.\n\n\u{200c}",
+            "status": {"name": "Code Review", "statusCategory": {"name": "In Progress"}},
+            "issuetype": {"name": "Story"}, "priority": {"name": "Unassigned"},
+            "assignee": {"displayName": "Sam Rivera"}, "reporter": {"displayName": "Alex Kim"}, "labels": ["ui"],
+            "parent": {"key": "LUM-1", "fields": {"summary": "Polish"}},
+            "subtasks": [{"key": "LUM-8", "fields": {"summary": "Icon", "status": {"name": "Done"}}}],
+            "issuelinks": [
+                {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": "LUM-2", "fields": {"summary": "API", "status": {"name": "To Do"}}}},
+                {"type": {"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}, "outwardIssue": {"key": "LUM-3", "fields": {"summary": "Docs"}}}
+            ]
+        }}});
+        let i = parse_issue(&v, "https://lumen.atlassian.net").unwrap();
+        assert_eq!((i.key.as_str(), i.url.as_str()), ("LUM-7", "https://lumen.atlassian.net/browse/LUM-7"));
+        assert_eq!((i.status.as_str(), i.priority.clone(), i.description.as_deref()), ("Code Review", None, Some("Add one.")));
+        assert_eq!((i.assignee.as_deref(), i.reporter.as_deref(), i.labels.clone()), (Some("Sam Rivera"), Some("Alex Kim"), vec!["ui".to_owned()]));
+        assert_eq!(i.parent.as_ref().map(|p| (p.key.as_str(), p.status.clone())), Some(("LUM-1", None)));
+        assert_eq!(i.subtasks[0].status.as_deref(), Some("Done"));
+        let links: Vec<_> = i.links.iter().map(|l| (l.relation.as_str(), l.key.as_str())).collect();
+        assert_eq!(links, [("is blocked by", "LUM-2"), ("blocks", "LUM-3")]);
+        assert!(parse_issue(&json!({"data": {}}), "x").is_err());
+    }
+
+    #[test]
+    fn comments_come_oldest_first_as_markdown() {
+        let v = json!({"data": {"total": 5, "comments": [
+            {"author": {"displayName": "Sam Rivera"}, "created": "2026-12-02T17:37:38.000+0000", "body": "<p>Newer <strong>one</strong></p>"},
+            {"author": {"displayName": "Alex Kim"}, "created": "2026-12-01T09:00:00.000+0000", "body": "Older"},
+            {"author": {}, "body": ""}
+        ]}});
+        let (c, total) = parse_comments(&v);
+        assert_eq!(total, 5);
+        assert_eq!(c.iter().map(|c| (c.author.as_str(), c.body.as_str())).collect::<Vec<_>>(), [("Alex Kim", "Older"), ("Sam Rivera", "Newer **one**")]);
+        assert_eq!(c[1].created.as_deref(), Some("2026-12-02T17:37:38Z"));
     }
 
     #[test]
