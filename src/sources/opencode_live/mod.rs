@@ -1013,6 +1013,7 @@ mod tests {
         }
         let _cleanup = Cleanup(id.clone(), dir.clone(), repo.clone());
         assert_ne!(dir, repo.to_str().unwrap(), "a worktree, not the checkout");
+        assert!(std::path::Path::new(&dir).file_name().unwrap().to_str().unwrap().starts_with("enroly-1-junction-live-run"), "named for its ticket: {dir}");
         assert!(std::path::Path::new(&dir).join("README.md").exists(), "the worktree has the repository's files");
 
         let (tx, rx) = mpsc::channel();
