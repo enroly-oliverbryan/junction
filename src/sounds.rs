@@ -248,50 +248,74 @@ fn v(at: f32, f0: f32, len: f32, decay: f32, amp: f32) -> Voice {
     Voice { at, f0, f1: f0, len, decay, amp, partials: PURE, noise: false, attack: 0.004 }
 }
 
-/// Send's tick, the sound every other one but Run finished is made of: a 30 ms sine at `f`,
-/// instant on, with a 12 ms burst of filtered noise on its onset, like a key press.
-fn tick(at: f32, f: f32) -> [Voice; 2] {
+/// What a hit sounds struck on. All start instantly on a short burst of noise, so each is a
+/// little object being tapped; they differ in body, ring and weight.
+#[derive(Clone, Copy)]
+enum Mat {
+    /// Send's tick: a 30 ms sine on a 12 ms click, like a key press.
+    Tick,
+    /// A small wood block: a short knock with a free bar's overtone, sagging in pitch.
+    Wood,
+    /// A low hollow block: a thud, more body than ring.
+    Hollow,
+    /// A marimba bar: round, ringing a little.
+    Bar,
+    /// A kalimba tine: glassy, bright overtone, rings longest.
+    Glass,
+}
+
+/// One hit of `mat` at `f`.
+fn hit(at: f32, f: f32, mat: Mat) -> [Voice; 2] {
+    // (partials, length, decay, loudness, pitch at the end against the start), then the click's
+    // (cutoff from, cutoff to, loudness).
+    let (partials, len, decay, amp, drop, click): (&'static [(f32, f32)], f32, f32, f32, f32, (f32, f32, f32)) = match mat {
+        Mat::Tick => (PURE, 0.03, 120.0, 0.18, 1.0, (6000.0, 3000.0, 0.1)),
+        Mat::Wood => (&[(1.0, 1.0), (2.76, 0.25)], 0.05, 80.0, 0.2, 0.96, (5000.0, 2500.0, 0.1)),
+        Mat::Hollow => (&[(1.0, 1.0), (1.5, 0.15), (3.0, 0.06)], 0.09, 55.0, 0.34, 0.85, (1800.0, 600.0, 0.14)),
+        Mat::Bar => (&[(1.0, 1.0), (3.99, 0.08)], 0.3, 22.0, 0.16, 1.0, (4000.0, 2000.0, 0.05)),
+        Mat::Glass => (&[(1.0, 1.0), (2.0, 0.05), (5.4, 0.12)], 0.25, 26.0, 0.13, 1.0, (9000.0, 5000.0, 0.06)),
+    };
+    let (c0, c1, camp) = click;
     [
-        Voice { attack: 0.001, ..v(at, f, 0.03, 120.0, 0.18) },
-        Voice { noise: true, f1: 3000.0, attack: 0.001, ..v(at, 6000.0, 0.012, 300.0, 0.1) },
+        Voice { attack: 0.001, partials, f1: f * drop, ..v(at, f, len, decay, amp) },
+        Voice { noise: true, f1: c1, attack: 0.001, ..v(at, c0, 0.012, 300.0, camp) },
     ]
 }
 
-/// Ticks at (start, pitch), in order.
-fn ticks(notes: &[(f32, f32)]) -> Vec<Voice> {
-    notes.iter().flat_map(|&(at, f)| tick(at, f)).collect()
+/// Hits at (start, pitch, material), in order.
+fn hits(notes: &[(f32, f32, Mat)]) -> Vec<Voice> {
+    notes.iter().flat_map(|&(at, f, m)| hit(at, f, m)).collect()
 }
 
 fn voices(sound: Sound) -> Vec<Voice> {
+    use Mat::*;
     use Sound::*;
     match sound {
-        // "Ba dink!": a tick, then one a fifth up.
-        NeedsMe => ticks(&[(0.0, 1174.7), (0.09, 1760.0)]),
-        // Up a fourth, then up again close behind: a question.
-        Waiting => ticks(&[(0.0, 1318.5), (0.07, 1760.0), (0.12, 1975.5)]),
-        // A C major chord, strummed, settling.
-        Finished => [523.3, 659.3, 784.0, 1046.5]
-            .iter()
-            .enumerate()
-            .map(|(i, &f)| Voice { attack: 0.01, ..v(i as f32 * 0.035, f, 0.9, 4.5, 0.16) })
-            .collect(),
-        // Falling a fifth, low.
-        Failed => ticks(&[(0.0, 880.0), (0.09, 587.3)]),
-        // A double tick; a minute out, two of them.
-        MeetingSoon => ticks(&[(0.0, 1568.0), (0.08, 1568.0)]),
-        MeetingNow => ticks(&[(0.0, 1568.0), (0.08, 1568.0), (0.28, 1568.0), (0.36, 1568.0)]),
-        // Three climbing, a little apart.
-        UpdateReady => ticks(&[(0.0, 1318.5), (0.07, 1760.0), (0.14, 2349.3)]),
-        // Two stepping up: locked in.
-        Committed => ticks(&[(0.0, 1568.0), (0.05, 2349.3)]),
-        // Three climbing fast: off it goes.
-        Pushed => ticks(&[(0.0, 1318.5), (0.04, 1760.0), (0.08, 2637.0)]),
-        Sent => ticks(&[(0.0, 1900.0)]),
-        Approve => ticks(&[(0.0, 2093.0)]),
-        Deny => ticks(&[(0.0, 1174.7)]),
-        Copy => ticks(&[(0.0, 2637.0)]),
-        // Two low and level: nuh-uh.
-        Error => ticks(&[(0.0, 523.3), (0.08, 523.3)]),
+        // "Ba dink!": a wooden knock, then a glassy tine a fifth and an octave up.
+        NeedsMe => hits(&[(0.0, 587.3, Wood), (0.09, 1760.0, Glass)]),
+        // Knock-knock on something hollow, the second higher: anyone there?
+        Waiting => hits(&[(0.0, 392.0, Hollow), (0.13, 523.3, Hollow)]),
+        // Marimba bars up a C major arpeggio: done, resolved.
+        Finished => hits(&[(0.0, 1046.5, Bar), (0.05, 1318.5, Bar), (0.1, 1568.0, Bar), (0.15, 2093.0, Bar)]),
+        // Marimba bars down a minor triad, unhurried.
+        Failed => hits(&[(0.0, 784.0, Bar), (0.1, 622.3, Bar), (0.2, 523.3, Bar)]),
+        // A clock's tick-tock in wood; a minute out, twice.
+        MeetingSoon => hits(&[(0.0, 1568.0, Wood), (0.16, 1174.7, Wood)]),
+        MeetingNow => hits(&[(0.0, 1568.0, Wood), (0.16, 1174.7, Wood), (0.32, 1568.0, Wood), (0.48, 1174.7, Wood)]),
+        // Two glassy tines, high: a little sparkle.
+        UpdateReady => hits(&[(0.0, 2093.0, Glass), (0.08, 2637.0, Glass)]),
+        // A block set down: a thud with a wooden knock on top.
+        Committed => hits(&[(0.0, 196.0, Hollow), (0.0, 1174.7, Wood)]),
+        // Three wood blocks climbing fast: off it goes.
+        Pushed => hits(&[(0.0, 880.0, Wood), (0.045, 1318.5, Wood), (0.09, 1975.5, Wood)]),
+        Sent => hits(&[(0.0, 1900.0, Tick)]),
+        // A quick wooden up-tap for yes, a hollow knock for no.
+        Approve => hits(&[(0.0, 1568.0, Wood), (0.035, 2093.0, Wood)]),
+        Deny => hits(&[(0.0, 330.0, Hollow)]),
+        // The smallest pip.
+        Copy => hits(&[(0.0, 3136.0, Tick)]),
+        // Two dead thuds, low and level: nuh-uh.
+        Error => hits(&[(0.0, 233.1, Hollow), (0.1, 233.1, Hollow)]),
     }
 }
 
