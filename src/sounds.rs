@@ -308,7 +308,12 @@ fn voices(sound: Sound) -> Vec<Voice> {
         Committed => hits(&[(0.0, 196.0, Hollow), (0.0, 1174.7, Wood)]),
         // Three wood blocks climbing fast: off it goes.
         Pushed => hits(&[(0.0, 880.0, Wood), (0.045, 1318.5, Wood), (0.09, 1975.5, Wood)]),
-        Sent => hits(&[(0.0, 1900.0, Tick)]),
+        // The tick on a little kick: a low sine dropping as it fades, for weight.
+        Sent => {
+            let mut v_ = hits(&[(0.0, 1900.0, Tick)]);
+            v_.push(Voice { attack: 0.001, f1: 110.0, ..v(0.0, 160.0, 0.07, 45.0, 0.32) });
+            v_
+        }
         // A quick wooden up-tap for yes, a hollow knock for no.
         Approve => hits(&[(0.0, 1568.0, Wood), (0.035, 2093.0, Wood)]),
         Deny => hits(&[(0.0, 330.0, Hollow)]),
