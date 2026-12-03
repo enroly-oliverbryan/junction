@@ -48,7 +48,7 @@ const THEME_ID: &str = "junction";
 
 /// Paints the session view in Junction's look, registered as an OpenCode theme laid over
 /// OpenCode's own: Dark with Junction's darker grounds (`dark_tokens`), and either with the
-/// accent picked (`accent_tokens`). Cheap to call every frame: it re-registers only when the look
+/// accent picked (`accent_tokens`), and the send button in the accent. Cheap to call every frame: it re-registers only when the look
 /// changes.
 pub fn sync_theme(look: &crate::theme::Look, k: &Kit) {
     use crate::theme::Look;
@@ -56,7 +56,9 @@ pub fn sync_theme(look: &crate::theme::Look, k: &Kit) {
     static LAST: Mutex<Option<Look>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_ref() != Some(look) {
-        let accent = if look.accent().is_some() { accent_tokens(k) } else { Default::default() };
+        let mut accent = if look.accent().is_some() { accent_tokens(k) } else { Default::default() };
+        // The composer's send button (and the dock's submit) in Junction's accent, picked or not.
+        accent.insert("background-bg-icon-button-contrast".into(), serde_json::Value::String(k.c.bg_accent.hex()));
         let mut dark = dark_tokens();
         dark.extend(accent.clone());
         session_view::themes::register(THEME_ID, "Junction", [accent, dark]);
