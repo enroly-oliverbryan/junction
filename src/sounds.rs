@@ -273,10 +273,10 @@ fn voices(sound: Sound) -> Vec<Voice> {
         Committed => hits(&[(0.0, 196.0, Hollow), (0.0, 1174.7, Wood)]),
         // Three wood blocks climbing fast: off it goes.
         Pushed => hits(&[(0.0, 880.0, Wood), (0.045, 1318.5, Wood), (0.09, 1975.5, Wood)]),
-        // The tick on a little kick: a low sine dropping as it fades, for weight.
+        // The tick on a light thump: a short sine dropping as it fades, for a little body.
         Sent => {
             let mut v_ = hits(&[(0.0, 1900.0, Tick)]);
-            v_.push(Voice { attack: 0.001, f1: 110.0, ..v(0.0, 160.0, 0.07, 45.0, 0.32) });
+            v_.push(Voice { attack: 0.001, f1: 180.0, ..v(0.0, 240.0, 0.05, 70.0, 0.16) });
             v_
         }
         // A quick wooden up-tap for yes, a hollow knock for no.
