@@ -243,72 +243,55 @@ struct Voice {
 }
 
 const PURE: &[(f32, f32)] = &[(1.0, 1.0)];
-const WARM: &[(f32, f32)] = &[(1.0, 1.0), (2.0, 0.25), (3.0, 0.08)];
-/// A struck bell's inharmonic partials.
-const BELL: &[(f32, f32)] = &[(1.0, 1.0), (2.76, 0.35), (5.4, 0.12), (0.5, 0.2)];
-const HOLLOW: &[(f32, f32)] = &[(1.0, 1.0), (3.0, 0.2), (5.0, 0.06)];
 
 fn v(at: f32, f0: f32, len: f32, decay: f32, amp: f32) -> Voice {
-    Voice { at, f0, f1: f0, len, decay, amp, partials: WARM, noise: false, attack: 0.004 }
+    Voice { at, f0, f1: f0, len, decay, amp, partials: PURE, noise: false, attack: 0.004 }
 }
 
-/// A soft square wave's odd harmonics: a chip-tune bleep without the harshness.
-const BLEEP: &[(f32, f32)] = &[(1.0, 1.0), (3.0, 0.3), (5.0, 0.12), (7.0, 0.05)];
-
-/// A short square-ish note, instant on and stopping clean: tactile, not ringing.
-fn bleep(at: f32, f: f32, len: f32) -> Voice {
-    Voice { partials: BLEEP, attack: 0.002, ..v(at, f, len, 12.0, 0.22) }
+/// Send's tick, the sound every other one but Run finished is made of: a 30 ms sine at `f`,
+/// instant on, with a 12 ms burst of filtered noise on its onset, like a key press.
+fn tick(at: f32, f: f32) -> [Voice; 2] {
+    [
+        Voice { attack: 0.001, ..v(at, f, 0.03, 120.0, 0.18) },
+        Voice { noise: true, f1: 3000.0, attack: 0.001, ..v(at, 6000.0, 0.012, 300.0, 0.1) },
+    ]
 }
 
-/// A key's tick under a bleep's onset.
-fn click(at: f32) -> Voice {
-    Voice { noise: true, f1: 3000.0, attack: 0.0005, ..v(at, 7000.0, 0.008, 400.0, 0.3) }
+/// Ticks at (start, pitch), in order.
+fn ticks(notes: &[(f32, f32)]) -> Vec<Voice> {
+    notes.iter().flat_map(|&(at, f)| tick(at, f)).collect()
 }
 
 fn voices(sound: Sound) -> Vec<Voice> {
     use Sound::*;
     match sound {
-        // A short G5, then a ringing E6.
-        NeedsMe => vec![v(0.0, 784.0, 0.09, 30.0, 0.35), v(0.11, 1318.5, 0.45, 9.0, 0.45)],
-        // E5, then B5 bending up: a question.
-        Waiting => vec![v(0.0, 659.3, 0.08, 25.0, 0.3), Voice { f1: 1046.5, ..v(0.1, 987.8, 0.3, 8.0, 0.35) }],
+        // "Ba dink!": a tick, then one a fifth up.
+        NeedsMe => ticks(&[(0.0, 1174.7), (0.09, 1760.0)]),
+        // Up a fourth, then up again close behind: a question.
+        Waiting => ticks(&[(0.0, 1318.5), (0.07, 1760.0), (0.12, 1975.5)]),
         // A C major chord, strummed, settling.
         Finished => [523.3, 659.3, 784.0, 1046.5]
             .iter()
             .enumerate()
-            .map(|(i, &f)| Voice { partials: PURE, attack: 0.01, ..v(i as f32 * 0.035, f, 0.9, 4.5, 0.16) })
+            .map(|(i, &f)| Voice { attack: 0.01, ..v(i as f32 * 0.035, f, 0.9, 4.5, 0.16) })
             .collect(),
-        // Two low notes falling, dull.
-        Failed => vec![
-            Voice { partials: HOLLOW, ..v(0.0, 293.7, 0.14, 14.0, 0.45) },
-            Voice { partials: HOLLOW, f1: 185.0, ..v(0.15, 220.0, 0.32, 9.0, 0.45) },
-        ],
-        MeetingSoon => vec![Voice { partials: BELL, ..v(0.0, 1046.5, 1.6, 2.6, 0.32) }],
-        MeetingNow => vec![Voice { partials: BELL, ..v(0.0, 1046.5, 0.9, 3.2, 0.32) }, Voice { partials: BELL, ..v(0.45, 1046.5, 1.6, 2.6, 0.32) }],
-        // A small high ding.
-        UpdateReady => vec![Voice { partials: BELL, ..v(0.0, 1568.0, 0.7, 6.0, 0.22) }],
-        // Two bleeps stepping up a fifth, on a click: done, locked in.
-        Committed => vec![
-            click(0.0),
-            bleep(0.0, 1046.5, 0.045),
-            bleep(0.06, 1568.0, 0.07),
-        ],
-        // Three bleeps climbing fast: off it goes.
-        Pushed => vec![
-            click(0.0),
-            bleep(0.0, 1046.5, 0.035),
-            bleep(0.045, 1318.5, 0.035),
-            bleep(0.09, 2093.0, 0.06),
-        ],
-        Sent => vec![
-            Voice { partials: PURE, attack: 0.001, ..v(0.0, 1900.0, 0.03, 120.0, 0.18) },
-            Voice { noise: true, f1: 3000.0, attack: 0.001, ..v(0.0, 6000.0, 0.012, 300.0, 0.1) },
-        ],
-        Approve => vec![Voice { partials: PURE, attack: 0.001, ..v(0.0, 1500.0, 0.035, 90.0, 0.28) }],
-        Deny => vec![Voice { partials: PURE, attack: 0.001, ..v(0.0, 900.0, 0.04, 80.0, 0.3) }],
-        Copy => vec![Voice { partials: PURE, attack: 0.001, ..v(0.0, 3000.0, 0.018, 200.0, 0.15) }],
-        // A muted bonk, sagging.
-        Error => vec![Voice { partials: HOLLOW, f1: 160.0, ..v(0.0, 220.0, 0.2, 14.0, 0.5) }],
+        // Falling a fifth, low.
+        Failed => ticks(&[(0.0, 880.0), (0.09, 587.3)]),
+        // A double tick; a minute out, two of them.
+        MeetingSoon => ticks(&[(0.0, 1568.0), (0.08, 1568.0)]),
+        MeetingNow => ticks(&[(0.0, 1568.0), (0.08, 1568.0), (0.28, 1568.0), (0.36, 1568.0)]),
+        // Three climbing, a little apart.
+        UpdateReady => ticks(&[(0.0, 1318.5), (0.07, 1760.0), (0.14, 2349.3)]),
+        // Two stepping up: locked in.
+        Committed => ticks(&[(0.0, 1568.0), (0.05, 2349.3)]),
+        // Three climbing fast: off it goes.
+        Pushed => ticks(&[(0.0, 1318.5), (0.04, 1760.0), (0.08, 2637.0)]),
+        Sent => ticks(&[(0.0, 1900.0)]),
+        Approve => ticks(&[(0.0, 2093.0)]),
+        Deny => ticks(&[(0.0, 1174.7)]),
+        Copy => ticks(&[(0.0, 2637.0)]),
+        // Two low and level: nuh-uh.
+        Error => ticks(&[(0.0, 523.3), (0.08, 523.3)]),
     }
 }
 
