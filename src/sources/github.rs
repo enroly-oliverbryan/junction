@@ -16,7 +16,7 @@ const MERGED_DAYS: i64 = 14;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Pull request fields every search needs.
-const FIELDS: &str = "number title url isDraft merged updatedAt headRefName baseRefName mergeable reviewDecision
+const FIELDS: &str = "number title body url isDraft merged updatedAt headRefName baseRefName mergeable reviewDecision
   latestOpinionatedReviews(first: 30) { nodes { state } }
   author { login }
   repository { nameWithOwner defaultBranchRef { name } }";
@@ -356,6 +356,22 @@ pub fn parse(data: &Value, account: &str, project: &str) -> Vec<PullRequest> {
     by_id.into_values().collect()
 }
 
+/// The body's `Ticket: ENROLY-1` lines (the PR template's; `Tickets:`, list markers and bold
+/// allowed), the text after the colon. Only these count: keys elsewhere in a body are often
+/// related tickets, not ones the pull request does.
+fn ticket_lines(body: &str) -> impl Iterator<Item = &str> {
+    body.lines().filter_map(|line| {
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || "-*+>#_".contains(c));
+        let label = line.get(..6)?;
+        if !label.eq_ignore_ascii_case("ticket") {
+            return None;
+        }
+        let rest = line[6..].strip_prefix(['s', 'S']).unwrap_or(&line[6..]);
+        let rest = rest.trim_start_matches(['*', '_']);
+        rest.strip_prefix(':').map(|r| r.trim_start_matches(['*', '_']))
+    })
+}
+
 fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
     let repo = n["repository"]["nameWithOwner"].as_str()?.to_string();
     let number = n["number"].as_u64()?;
@@ -378,8 +394,9 @@ fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
         Some("REVIEW_REQUIRED") => Review::Required,
         _ => Review::None,
     };
+    let body = n["body"].as_str().unwrap_or_default();
     let mut keys = ticket_keys(&title, project);
-    for k in ticket_keys(&branch, project) {
+    for k in ticket_keys(&branch, project).into_iter().chain(ticket_lines(body).flat_map(|l| ticket_keys(l, project))) {
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -505,6 +522,18 @@ mod tests {
         let theirs = &prs[1];
         assert!(!theirs.mine);
         assert!(theirs.review_requested, "requested survives being seen again under reviewed");
+    }
+
+    #[test]
+    fn reads_keys_from_the_bodys_ticket_lines() {
+        let mut n = node(4, "ENROLY-6980|6774: summary fields", "enroly-oliverbryan", "SUCCESS");
+        n["headRefName"] = json!("feature/oliver7");
+        n["body"] = json!(
+            "## MANDATORY SECTION\n\nTicket: [ENROLY-6980](https://x/browse/ENROLY-6980)\nTicket: [ENROLY-6774](https://x/browse/ENROLY-6774)\n\
+             - **Tickets:** ENROLY-5, enroly-6\n\nFollows on from ENROLY-1.\nTicketing: ENROLY-2\n[ENROLY-3]: https://x/browse/ENROLY-3"
+        );
+        let pr = &parse(&json!({"mine": {"nodes": [n]}}), "enroly-oliverbryan", "ENROLY")[0];
+        assert_eq!(pr.ticket_keys, ["ENROLY-6980", "ENROLY-6774", "ENROLY-5", "ENROLY-6"]);
     }
 
     #[test]
