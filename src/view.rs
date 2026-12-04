@@ -3,10 +3,10 @@
 //! corner, and a detail pane that slides in for the selected ticket.
 //! Under `rune dev`, edits to function bodies in this file patch live without restarting.
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::{Local, TimeZone};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Markdown, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -57,6 +57,13 @@ static LAYOUT_LIST: Icon = Icon {
     name: "junction-layout-list",
     view: 16.0,
     body: r#"<path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+};
+
+/// Jira's mark, in Jira's blue: the ticket detail's Open in Jira.
+static JIRA_MARK: Icon = Icon {
+    name: "junction-jira-mark",
+    view: 24.0,
+    body: r##"<path d="M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005zm5.723-5.756H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001zM23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z" fill="#2684FF"/>"##,
 };
 
 /// Jira's issue type icons: a coloured tile with a white glyph, in Jira's own colours.
@@ -1169,13 +1176,6 @@ fn field(label: &str, value: String, k: &Kit) -> El {
         .child(text(value).font(k.ty.ui).color(k.c.text_base).wrap())
 }
 
-fn type_field(issue_type: Option<&str>, k: &Kit) -> El {
-    let Some(ty) = issue_type else { return field("Type", "-".into(), k) };
-    col().gap(2.0).child(text("Type").font(k.ty.small).color(k.c.text_faint)).child(
-        row().center_y().gap(6.0).child(type_icon(ty, 16.0)).child(text(ty.to_owned()).font(k.ty.ui).color(k.c.text_base)),
-    )
-}
-
 fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
     let mut head = row().w_full().center_y().gap(8.0).child(text(title).font(k.ty.ui_medium).color(k.c.text_muted));
     if flagged {
@@ -1234,11 +1234,17 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
         .child(detail_head(t.key.clone(), t.flagged, k))
         .child(text(t.summary.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
         .child(field("Status", t.status.clone(), k))
-        .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k))
-        .child(type_field(t.issue_type.as_deref(), k))
-        .child(field("Priority", t.priority.clone().unwrap_or_else(|| "-".into()), k))
-        .child(field("Updated", t.updated.as_deref().map(|u| relative(u, s.now)).unwrap_or_else(|| "-".into()), k));
-    let mut actions = row().gap(8.0).child(open_button("Open in Jira", &t.url, "open-in-jira", k));
+        .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k));
+    // Ghost with a ring: an icon button as an Outline button looks, to sit beside Start session.
+    let jira = IconButton::new(&JIRA_MARK)
+        .variant(IconButtonVariant::Ghost)
+        .label("Open in Jira")
+        .help("Open in Jira")
+        .on_press_tx(opens(t.url.clone()))
+        .build(k)
+        .border(1.0, c.border_muted)
+        .key("open-in-jira");
+    let mut actions = row().center_y().gap(8.0).child(jira);
     if s.settings.opencode {
         actions = actions.child(crate::agent::start_button(&t.key, k));
     }
@@ -1252,17 +1258,6 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
     }
     if !prs.is_empty() {
         pane = pane.child(detail_prs(&prs, k));
-    }
-    if let Some(md) = &t.description {
-        let body = Markdown::new(md.as_str())
-            .wrap_anywhere(true)
-            .on_link_tx(|_: &mut State, url, tx| {
-                let _ = tx.open_url(url);
-            })
-            .build(k);
-        pane = pane.child(
-            col().key("description").w_full().gap(8.0).child(text("Description").font(k.ty.small).color(c.text_faint)).child(body),
-        );
     }
     pane
 }
@@ -1300,18 +1295,6 @@ fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
     list
 }
 
-/// How long ago `rfc3339` was, from `now` (Unix seconds).
-fn relative(rfc3339: &str, now: i64) -> String {
-    let Ok(t) = DateTime::parse_from_rfc3339(rfc3339) else { return rfc3339.to_string() };
-    let mins = (now - t.with_timezone(&Utc).timestamp()) / 60;
-    match mins {
-        m if m < 1 => "just now".into(),
-        m if m < 60 => format!("{m}m ago"),
-        m if m < 60 * 24 => format!("{}h ago", m / 60),
-        m => format!("{}d ago", m / (60 * 24)),
-    }
-}
-
 /// Sample tickets for headless scenes and tests.
 pub fn fixtures() -> Vec<Ticket> {
     let t = |key: &str, summary: &str, status: &str, cat: &str, kind: &str, flagged: bool| Ticket {
@@ -1336,16 +1319,7 @@ pub fn fixtures() -> Vec<Ticket> {
         t("LUM-882", "Document the timezone precedence rules", "Awaiting discovery", "To Do", "Task", false),
         t("LUM-248", "Send booking reminders 24 hours ahead instead of 48", "In Progress", "In Progress", "Story", false),
         t("LUM-880", "Invoice preview renders blank for multi-room bookings", "In Progress", "In Progress", "Bug", true),
-        Ticket {
-            description: Some(
-                "### User story\n\nAs a venue admin, I want archived tags kept out of **bulk apply** so I don't tag \
-                 guests with retired tags.\n\n### Functional requirements\n\n1. Hide archived tags in the bulk-apply \
-                 menu\n2. Keep them visible in the tag catalog, see [LUM-190](https://lumen.atlassian.net/browse/LUM-190)\n\n\
-                 | Tag | Archived | In menu |\n| --- | --- | --- |\n| `VIP` | No | Yes |\n| `Summer 2025` | Yes | No |"
-                    .into(),
-            ),
-            ..t("LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false)
-        },
+        t("LUM-268", "Tag catalog: hide archived tags from the bulk-apply menu", "Code Review", "In Progress", "Story", false),
         t("LUM-871", "CSV export misses the cancellation date column", "Awaiting Testing", "In Progress", "Bug", false),
         t("LUM-190", "Confirmation emails respect the venue's locale", "Awaiting Release", "In Progress", "Story", false),
         involved,
