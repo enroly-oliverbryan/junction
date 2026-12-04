@@ -66,6 +66,13 @@ static JIRA_MARK: Icon = Icon {
     body: r##"<path d="M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005zm5.723-5.756H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001zM23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z" fill="#2684FF"/>"##,
 };
 
+/// Enroly's logomark (enroly.com's), in its own colours: a feature env's Open.
+static ENROLY_MARK: Icon = Icon {
+    name: "junction-enroly-mark",
+    view: 1920.0,
+    body: r##"<path fill="#014" d="M0 576C0 192 192 0 576 0h768c384 0 576 192 576 576v768c0 384-192 576-576 576H576c-384 0-576-192-576-576V576Z"/><path fill="#0AF" fill-rule="evenodd" d="M320 960c0-371.2 268.8-640 640-640s640 268.8 640 640h-320c0-185.6-134.4-320-320-320S640 774.4 640 960s134.4 320 320 320v320c-371.2 0-640-268.8-640-640Z" clip-rule="evenodd"/><path fill="#fff" fill-rule="evenodd" d="M960 640c-185.6 0-320 134.4-320 320h640c0-185.6-134.4-320-320-320Z" clip-rule="evenodd"/><path fill="#FB0" fill-rule="evenodd" d="M1360 1120c-139.2 0-240 100.8-240 240s100.8 240 240 240h240v-240c0-139.2-100.8-240-240-240Z" clip-rule="evenodd"/>"##,
+};
+
 /// Jira's issue type icons: a coloured tile with a white glyph, in Jira's own colours.
 static TYPE_EPIC: Icon = Icon {
     name: "junction-type-epic",
@@ -190,15 +197,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(w) = widget(s, &sessions, &k) {
         area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
     }
-    let mut main = row().w_full().h_full().fill(c.bg_base).child(area);
-    // The OpenCode chat sits between the board and the ticket's detail, resized from its left
-    // edge. (A nested `SplitView` would reserve a toolbar row it has no toolbar for.)
-    if s.settings.opencode {
-        main = main.child(chat_column(s, &k, cx.is_reduced_motion(), &mut layer));
-    }
+    let main = row().w_full().h_full().fill(c.bg_base).child(area);
 
+    // The side pane: the ticket's detail with its session's chat under it, or a standalone
+    // session's chat alone.
     let inspector = match s.selection() {
-        Some(t) => ticket_detail(s, t, &k),
+        Some(t) => ticket_detail(s, t, &k, &mut layer),
+        None if s.pane_chat().is_some() => {
+            col().key("detail-chat").w_full().h_full().fill(crate::chat::palette(&k).bg_base).child(crate::chat::chat_pane(s, &k, false, &mut layer))
+        }
         None => col().key("detail-empty"),
     };
 
@@ -216,63 +223,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     layer.extend(crate::chat::overlays(s, &k, cx));
     rune_kit::root(shell, layer)
 }
-
-/// The chat pane: a slot whose width springs between 0 and the pane's as it opens and closes,
-/// as `SplitView`'s panes do, its contents kept at the pane's width (clipped) so they don't
-/// reflow on the way. A grip on its left edge resizes it: dragging left widens it, below half its
-/// minimum closes it, and the width is saved when the drag ends.
-fn chat_column(s: &State, k: &Kit, reduced: bool, layer: &mut Vec<El>) -> El {
-    let pane = &s.agents.live.pane;
-    let open = pane.is_open();
-    let spring = if reduced { rune::Spring::NONE } else { rune_kit::shell::PaneMotion::new().spring_for(k, pane.width()) };
-    let body = col()
-        .key("chat-body")
-        .w(pane.width())
-        .h_full()
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .fill(crate::chat::palette(k).bg_base)
-        .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-        .child(crate::chat::chat_pane(s, k, layer));
-    let mut slot = el().key("chat-column").role("region").label("Chat").w(if open { pane.width() } else { 0.0 }).h_full().motion(spring).clip_soft(0.0).child(body);
-    if !open {
-        return slot.a11y_hidden();
-    }
-    let grip = el()
-        .key("chat-grip")
-        .role("separator")
-        .label("Resize chat")
-        .range_value(f64::from(pane.width()), f64::from(pane.min_width()), f64::from(pane.max_width()))
-        .w(6.0)
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .cursor(rune::Cursor::ResizeColumn)
-        .fill(Color::TRANSPARENT)
-        .on_drag(|s: &mut State, d: &mut rune::Drag, tx: &mut rune::Tx| {
-            let p = &mut s.agents.live.pane;
-            match d.phase {
-                rune::Phase::Down => d.data = p.width(),
-                rune::Phase::Move => {
-                    p.drag_to(d.data - d.dx);
-                    tx.instant();
-                }
-                rune::Phase::Up => s.save_chat_width(),
-            }
-        })
-        .on_double_press(|s: &mut State| {
-            s.agents.live.pane.reset_width();
-            s.save_chat_width();
-        })
-        // From the keyboard too: arrows step the width, Page Up and Down ten steps.
-        .on_step(|s: &mut State, steps, _| {
-            let p = &mut s.agents.live.pane;
-            p.set_width(p.width() + steps as f32 * CHAT_STEP);
-            s.save_chat_width();
-        });
-    slot = slot.child(grip);
-    slot
-}
-
-/// Points one arrow key on the chat's grip widens or narrows it by.
-const CHAT_STEP: f32 = 20.0;
 
 /// `k` for the shell around the panes: `SplitView` outlines the main pane in `border_muted`
 /// (and uses the token nowhere else), so a transparent one leaves the pane unoutlined. The
@@ -494,18 +444,11 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .child(text(sess.state.label()).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
-/// Opens the session's chat, and its ticket's detail when the ticket is on the board. A
-/// standalone session has no ticket, so it closes the detail.
+/// Opens the session's chat in the side pane, under its ticket's detail when the ticket is on
+/// the board.
 fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
-    let (id, key) = (sess.id.clone(), sess.ticket_key.clone());
-    move |s: &mut State| {
-        match key.as_deref() {
-            None => s.inspector.set_open(false),
-            Some(key) if s.tickets.iter().any(|t| t.key == key) && !s.shows_selected(key) => s.select(key),
-            Some(_) => {}
-        }
-        s.open_chat(&id);
-    }
+    let id = sess.id.clone();
+    move |s: &mut State| s.open_chat(&id)
 }
 
 /// Today's agenda: setup or errors, the next meeting with its countdown and Join, then the day.
@@ -1092,20 +1035,30 @@ fn env_badge(env: String, k: &Kit) -> El {
     el().px(5.0).py(1.0).radius(4.0).border(1.0, k.c.border_muted).child(text(env).font(k.ty.small).color(k.c.text_muted))
 }
 
-/// "Feature env" with a button per env that opens its admin site.
-fn feature_env_links(s: &State, envs: &[String], k: &Kit) -> Option<El> {
-    if envs.is_empty() {
-        return None;
-    }
-    let mut buttons = row().w_full().flex_wrap().gap(6.0);
-    for env in envs {
-        let url = feature_env_url(env);
-        let open = open_button(&format!("Open {env}"), &url, &format!("open-env-{env}"), k);
-        let copy = copy_button(s, &format!("copy-env-{env}"), &format!("Copy {env}'s admin URL"), url, k);
-        buttons = buttons.child(row().center_y().gap(2.0).child(open).child(copy));
-    }
-    let label = if envs.len() == 1 { "Feature env" } else { "Feature envs" };
-    Some(col().gap(6.0).child(text(label).font(k.ty.small).color(k.c.text_faint)).child(buttons))
+/// A button per feature env, Enroly's mark, that opens its admin site (named on hover), with a
+/// copy of its URL beside it.
+fn feature_env_links(s: &State, envs: &[String], k: &Kit) -> Vec<El> {
+    envs.iter()
+        .map(|env| {
+            let url = feature_env_url(env);
+            let open = outline_icon_link(&ENROLY_MARK, &format!("Open {env}"), &url, &format!("open-env-{env}"), k);
+            let copy = copy_button(s, &format!("copy-env-{env}"), &format!("Copy {env}'s admin URL"), url, k);
+            row().center_y().gap(2.0).child(open).child(copy)
+        })
+        .collect()
+}
+
+/// An icon button that opens `url`, outlined as an Outline text button is (Ghost with a ring),
+/// so it sits beside one. `label` is its name and tooltip.
+fn outline_icon_link(i: &'static Icon, label: &str, url: &str, key: &str, k: &Kit) -> El {
+    IconButton::new(i)
+        .variant(IconButtonVariant::Ghost)
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .on_press_tx(opens(url.to_owned()))
+        .build(k)
+        .border(1.0, k.c.border_muted)
+        .key(key.to_owned())
 }
 
 /// CI dot, review decision, and conflicts / draft / merged, on one line.
@@ -1184,7 +1137,7 @@ fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
     let close = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Close details")
-        .on_press(|s: &mut State| s.inspector.set_open(false))
+        .on_press(|s: &mut State| s.close_chat())
         .build(k)
         .key("close-detail");
     head.child(el().grow(1.0)).child(close)
@@ -1222,50 +1175,71 @@ pub(crate) fn opens(url: String) -> impl Fn(&mut State, &mut rune::Tx) + 'static
     }
 }
 
-fn ticket_detail(s: &State, t: &Ticket, k: &Kit) -> El {
+/// The side pane on a ticket: its detail, then its sessions' tabs and the shown one's chat
+/// filling the rest down to the window's bottom. The detail scrolls when the chat would get less
+/// than `CHAT_MIN_H`.
+fn ticket_detail(s: &State, t: &Ticket, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut pane = col().key("detail").w_full().h_full().child(ticket_info(s, t, k));
+    if !s.settings.opencode {
+        return pane;
+    }
+    if let Some(tabs) = crate::agent::tabs(s, &t.key, k) {
+        pane = pane.child(tabs);
+    }
+    if s.pane_chat().is_some() {
+        pane = pane.child(
+            col()
+                .key("detail-chat")
+                .w_full()
+                .grow(1.0)
+                .min_h(CHAT_MIN_H)
+                .fill(crate::chat::palette(k).bg_base)
+                .child(crate::chat::chat_pane(s, k, true, layer)),
+        );
+    }
+    pane
+}
+
+/// The least height the chat under a ticket's detail keeps.
+const CHAT_MIN_H: f32 = 320.0;
+
+/// The ticket's own part of the side pane: key, summary, status and assignee, its actions,
+/// feature envs and pull requests.
+fn ticket_info(s: &State, t: &Ticket, k: &Kit) -> El {
     let c = &k.c;
-    let mut pane = col()
-        .key("detail")
+    let pane = col()
+        .key("detail-info")
         .w_full()
-        .h_full()
+        .shrink()
+        .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .padding(16.0)
-        .gap(16.0)
+        .pb(12.0)
+        .gap(14.0)
         .child(detail_head(t.key.clone(), t.flagged, k))
-        .child(text(t.summary.clone()).font(k.ty.body_medium).color(c.text_base).wrap())
+        .child(text(t.summary.clone()).font(k.ty.body_medium).color(c.text_base).wrap());
+    let fields = row()
+        .gap(32.0)
         .child(field("Status", t.status.clone(), k))
         .child(field("Assignee", t.assignee.clone().unwrap_or_else(|| "Unassigned".into()), k));
-    // Ghost with a ring: an icon button as an Outline button looks, to sit beside Start session.
-    let jira = IconButton::new(&JIRA_MARK)
-        .variant(IconButtonVariant::Ghost)
-        .label("Open in Jira")
-        .help("Open in Jira")
-        .on_press_tx(opens(t.url.clone()))
-        .build(k)
-        .border(1.0, c.border_muted)
-        .key("open-in-jira");
-    let mut actions = row().center_y().gap(8.0).child(jira);
+    let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
+    let mut actions = row().center_y().flex_wrap().gap(8.0).child(outline_icon_link(&JIRA_MARK, "Open in Jira", &t.url, "open-in-jira", k));
     if s.settings.opencode {
         actions = actions.child(crate::agent::start_button(&t.key, k));
     }
-    pane = pane.child(actions);
-    let prs: Vec<&PullRequest> = s.prs.iter().filter(|p| p.ticket_keys.contains(&t.key)).collect();
-    if let Some(envs) = feature_env_links(s, &feature_envs(prs.iter().copied()), k) {
-        pane = pane.child(envs);
-    }
-    if let Some(agents) = crate::agent::sessions(s, &t.key, k) {
-        pane = pane.child(agents);
-    }
+    actions = actions.children(feature_env_links(s, &feature_envs(prs.iter().copied()), k));
+    // Status, assignee and actions on the left; the pull requests take the room to their right.
+    let mut summary = row().w_full().items_start().gap(24.0).child(col().gap(14.0).child(fields).child(actions));
     if !prs.is_empty() {
-        pane = pane.child(detail_prs(&prs, k));
+        summary = summary.child(detail_prs(&prs, k).grow(1.0).shrink().w(0.0));
     }
-    pane
+    pane.child(summary)
 }
 
 /// The ticket's pull requests in its detail: a row each that opens it on GitHub.
 fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
     let c = &k.c;
-    let mut list = col().w_full().gap(8.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint).role("heading"));
+    let mut list = col().gap(6.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint).role("heading"));
     for pr in prs {
         let url = pr.url.clone();
         let info = col()
