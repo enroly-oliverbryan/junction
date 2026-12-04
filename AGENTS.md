@@ -11,7 +11,7 @@ Junction is a desktop application that brings together:
 
 Layout:
 
-- `src/` - the app crate (single crate, Rune pinned to `0fe180b`)
+- `src/` - the app crate (single crate, Rune pinned to `e04d8e9`)
   - `main.rs` - `State`, app wiring (one window), the keys the board takes (arrows walk the cards, Escape closes the detail)
   - `shortcuts.rs` - the Shortcuts dialog (⌘/, Help > Keyboard Shortcuts): every shortcut Junction takes, grouped General, Board, Chat and Composer. The chat's labels come from opencode-ui's keymap (`Bind`), the app's own are `rune::Keybind` chords, all drawn as opencode-ui's keycap chips. Add a row when adding a shortcut
   - `scenes.rs` - headless scenes and their fixtures, listed in `scenes::ALL` (`board`, `board-list`, `detail`, `detail-list`, `detail-env`, `light`, `accent`, `board-loading`, `others`, `meeting-now`, `calendar-sign-in`, `sign-in`, `setup`, `setup-opencode-update`, `settings`, `settings-models`, `shortcuts`, `usage`, `update-available`, `update-building`, `update-ready`, `update-failed`, `update-done`, `connections`, `opencode-down`, `start-agent`, `start-agent-models`, `new-session`, `start-agent-empty`, `start-agent-existing`, `agents`, `agent-live`, `agent-chat`, `agent-standalone`, `agent-pushed`, `agent-disconnect`, `agent-accent`, `agent-suggestion`, `agent-commits`, `agent-commit`, `agent-pr`, `agent-pr-open`, `agent-todos`, `agent-find`, `agent-reverted`, `agent-jump`, `agent-mentions`, `agent-commands`, `agent-question`, `agent-model`)
