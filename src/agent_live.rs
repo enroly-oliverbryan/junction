@@ -518,7 +518,7 @@ mod tests {
     fn a_suggestion_shows_in_the_empty_box_for_its_own_run_only() {
         let mut s = crate::init();
         crate::scene_agent_suggestion(&mut s);
-        let text = "Add a test that archived tags stay out of the bulk-apply menu";
+        let text = "Add a test that archived tags stay out of the bulk-apply menu, and one that restoring a tag brings it back";
         assert_eq!(s.prompt_suggestion(), Some(text));
 
         s.agents.live.composer = TextEdit::new("I");
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn tab_or_right_takes_the_suggestion_and_escape_dismisses_it() {
-        let text = "Add a test that archived tags stay out of the bulk-apply menu";
+        let text = "Add a test that archived tags stay out of the bulk-apply menu, and one that restoring a tag brings it back";
         for k in [rune::Key::Tab, rune::Key::Right] {
             let mut s = crate::init();
             crate::scene_agent_suggestion(&mut s);

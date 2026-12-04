@@ -29,6 +29,7 @@ pub const ALL: &[Scene] = &[
     ("settings-models", scene_settings_models),
     ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
+    ("context", scene_context),
     ("update-available", scene_update_available),
     ("update-building", scene_update_building),
     ("update-ready", scene_update_ready),
@@ -238,6 +239,17 @@ pub(crate) fn scene_usage(s: &mut State) {
     scene_agent_chat(s);
     s.settings.usage = vec![sources::usage::Provider::Claude, sources::usage::Provider::Codex];
     s.usage.reads = usage::fixture(s.now * 1000);
+    s.usage.open = true;
+}
+
+/// The context popover open over an idle session's context indicator, no plan limits read:
+/// its tokens and Compact.
+pub(crate) fn scene_context(s: &mut State) {
+    scene_agent_live(s);
+    let l = &mut s.agents.live.sessions[0];
+    l.state = model::SessionState::Idle;
+    l.pending.clear();
+    s.settings.usage.clear();
     s.usage.open = true;
 }
 
@@ -689,7 +701,7 @@ pub(crate) fn scene_agent_suggestion(s: &mut State) {
     l.idle = Some(idle);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
-    s.agents.live.suggestions.insert("ses_2".into(), (idle, "Add a test that archived tags stay out of the bulk-apply menu".into()));
+    s.agents.live.suggestions.insert("ses_2".into(), (idle, "Add a test that archived tags stay out of the bulk-apply menu, and one that restoring a tag brings it back".into()));
 }
 
 /// The running agent's plan: its pill over the composer, its list open.
@@ -782,10 +794,12 @@ pub(crate) fn scene_agent_mentions(s: &mut State) {
 pub(crate) fn scene_agent_commands(s: &mut State) {
     scene_agent_suggestion(s);
     s.agents.live.suggestions.clear();
-    s.agents.live.menus.slash.commands = ["init", "review", "goal", "automation"]
-        .iter()
-        .map(|n| opencode_feature_composer_input::slash::Command { name: (*n).into(), description: format!("The {n} command") })
-        .collect();
+    s.agents.live.menus.slash.load_fixture(
+        ["init", "review", "goal", "automation"]
+            .iter()
+            .map(|n| opencode_feature_composer_input::slash::Command { name: (*n).into(), description: format!("The {n} command") })
+            .collect(),
+    );
     s.agents.live.composer = rune::TextEdit::new("/");
     s.agents.live.composer.focused = true;
     s.menus_input(&mut rune::Tx::default());

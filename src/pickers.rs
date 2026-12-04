@@ -31,7 +31,7 @@ impl PickerHost for State {
     fn picker_running(&self) -> Option<Selection> {
         let live = &self.agents.live;
         let l = live.get(live.focused.as_deref()?)?;
-        let agent = live.pickers.effective_agent(&l.agent).to_owned();
+        let agent = live.pickers.effective_agent(&l.agent, self.picker_show_agent()).to_owned();
         Some(Selection { model: l.model.clone().unwrap_or_default(), agent, effort: Effort::Chosen })
     }
     fn picker_fallback_model(&self) -> Option<ModelRef> {
@@ -118,11 +118,12 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 /// The sessions' latest: a pick a session now runs with is done, so it follows changes made
 /// elsewhere (Desktop's `selected_landed`).
 pub fn settle(s: &mut State) {
+    let show_agent = s.picker_show_agent();
     let live = &mut s.agents.live;
     for l in &live.sessions {
         let Some(model) = &l.model else { continue };
         let pk = &live.pickers;
-        let landed = pk.selections.get(&l.id).is_some_and(|held| held.agent == pk.effective_agent(&l.agent) && held.model == *model);
+        let landed = pk.selections.get(&l.id).is_some_and(|held| held.agent == pk.effective_agent(&l.agent, show_agent) && held.model == *model);
         if landed {
             live.pickers.selections.remove(&l.id);
         }
