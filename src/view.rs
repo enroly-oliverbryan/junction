@@ -204,7 +204,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let inspector = match s.selection() {
         Some(t) => ticket_detail(s, t, &k, &mut layer),
         None if s.pane_chat().is_some() => {
-            col().key("detail-chat").w_full().h_full().fill(crate::chat::palette(&k).bg_base).child(crate::chat::chat_pane(s, &k, false, &mut layer))
+            let chat = chat_card(col().key("detail-chat").grow(1.0).min_h(0.0), [k.radius.lg; 4], &k);
+            col().w_full().h_full().child(chat.child(crate::chat::chat_pane(s, &k, false, &mut layer)))
         }
         None => col().key("detail-empty"),
     };
@@ -728,7 +729,7 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
 
 /// The window's frame around the board's panel (`SplitView::frame_inset`). An open detail pane
 /// takes the frame's right edge into its width, so the panel narrows by its width less this.
-const FRAME_INSET: f32 = 8.0;
+pub(crate) const FRAME_INSET: f32 = 8.0;
 
 /// `k` for a segmented control of icons alone: each segment's side padding takes its 14pt icon
 /// to the control's height, so the segments are squares.
@@ -1187,17 +1188,20 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit, layer: &mut Vec<El>) -> El {
         pane = pane.child(tabs);
     }
     if s.pane_chat().is_some() {
-        pane = pane.child(
-            col()
-                .key("detail-chat")
-                .w_full()
-                .grow(1.0)
-                .min_h(CHAT_MIN_H)
-                .fill(crate::chat::palette(k).bg_base)
-                .child(crate::chat::chat_pane(s, k, true, layer)),
-        );
+        // Square on top, where the session tabs' strip meets it.
+        let r = k.radius.lg;
+        let chat = chat_card(col().key("detail-chat").grow(1.0).min_h(CHAT_MIN_H), [0.0, 0.0, r, r], k);
+        pane = pane.child(chat.child(crate::chat::chat_pane(s, k, true, layer)));
     }
     pane
+}
+
+/// The side pane's chat as a card in the window's frame, as the board's panel is: inset by
+/// `FRAME_INSET` from the board, the window's edges and its bottom, in the chat's ground. Flush,
+/// the board's rounded corners left notches against it. `corners` are top-left, top-right,
+/// bottom-right, bottom-left.
+fn chat_card(chat: El, corners: [f32; 4], k: &Kit) -> El {
+    chat.self_stretch().min_w(0.0).mx(FRAME_INSET).mb(FRAME_INSET).fill(crate::chat::palette(k).bg_base).corners(corners).clip_corners(corners)
 }
 
 /// The least height the chat under a ticket's detail keeps.

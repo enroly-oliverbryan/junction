@@ -412,15 +412,18 @@ pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
     }
     let shown = s.pane_chat().map(|a| a.id.as_str());
     // The strip's bottom edge is the chat's top: the shown tab, in the chat's ground and open at
-    // its bottom, covers that line so it joins the chat below.
+    // its bottom, covers that line so it joins the chat below. Inset as the chat's card is
+    // (`view::chat_card`), so the line is the card's top edge.
     let mut strip = row()
         .key("session-tabs")
         .role("tablist")
         .label("Sessions")
-        .w_full()
+        .self_stretch()
+        .min_w(0.0)
+        .mx(crate::view::FRAME_INSET)
         .items_end()
         .gap(2.0)
-        .px(12.0)
+        .px(4.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
     for sess in mine {
         strip = strip.child(tab(s, sess, shown == Some(sess.id.as_str()), k));
