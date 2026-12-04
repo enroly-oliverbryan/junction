@@ -428,7 +428,12 @@ fn build_section(s: &State, b: &Build, k: &Kit) -> El {
         Phase::Failed(e) => {
             let origin = b.origin.clone();
             sec = sec
-                .child(text(e.clone()).font(rune::TextStyle { size: 11.0, line_height: 16.0, ..k.ty.mono }).color(red(k)).wrap().selectable(true).selection_color(k.selection()).max_h(160.0))
+                // Scrolled in its 160pt: a capped text alone overflows onto the buttons.
+                .child(
+                    col().key("update-error").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(
+                        text(e.clone()).font(rune::TextStyle { size: 11.0, line_height: 16.0, ..k.ty.mono }).color(red(k)).wrap().selectable(true).selection_color(k.selection()),
+                    ),
+                )
                 .child(
                     row()
                         .gap(8.0)
