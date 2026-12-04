@@ -389,7 +389,7 @@ pub fn sessions(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
     if mine.is_empty() && starting.is_empty() && failed.is_none() {
         return None;
     }
-    let mut list = col().key("agent-sessions").w_full().gap(8.0).child(text("Agents").font(k.ty.small).color(c.text_faint));
+    let mut list = col().key("agent-sessions").w_full().gap(8.0).child(text("Sessions").font(k.ty.small).color(c.text_faint).role("heading"));
     for label in starting {
         list = list.child(
             card(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(text(format!("Starting in {label}")).font(k.ty.ui).color(c.text_muted)), k),
@@ -408,14 +408,30 @@ fn card(body: El, k: &Kit) -> El {
     col().w_full().padding(8.0).gap(6.0).radius(k.radius.sm).border(1.0, k.c.border_muted).child(body)
 }
 
+/// A session on the ticket's detail, laid out as its pull requests are: the box opens its chat,
+/// with Disconnect at its top right on hover (asking first).
 fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
     let c = &k.c;
-    let mut place = row().center_y().gap(8.0).grow(1.0).shrink().w(0.0).child(text(sess.checkout.clone()).font(k.ty.ui).color(c.text_base).truncate().shrink().min_w(0.0));
+    let mut place = row().w_full().center_y().gap(8.0).child(text(sess.checkout.clone()).font(k.ty.ui).color(c.text_base).truncate().shrink().min_w(0.0));
     if let Some(w) = sess.worktree_name() {
         place = place.child(crate::view::worktree_mark(&w, Some(&sess.directory), k.ty.ui, c.text_muted));
     }
+    let mut info = col().grow(1.0).shrink().w(0.0).gap(4.0).child(place);
+    if sess.sent {
+        info = info.child(crate::agent_live::live_body(s, sess, k));
+    } else {
+        let (state, color) = match &sess.error {
+            Some(e) => (format!("First prompt didn't send: {e}"), red(k)),
+            None => ("Sending the first prompt".to_owned(), c.text_muted),
+        };
+        info = info.child(text(state).font(k.ty.small).color(color).wrap());
+        if sess.error.is_some() {
+            let id = sess.id.clone();
+            info = info.child(row().pt(2.0).child(button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key(format!("resend-{}", sess.id))));
+        }
+    }
     let id = sess.id.clone();
-    let disconnect = rune_kit::IconButton::new(&rune_kit::glyphs::CLOSE)
+    let disconnect = rune_kit::IconButton::new(&crate::chat::UNLINK)
         .variant(rune_kit::IconButtonVariant::GhostMuted)
         .label("Disconnect session")
         .help(match sess.ticket() {
@@ -424,27 +440,25 @@ fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
         })
         .on_press(move |s: &mut State| s.ask_disconnect(&id))
         .build(k)
-        .key(format!("disconnect-{}", sess.id));
-    let head = row()
+        .key(format!("disconnect-{}", sess.id))
+        .group_opacity(0.0, 1.0);
+    let id = sess.id.clone();
+    let row_ = row()
+        .key(format!("chat-{}", sess.id))
+        .role("button")
+        .label(format!("Open chat: {}", sess.title))
+        .help("Open chat")
         .w_full()
         .items_start()
-        .gap(8.0)
-        .child(place)
-        .child(disconnect);
-    let mut body = col().key(format!("agent-{}", sess.id)).w_full().gap(4.0).child(head);
-    if sess.sent {
-        return card(body.child(crate::agent_live::live_body(s, sess, k)), k);
-    }
-    let (state, color) = match &sess.error {
-        Some(e) => (format!("First prompt didn't send: {e}"), red(k)),
-        None => ("Sending the first prompt".to_owned(), c.text_muted),
-    };
-    body = body.child(text(state).font(k.ty.small).color(color).wrap());
-    if sess.error.is_some() {
-        let id = sess.id.clone();
-        body = body.child(row().pt(2.0).child(button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key(format!("resend-{}", sess.id))));
-    }
-    card(body, k)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(k.radius.sm)
+        .border(1.0, c.border_muted)
+        .child(info)
+        .child(disconnect)
+        .hover_group()
+        .on_press(move |s: &mut State| s.open_chat(&id));
+    k.interactive(row_)
 }
 
 fn folder_name(path: &str) -> String {

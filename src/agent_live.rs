@@ -17,7 +17,7 @@ use crate::State;
 use crate::model::{AgentSession, OPENCODE, Session, SessionState};
 use crate::sources::opencode_live::{LiveCommand, LiveEvent, LiveSession};
 use crate::sync::Command;
-use crate::view::{button, red, session_color, state_dot};
+use crate::view::{red, session_color, state_dot};
 
 pub struct AgentLive {
     /// The chat pane, between the board and the ticket's detail.
@@ -468,12 +468,13 @@ impl State {
     }
 }
 
-/// The live part of a session's card on the ticket's detail: status and model, what it waits on,
-/// Stop, and Open chat (where it's answered). For a session whose first prompt went.
+/// The live part of a session's card on the ticket's detail: status and model, what it waits on
+/// and its suggested commits (the card opens the chat, where they're answered). For a session
+/// whose first prompt went.
 pub fn live_body(s: &State, a: &AgentSession, k: &Kit) -> El {
     let live = &s.agents.live;
     let chatting = live.pane.is_open() && live.chat.as_deref() == Some(a.id.as_str());
-    let mut body = col().w_full().gap(8.0).child(status_line(s, &a.id, k));
+    let mut body = col().w_full().gap(4.0).child(status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id).filter(|_| !chatting) {
         body = body.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
     }
@@ -482,20 +483,7 @@ pub fn live_body(s: &State, a: &AgentSession, k: &Kit) -> El {
         let line = format!("{commits} suggested commit{}: commit them from the chat", if commits == 1 { "" } else { "s" });
         body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap().key(format!("commits-{}", a.id)));
     }
-    let mut actions = row().gap(8.0);
-    if s.agent_running(&a.id) && !chatting {
-        let id = a.id.clone();
-        actions = actions.child(button("Stop").on_press(move |s: &mut State| s.stop_agent(id.clone())).build(k).key(format!("stop-card-{}", a.id)));
-    }
-    let id = a.id.clone();
-    let waiting = live.get(&a.id).is_some_and(|l| !l.pending.is_empty());
-    let label = match (chatting, waiting) {
-        (true, _) => "Chat open",
-        (false, true) => "Answer in chat",
-        (false, false) => "Open chat",
-    };
-    let chat = button(label).disabled(chatting).on_press(move |s: &mut State| s.open_chat(&id));
-    body.child(actions.child(chat.build(k).key(format!("chat-{}", a.id))))
+    body
 }
 
 /// Status dot and label, then the model; or why there's no status.
