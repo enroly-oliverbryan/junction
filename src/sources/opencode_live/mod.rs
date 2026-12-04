@@ -53,6 +53,11 @@ const RETRY_EVERY: Duration = Duration::from_secs(5);
 /// Consecutive stream failures after which the registration is read again (the service may
 /// have restarted on another port).
 const REDISCOVER_AFTER: u32 = 3;
+/// How soon after a Stop the running sessions are read back from the server.
+const RECHECK_AFTER_STOP: Duration = Duration::from_secs(3);
+/// How often the running sessions are read back from the server while any shows running: a
+/// run's end missed on the stream would otherwise leave it running until the stream reconnects.
+const RECHECK_EVERY: Duration = Duration::from_secs(30);
 /// Messages read into a transcript: the newest ones.
 const TRANSCRIPT_PAGE: usize = 80;
 /// Levels of subagents under a root a read goes down.
@@ -219,6 +224,8 @@ struct Runner {
     dirty: bool,
     transcript_dirty: bool,
     last_emit: Instant,
+    /// When to read the running sessions back from the server (`recheck`).
+    recheck_at: Option<Instant>,
     /// The folders to serve the `junction` MCP on, their connections while the service is up,
     /// and where those connections send their calls.
     folders: Vec<String>,
@@ -260,6 +267,7 @@ impl Runner {
             dirty: false,
             transcript_dirty: false,
             last_emit: Instant::now(),
+            recheck_at: None,
             folders: Vec::new(),
             mcp: HashMap::new(),
             calls,
@@ -279,6 +287,7 @@ impl Runner {
             } else {
                 Duration::from_secs(3600)
             };
+            let wait = self.recheck_at.map_or(wait, |at| wait.min(at.saturating_duration_since(Instant::now())));
             match rx.recv_timeout(wait) {
                 Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Msg::Cmd(cmd)) => self.command(cmd),
@@ -290,6 +299,10 @@ impl Runner {
                 Ok(Msg::Build { session, directory }) => (self.emit)(LiveEvent::BuildRequested { session, directory }),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            if self.recheck_at.is_some_and(|at| at <= Instant::now()) {
+                self.recheck();
+            }
+            self.schedule_recheck();
             if (self.dirty || self.transcript_dirty) && self.last_emit.elapsed() >= EMIT_EVERY {
                 self.flush();
             }
@@ -425,6 +438,13 @@ impl Runner {
     fn resync(&mut self) {
         let Some(server) = self.server.clone() else { return };
         self.refresh_all(self.live.roots.clone());
+        self.read_running(&server);
+        self.dirty = true;
+        self.read_transcript();
+    }
+
+    /// The running sessions and background jobs, read from the server.
+    fn read_running(&mut self, server: &Server) {
         match server.get("/api/session/active") {
             Ok(v) => {
                 let map = v.get("data").unwrap_or(&v);
@@ -438,8 +458,34 @@ impl Runner {
             Ok(jobs) => self.live.set_jobs(jobs.into_option().unwrap_or_default()),
             Err(e) => crate::log::error(format_args!("opencode background jobs: {e}")),
         }
-        self.dirty = true;
-        self.read_transcript();
+    }
+
+    /// Reads the running sessions back from the server: a root shown running that isn't any
+    /// more missed its run's end on the stream, so it's read again (its outcome) as an ended
+    /// run is, and the transcript with it when it's in focus (its turn's end).
+    fn recheck(&mut self) {
+        self.recheck_at = None;
+        let Some(server) = self.server.clone() else { return };
+        let was: Vec<String> = self.live.roots.iter().filter(|r| self.live.state(r) == SessionState::Running).cloned().collect();
+        self.read_running(&server);
+        let ended: Vec<String> = was.into_iter().filter(|r| self.live.state(r) != SessionState::Running).collect();
+        if ended.is_empty() {
+            return;
+        }
+        if self.focus.as_ref().is_some_and(|f| ended.contains(f)) {
+            self.read_transcript();
+        }
+        self.refresh_all(ended);
+    }
+
+    /// Keeps a recheck due while any root shows running (`RECHECK_EVERY`), and none otherwise.
+    fn schedule_recheck(&mut self) {
+        let running = self.live.roots.iter().any(|r| self.live.state(r) == SessionState::Running);
+        match (running, self.recheck_at) {
+            (true, None) => self.recheck_at = Some(Instant::now() + RECHECK_EVERY),
+            (false, Some(_)) => self.recheck_at = None,
+            _ => {}
+        }
     }
 
     /// One root read again (`read_root`).
@@ -620,6 +666,8 @@ impl Runner {
                 // Each one's `experimental.job.updated` takes it off the list.
                 let r = server.stop(&session).map(|_| ());
                 let cancelled = self.live.jobs_of(&session).iter().try_for_each(|job| server.cancel_job(job).map(|_| ()));
+                // The run's end comes on the stream; if it doesn't, the server says soon after.
+                self.recheck_at = Some(Instant::now() + RECHECK_AFTER_STOP);
                 (session, r.and(cancelled))
             }
             LiveCommand::Viewed { session, idle } => {
@@ -1179,6 +1227,24 @@ mod tests {
         let (server, _) = opencode::connect().unwrap();
         assert!(server.get(&format!("/api/session/{id}")).is_err(), "deleted");
         assert!(seen.failures.is_empty(), "{:?}", seen.failures);
+    }
+
+    #[test]
+    fn a_recheck_is_due_while_a_root_runs_and_none_after() {
+        let (tx, _rx) = mpsc::channel();
+        let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
+        r.live.watch(vec!["ses_root".into()]);
+        r.schedule_recheck();
+        assert_eq!(r.recheck_at, None, "nothing runs");
+        r.live.apply("session.execution.started", &json!({"sessionID": "ses_root"}));
+        r.schedule_recheck();
+        let due = r.recheck_at.expect("a run's end missed on the stream is caught by a recheck");
+        assert!(due > Instant::now() + RECHECK_EVERY - Duration::from_secs(1));
+        r.schedule_recheck();
+        assert_eq!(r.recheck_at, Some(due), "kept, not pushed back by every message");
+        r.live.apply("session.execution.interrupted", &json!({"sessionID": "ses_root", "reason": "user"}));
+        r.schedule_recheck();
+        assert_eq!(r.recheck_at, None);
     }
 
     #[test]
