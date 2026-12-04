@@ -374,10 +374,18 @@ impl State {
     }
 }
 
-/// "Start agent" in the ticket's detail.
+/// OpenCode's mark (opencode.ai's favicon), in the ink's colour: a frame, its lower half filled
+/// faintly.
+static OPENCODE_MARK: rune::Icon = rune::Icon {
+    name: "junction-opencode-mark",
+    view: 16.0,
+    body: r#"<path d="M10 7V11H6V7H10Z" fill="currentColor" fill-opacity="0.4"/><path fill-rule="evenodd" clip-rule="evenodd" d="M12 13H4V3H12V13ZM10 5H6V11H10V5Z" fill="currentColor"/>"#,
+};
+
+/// "Start session" in the ticket's detail.
 pub fn start_button(key: &str, k: &Kit) -> El {
     let key_ = key.to_owned();
-    button("Start agent").on_press(move |s: &mut State| s.open_start_agent(&key_)).build(k).key("start-agent")
+    button("Start session").icon(&OPENCODE_MARK).on_press(move |s: &mut State| s.open_start_agent(&key_)).build(k).key("start-agent")
 }
 
 /// The ticket's agent sessions, starts in flight and the last failed start. Nothing when none.

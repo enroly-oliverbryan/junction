@@ -7,8 +7,6 @@ Desktop app that brings together:
 - OpenCode agent sessions, started from tickets
 - Google Calendar
 
-See [`PLAN.md`](PLAN.md) and [`AGENTS.md`](AGENTS.md).
-
 ## Install
 
 Junction builds from source on your Mac and installs as `~/Applications/Junction.app`.
@@ -17,7 +15,7 @@ Needs Rust 1.99.1 or later, the Xcode command line tools (`xcode-select --instal
 GitHub CLI (`brew install gh`, signed in with `gh auth login`).
 
 ```sh
-scripts/create-signing-identity   # once per Mac; asks for your password
+scripts/create-signing-identity   # once per Mac
 scripts/install-app
 ```
 
@@ -42,14 +40,9 @@ Junction itself offer their changes the same way (see [Updates](#updates)). `scr
 still builds and installs by hand, relaunching a running copy. Turn on launch at login from the
 app menu: Junction > Open at Login.
 
-Without the signing identity the app is signed ad hoc, and macOS sees every rebuild as a new app.
-Sign-ins are kept in your Keychain through Apple's `security` tool (as `gh` keeps its tokens), so
-a rebuild doesn't ask for Keychain access again. The first run after updating from an older
-Junction asks once per saved sign-in, to move it.
-
 ## Features
 
-The screenshots use made-up data (a "Lumen" bookings product); see [Screenshots](#screenshots).
+The screenshots use made-up data. See [Screenshots](#screenshots).
 
 ### The board
 
@@ -141,37 +134,15 @@ running through it: they run in the OpenCode service, not in Junction.
 
 ### Settings and themes
 
-Connections for Jira, GitHub, Google Calendar, OpenCode and usage limits; which models agents can
-use; which column each Jira status goes in.
-
 ![Settings › Connections](docs/screenshots/connections.png)
-
-Light or Dark, with an accent colour of your choice. The chat follows it.
 
 ![Light theme](docs/screenshots/light.png)
 
 ![Light with a teal accent](docs/screenshots/agent-accent.png)
 
-## Develop
-
-```sh
-rune dev
-```
-
-`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the environment override the Google client saved
-in setup.
-
-## Verify
-
-```sh
-rune check
-cargo test
-cargo run -- --snap target/out.png
-```
-
 ## Screenshots
 
-The screenshots in `docs/screenshots` are Junction's headless scenes, rendered from fixture data:
+The screenshots in `docs/screenshots` are headless scenes:
 
 ```sh
 cargo build
