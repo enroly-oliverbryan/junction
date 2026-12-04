@@ -74,10 +74,10 @@ pub struct Settings {
     pub agenda_open: bool,
     /// The widget lists the sessions under its Sessions header. Open until folded.
     pub sessions_open: bool,
-    /// The detail pane's width as last dragged. None until resized.
-    pub inspector_width: Option<f32>,
-    /// The OpenCode chat pane's width as last dragged. None until resized.
-    pub chat_width: Option<f32>,
+    /// The side pane's width (a ticket's detail and its chat) as last dragged. None until
+    /// resized. (`inspector_width` and `chat_width`, from when the chat had a pane of its own,
+    /// are left to go: the pane is wider now.)
+    pub pane_width: Option<f32>,
     /// Light or Dark.
     pub appearance: Appearance,
     /// The accent, `#rrggbb`. None: the theme's own.
@@ -167,8 +167,7 @@ impl Default for Settings {
             zoom: 1.0,
             agenda_open: false,
             sessions_open: true,
-            inspector_width: None,
-            chat_width: None,
+            pane_width: None,
             appearance: Appearance::default(),
             accent: None,
             updates: true,

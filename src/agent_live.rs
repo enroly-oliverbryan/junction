@@ -1,17 +1,17 @@
 //! The live side of a ticket's OpenCode sessions in Junction: their status on the board and on
-//! the ticket's detail, and the chat pane beside the detail. The live thread
+//! the ticket's detail, and the chat in the side pane. The live thread
 //! (`sources::opencode_live`) does the IO; this keeps what it reports and sends it what the user
-//! does. The chat pane itself is OpenCode Desktop's session view (`chat`).
+//! does. The chat itself is OpenCode Desktop's session view (`chat`).
 //!
-//! The chat pane's session is the one in focus (the live thread keeps its transcript); none
-//! while the pane is closed. A finished run shown there counts as seen.
+//! The side pane shows a ticket with one of its sessions' chat under it, or a standalone
+//! session's chat alone. That session is the one in focus (the live thread keeps its
+//! transcript); none while the pane is closed. A finished run shown there counts as seen.
 
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Pending, Transcript};
-use rune::{El, TextEdit, col, row, text};
+use rune::{El, TextEdit, row, text};
 use rune_kit::Kit;
-use rune_kit::shell::PaneState;
 
 use crate::State;
 use crate::model::{AgentSession, OPENCODE, Session, SessionState};
@@ -20,10 +20,10 @@ use crate::sync::Command;
 use crate::view::{red, session_color, state_dot};
 
 pub struct AgentLive {
-    /// The chat pane, between the board and the ticket's detail.
-    pub pane: PaneState,
-    /// The session the chat pane shows.
+    /// The session the side pane's chat shows (`State::pane_chat`).
     pub chat: Option<String>,
+    /// Each ticket's session last shown, so its detail opens on it again.
+    pub last_chat: HashMap<String, String>,
     /// Each watched session's status and requests, as last reported.
     pub sessions: Vec<LiveSession>,
     /// Whether the event stream is open; None before the live thread said.
@@ -105,8 +105,8 @@ pub struct Unsent {
 impl Default for AgentLive {
     fn default() -> Self {
         AgentLive {
-            pane: PaneState::new(480.0).range(360.0, 820.0).collapsed(),
             chat: None,
+            last_chat: HashMap::new(),
             sessions: Vec::new(),
             online: None,
             transcript: None,
@@ -208,25 +208,53 @@ impl State {
         std::mem::swap(&mut fresh.find, &mut self.agents.live.find);
         std::mem::swap(&mut fresh.notices, &mut self.agents.live.notices);
         fresh.waker = self.agents.live.waker.take();
-        if let Some(w) = self.settings.chat_width {
-            fresh.pane.set_width(w);
-        }
         self.agents.live = fresh;
         self.watch_agents();
     }
 
-    /// The session whose transcript the chat pane shows, if it's open.
-    fn wanted_focus(&self) -> Option<String> {
-        if !self.settings.opencode || !self.agents.live.pane.is_open() {
+    /// The session whose chat the side pane shows, open or sliding shut: under the selected
+    /// ticket, the one picked there (else `ticket_chat`'s); with no ticket, a standalone one's.
+    pub fn pane_chat(&self) -> Option<&AgentSession> {
+        if !self.settings.opencode {
             return None;
         }
-        self.agents.live.chat.clone().filter(|id| self.agents.sessions.iter().any(|s| s.id == *id))
+        let find = |id: &str| self.agents.sessions.iter().find(|a| a.id == id);
+        let picked = self.agents.live.chat.as_deref().and_then(find);
+        match self.selection() {
+            Some(t) => match picked.filter(|a| a.ticket() == Some(t.key.as_str())) {
+                Some(a) => Some(a),
+                None => self.ticket_chat(&t.key).and_then(|id| find(&id)),
+            },
+            None => picked,
+        }
     }
 
-    /// Opens the chat pane on `session`.
+    /// The session whose transcript the side pane shows, if it's open.
+    fn wanted_focus(&self) -> Option<String> {
+        if !self.inspector.is_open() {
+            return None;
+        }
+        self.pane_chat().map(|a| a.id.clone())
+    }
+
+    /// The session `key`'s detail shows: the one last shown there, else its newest.
+    pub(crate) fn ticket_chat(&self, key: &str) -> Option<String> {
+        let mine = || self.agents.sessions.iter().filter(|a| a.ticket() == Some(key));
+        let last = self.agents.live.last_chat.get(key).filter(|id| mine().any(|a| a.id == **id));
+        last.cloned().or_else(|| mine().max_by_key(|a| a.created_at).map(|a| a.id.clone()))
+    }
+
+    /// Opens the side pane on `session`: under its ticket's detail when the ticket is on the
+    /// board, else alone.
     pub fn open_chat(&mut self, session: &str) {
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == session) else { return };
+        let ticket = a.ticket().filter(|k| self.tickets.iter().any(|t| t.key == *k)).map(str::to_owned);
+        if let Some(key) = &ticket {
+            self.agents.live.last_chat.insert(key.clone(), session.to_owned());
+        }
+        self.selected = ticket;
         self.agents.live.chat = Some(session.to_owned());
-        self.agents.live.pane.set_open(true);
+        self.inspector.set_open(true);
         self.sync_agent_focus();
         // The composer's model picker lists the service's models.
         if self.agents.live.pickers.models.is_empty() {
@@ -276,16 +304,9 @@ impl State {
         }
     }
 
-    /// Saves the chat pane's width (after a drag on its edge, or a reset).
-    pub fn save_chat_width(&mut self) {
-        let w = self.agents.live.pane.width();
-        if self.settings.chat_width.unwrap_or(self.agents.live.pane.default_width()) != w {
-            self.update_settings(|st| st.chat_width = Some(w));
-        }
-    }
-
+    /// Closes the side pane, its chat with it.
     pub fn close_chat(&mut self) {
-        self.agents.live.pane.set_open(false);
+        self.inspector.set_open(false);
         // The plan limits' popover hangs off the chat's composer.
         self.usage.open = false;
         self.sync_agent_focus();
@@ -468,24 +489,6 @@ impl State {
     }
 }
 
-/// The live part of a session's card on the ticket's detail: status and model, what it waits on
-/// and its suggested commits (the card opens the chat, where they're answered). For a session
-/// whose first prompt went.
-pub fn live_body(s: &State, a: &AgentSession, k: &Kit) -> El {
-    let live = &s.agents.live;
-    let chatting = live.pane.is_open() && live.chat.as_deref() == Some(a.id.as_str());
-    let mut body = col().w_full().gap(4.0).child(status_line(s, &a.id, k));
-    if let Some(e) = live.error(&a.id).filter(|_| !chatting) {
-        body = body.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
-    }
-    let commits = s.commits_for(&a.id).count();
-    if commits > 0 && !chatting {
-        let line = format!("{commits} suggested commit{}: commit them from the chat", if commits == 1 { "" } else { "s" });
-        body = body.child(text(line).font(k.ty.small).color(k.c.text_muted).wrap().key(format!("commits-{}", a.id)));
-    }
-    body
-}
-
 /// Status dot and label, then the model; or why there's no status.
 pub(crate) fn status_line(s: &State, id: &str, k: &Kit) -> El {
     let c = &k.c;
@@ -561,7 +564,7 @@ mod tests {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
         s.sync_agent_focus();
-        assert_eq!(s.agents.live.focused, None, "the ticket's detail alone doesn't open a chat");
+        assert!(s.agents.live.focused.is_some(), "the ticket's detail opens on one of its sessions");
         s.open_chat("ses_2");
         assert_eq!(s.agents.live.focused.as_deref(), Some("ses_2"));
         s.open_chat("ses_1");
@@ -592,18 +595,18 @@ mod tests {
     }
 
     #[test]
-    fn selecting_another_ticket_closes_the_chat() {
+    fn the_chat_is_the_selected_tickets_own() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
         s.open_chat("ses_2");
         s.select("LUM-268");
-        assert!(s.agents.live.pane.is_open(), "the same ticket keeps it");
         s.select("LUM-268");
-        s.select("LUM-268");
-        assert!(s.agents.live.pane.is_open(), "closing and reopening its detail keeps it");
+        assert_eq!(s.agents.live.focused.as_deref(), Some("ses_2"), "closing and reopening its detail keeps it");
         s.select("LUM-890");
-        assert!(!s.agents.live.pane.is_open());
+        assert!(s.inspector.is_open() && s.pane_chat().is_none(), "a ticket without sessions has no chat");
         assert_eq!(s.agents.live.focused, None);
+        s.select("LUM-268");
+        assert_eq!(s.agents.live.focused.as_deref(), Some("ses_2"), "back on its ticket, it shows again");
     }
 
     #[test]

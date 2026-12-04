@@ -162,7 +162,7 @@ impl State {
             rev: version.rev.clone(),
             label: version.label(),
             selected: self.selected.clone().filter(|_| self.inspector.is_open()),
-            chat: live.chat.clone().filter(|_| live.pane.is_open()),
+            chat: self.pane_chat().map(|a| a.id.clone()).filter(|_| self.inspector.is_open()),
             draft: live.composer.text.clone(),
         };
         let json = serde_json::to_string(&restore).unwrap_or_default();
@@ -230,7 +230,7 @@ impl State {
     }
 
     fn apply_restore(&mut self, r: Restore) {
-        if let Some(key) = r.selected.as_deref().filter(|k| self.tickets.iter().any(|t| t.key == *k)) {
+        if let Some(key) = r.selected.as_deref().filter(|k| self.tickets.iter().any(|t| t.key == *k) && !self.shows_selected(k)) {
             self.select(key);
         }
         if let Some(id) = r.chat.as_deref().filter(|id| self.agents.sessions.iter().any(|s| s.id == *id)) {
@@ -676,7 +676,8 @@ mod tests {
         next.updates.installed = Some(Version { rev: "abc1234def".into(), branch: Some("LUM-268".into()), dirty: true, number: Some(170), past: 1, ..Version::default() });
         next.apply_restore(Restore { ..r });
         assert_eq!(next.agents.live.chat.as_deref(), Some("ses_2"));
-        assert!(next.agents.live.pane.is_open());
+        assert!(next.inspector.is_open() && next.shows_selected("LUM-268"));
+        assert_eq!(next.agents.live.focused.as_deref(), Some("ses_2"));
         assert_eq!(next.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
         assert!(matches!(&next.updates.notice, Some((Notice::Updated(v), _)) if v == "Version 170 + LUM-268 @ abc1234 + uncommitted changes"));
 

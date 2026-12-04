@@ -322,13 +322,23 @@ impl State {
                 }
             }
         }
-        // A disconnected session's chat goes with it.
-        let live = &mut self.agents.live;
-        if live.chat.as_ref().is_some_and(|id| !sessions.iter().any(|s| s.id == *id)) {
-            live.chat = None;
-            live.pane.set_open(false);
+        // A session newly recorded under the ticket on show (started or connected there) shows.
+        let shown = self.selected.clone().filter(|_| self.inspector.is_open());
+        if open.is_none()
+            && let Some(key) = shown.as_deref()
+        {
+            open = sessions.iter().filter(|a| a.ticket() == Some(key) && !known.contains(&a.id.as_str())).max_by_key(|a| a.created_at).map(|a| a.id.clone());
         }
+        // A disconnected session's chat goes with it: its ticket shows another of its own, and a
+        // standalone one's pane closes.
+        let gone = self.agents.live.chat.as_ref().is_some_and(|id| !sessions.iter().any(|s| s.id == *id));
         self.agents.sessions = sessions;
+        if gone {
+            self.agents.live.chat = None;
+            if self.selected.is_none() {
+                self.inspector.set_open(false);
+            }
+        }
         self.watch_agents();
         if let Some(id) = open {
             self.open_chat(&id);
@@ -388,85 +398,85 @@ pub fn start_button(key: &str, k: &Kit) -> El {
     button("Start session").icon(&OPENCODE_MARK).on_press(move |s: &mut State| s.open_start_agent(&key_)).build(k).key("start-agent")
 }
 
-/// The ticket's agent sessions, starts in flight and the last failed start. Nothing when none.
-pub fn sessions(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
+/// The ticket's sessions as tabs over its chat (oldest first, a press shows one, a double press
+/// renames it), with starts in flight after them and the last failed start under them. Nothing
+/// when there are none.
+pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
     let c = &k.c;
-    let mine: Vec<&AgentSession> = s.agents.sessions.iter().filter(|x| x.ticket_key == ticket_key).collect();
+    // Recorded newest first.
+    let mine: Vec<&AgentSession> = s.agents.sessions.iter().rev().filter(|x| x.ticket_key == ticket_key).collect();
     let starting: Vec<&String> = s.agents.starting.iter().filter(|(t, _)| t == ticket_key).map(|(_, l)| l).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t == ticket_key).map(|(_, e)| e);
     if mine.is_empty() && starting.is_empty() && failed.is_none() {
         return None;
     }
-    let mut list = col().key("agent-sessions").w_full().gap(8.0).child(text("Sessions").font(k.ty.small).color(c.text_faint).role("heading"));
+    let shown = s.pane_chat().map(|a| a.id.as_str());
+    // The strip's bottom edge is the chat's top: the shown tab, in the chat's ground and open at
+    // its bottom, covers that line so it joins the chat below.
+    let mut strip = row()
+        .key("session-tabs")
+        .role("tablist")
+        .label("Sessions")
+        .w_full()
+        .items_end()
+        .gap(2.0)
+        .px(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+    for sess in mine {
+        strip = strip.child(tab(s, sess, shown == Some(sess.id.as_str()), k));
+    }
     for label in starting {
-        list = list.child(
-            card(row().gap(8.0).center_y().child(Spinner::new().size(14.0).build(k)).child(text(format!("Starting in {label}")).font(k.ty.ui).color(c.text_muted)), k),
+        strip = strip.child(
+            row()
+                .px(12.0)
+                .py(7.0)
+                .gap(6.0)
+                .center_y()
+                .child(Spinner::new().size(12.0).build(k))
+                .child(text(format!("Starting in {label}")).font(k.ty.small).color(c.text_muted).max_lines(1)),
         );
     }
+    let mut out = col().w_full().gap(6.0);
     if let Some(err) = failed {
-        list = list.child(text(format!("Couldn't start: {err}")).font(k.ty.small).color(red(k)).wrap());
+        out = out.child(text(format!("Couldn't start: {err}")).font(k.ty.small).color(red(k)).wrap().px(16.0));
     }
-    for sess in mine {
-        list = list.child(session_card(s, sess, k));
-    }
-    Some(list)
+    Some(out.child(strip))
 }
 
-fn card(body: El, k: &Kit) -> El {
-    col().w_full().padding(8.0).gap(6.0).radius(k.radius.sm).border(1.0, k.c.border_muted).child(body)
-}
-
-/// A session on the ticket's detail, laid out as its pull requests are: the box opens its chat,
-/// with Disconnect at its top right on hover (asking first).
-fn session_card(s: &State, sess: &AgentSession, k: &Kit) -> El {
+/// A session's tab: its state's dot, then its name (its own title when it has one besides the
+/// ticket's, else its checkout) and its worktree.
+fn tab(s: &State, sess: &AgentSession, selected: bool, k: &Kit) -> El {
     let c = &k.c;
-    let mut place = row().w_full().center_y().gap(8.0).child(text(sess.checkout.clone()).font(k.ty.ui).color(c.text_base).truncate().shrink().min_w(0.0));
-    if let Some(w) = sess.worktree_name() {
-        place = place.child(crate::view::worktree_mark(&w, Some(&sess.directory), k.ty.ui, c.text_muted));
-    }
-    let mut info = col().grow(1.0).shrink().w(0.0).gap(4.0).child(place);
-    if sess.sent {
-        info = info.child(crate::agent_live::live_body(s, sess, k));
-    } else {
-        let (state, color) = match &sess.error {
-            Some(e) => (format!("First prompt didn't send: {e}"), red(k)),
-            None => ("Sending the first prompt".to_owned(), c.text_muted),
-        };
-        info = info.child(text(state).font(k.ty.small).color(color).wrap());
-        if sess.error.is_some() {
-            let id = sess.id.clone();
-            info = info.child(row().pt(2.0).child(button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key(format!("resend-{}", sess.id))));
-        }
-    }
-    let id = sess.id.clone();
-    let disconnect = rune_kit::IconButton::new(&crate::chat::UNLINK)
-        .variant(rune_kit::IconButtonVariant::GhostMuted)
-        .label("Disconnect session")
-        .help(match sess.ticket() {
-            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
-            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
-        })
-        .on_press(move |s: &mut State| s.ask_disconnect(&id))
-        .build(k)
-        .key(format!("disconnect-{}", sess.id))
-        .group_opacity(0.0, 1.0);
-    let id = sess.id.clone();
-    let row_ = row()
+    let summary = s.tickets.iter().find(|t| Some(t.key.as_str()) == sess.ticket()).map(|t| t.summary.as_str());
+    let name = if Some(sess.short_title()) == summary || sess.short_title().is_empty() { sess.checkout.clone() } else { sess.short_title().to_owned() };
+    let state = s.agents.live.get(&sess.id).map(|l| l.state);
+    let ink = if selected { c.text_base } else { c.text_muted };
+    let mut t = row()
         .key(format!("chat-{}", sess.id))
-        .role("button")
-        .label(format!("Open chat: {}", sess.title))
-        .help("Open chat")
-        .w_full()
-        .items_start()
-        .padding(8.0)
+        .role("tab")
+        .label(format!("Chat: {name}"))
+        .checked(selected)
+        .help(if selected { "Double-click to rename" } else { "Show this session" })
+        .center_y()
         .gap(6.0)
-        .radius(k.radius.sm)
-        .border(1.0, c.border_muted)
-        .child(info)
-        .child(disconnect)
-        .hover_group()
-        .on_press(move |s: &mut State| s.open_chat(&id));
-    k.interactive(row_)
+        .px(12.0)
+        .py(7.0)
+        .corners([k.radius.sm, k.radius.sm, 0.0, 0.0])
+        .shrink()
+        .min_w(0.0)
+        .max_w(240.0);
+    if let Some(st) = state {
+        t = t.child(crate::view::state_dot(st, k));
+    }
+    t = t.child(text(name).font(k.ty.small_medium).color(ink).truncate().shrink().min_w(0.0));
+    if let Some(w) = sess.worktree_name() {
+        t = t.child(crate::view::worktree_mark(&w, Some(&sess.directory), k.ty.small, c.text_faint));
+    }
+    if selected {
+        t = t.fill(crate::chat::palette(k).bg_base).border_sides([1.0, 1.0, 0.0, 1.0], c.border_muted);
+    }
+    let (id, rename) = (sess.id.clone(), sess.id.clone());
+    k.interactive(t.on_press(move |s: &mut State| s.open_chat(&id)).on_double_press(move |s: &mut State| s.start_rename(&rename)))
 }
 
 fn folder_name(path: &str) -> String {
@@ -904,7 +914,7 @@ mod tests {
         s.got_agent_sessions(1, vec![standalone]);
         assert!(s.agents.starting.is_empty());
         assert_eq!(s.agents.live.chat.as_deref(), Some("ses_new"), "its chat opens: there's no ticket to find it under");
-        assert!(s.agents.live.pane.is_open());
+        assert!(s.inspector.is_open() && s.selected.is_none(), "in the side pane, alone");
         assert_eq!(s.agents.sessions[0].ticket(), None);
     }
 
@@ -1057,7 +1067,29 @@ mod tests {
         assert_eq!(s.agents.confirm_disconnect, None, "the question closes");
         assert_eq!(s.agents.sessions.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["ses_2"]);
         assert_eq!(s.agents.live.chat, None, "its chat closes");
-        assert!(!s.agents.live.pane.is_open());
+        assert!(s.inspector.is_open(), "its ticket stays");
+        assert_eq!(s.pane_chat().map(|a| a.id.as_str()), Some("ses_2"), "showing its other session");
+    }
+
+    #[test]
+    fn disconnecting_a_standalone_session_closes_the_pane() {
+        let mut s = state();
+        s.agents.sessions = vec![AgentSession { ticket_key: String::new(), ..session("ses_1", true, None) }];
+        s.open_chat("ses_1");
+        assert!(s.inspector.is_open() && s.selected.is_none());
+        s.disconnect_agent("ses_1");
+        assert!(!s.inspector.is_open());
+    }
+
+    #[test]
+    fn a_session_started_on_the_ticket_on_show_shows() {
+        let mut s = state();
+        s.agents.sessions = vec![session("ses_1", true, None)];
+        assert!(s.shows_selected("LUM-268"));
+        assert_eq!(s.pane_chat().map(|a| a.id.as_str()), Some("ses_1"));
+        let newer = AgentSession { created_at: 10, ..session("ses_2", true, None) };
+        s.got_agent_sessions(1, vec![newer, session("ses_1", true, None)]);
+        assert_eq!(s.pane_chat().map(|a| a.id.as_str()), Some("ses_2"));
     }
 
     #[test]

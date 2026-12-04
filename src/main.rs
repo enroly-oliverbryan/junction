@@ -56,8 +56,10 @@ pub struct SourceStatus {
 pub struct State {
     pub tickets: Vec<Ticket>,
     pub prs: Vec<PullRequest>,
-    /// A ticket key or a pull request id.
+    /// The ticket the side pane shows. None while it shows a standalone session's chat.
     pub selected: Option<String>,
+    /// The side pane: the selected ticket's detail and its session's chat, or a standalone
+    /// session's chat (`pane_chat`).
     pub inspector: PaneState,
     /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
     pub copied: Option<(String, std::time::Instant)>,
@@ -149,24 +151,21 @@ impl State {
         self.update_settings(|s| s.zoom = next);
     }
 
-    /// Sizes the detail pane and the chat as they were last dragged.
+    /// Sizes the side pane as it was last dragged.
     fn restore_pane_widths(&mut self) {
-        if let Some(w) = self.settings.inspector_width {
+        if let Some(w) = self.settings.pane_width {
             self.inspector.set_width(w);
-        }
-        if let Some(w) = self.settings.chat_width {
-            self.agents.live.pane.set_width(w);
         }
     }
 
-    /// Saves the detail pane's width once a drag on its edge (or a double-click resetting it) ends.
+    /// Saves the side pane's width once a drag on its edge (or a double-click resetting it) ends.
     fn save_pane_widths(&mut self) {
         if self.inspector.is_resizing() {
             return;
         }
-        let insp = Some(self.inspector.width());
-        if self.settings.inspector_width.or(Some(self.inspector.default_width())) != insp {
-            self.update_settings(|st| st.inspector_width = insp);
+        let w = Some(self.inspector.width());
+        if self.settings.pane_width.or(Some(self.inspector.default_width())) != w {
+            self.update_settings(|st| st.pane_width = w);
         }
     }
 
@@ -180,10 +179,7 @@ impl State {
         if self.selected.as_deref() == Some(key) && self.inspector.is_open() {
             self.inspector.set_open(false);
         } else {
-            // The chat belongs to the ticket it was opened from.
-            if self.selected.as_deref() != Some(key) {
-                self.agents.live.pane.set_open(false);
-            }
+            // The pane's chat is one of the ticket's sessions (`pane_chat`).
             self.selected = Some(key.to_string());
             self.inspector.set_open(true);
         }
@@ -324,7 +320,8 @@ fn init() -> State {
         prs: Vec::new(),
         selected: None,
         copied: None,
-        inspector: PaneState::new(340.0).range(280.0, 520.0).collapsed(),
+        // Wide enough for the chat under the ticket's detail.
+        inspector: PaneState::new(640.0).range(440.0, 1100.0).collapsed(),
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         events: Vec::new(),
@@ -731,48 +728,40 @@ mod tests {
     }
 
     #[test]
-    fn open_chat_opens_the_chat_pane_and_its_grip_resizes_it() {
+    fn the_tickets_chat_fills_its_pane_and_its_tabs_switch_it() {
         let mut rt = runtime(scene_agents);
         settle(&mut rt);
-        assert!(!rt.state.agents.live.pane.is_open() && rt.find("chat-grip").is_none(), "closed until asked");
-        let (x, y) = rt.find("chat-ses_2").expect("Open chat on the card");
+        assert!(rt.find("detail-chat").is_some(), "the ticket's detail shows a session's chat");
+        let (x, y) = rt.find("chat-ses_2").expect("ses_2's tab");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(rt.state.agents.live.pane.is_open() && rt.find("close-chat").is_some());
         assert_eq!(rt.state.agents.live.focused.as_deref(), Some("ses_2"));
+        assert!(rt.find("close-chat").is_none(), "the detail's close closes it all");
 
-        let before = rt.state.agents.live.pane.width();
-        let (x, y) = rt.find("chat-grip").expect("the chat's grip");
-        rt.pointer_down(x, y);
-        rt.pointer_move(x - 20.0, y);
-        rt.pointer_move(x - 60.0, y);
-        rt.pointer_up(x - 60.0, y);
-        settle(&mut rt);
-        assert_eq!(rt.state.agents.live.pane.width(), before + 60.0, "dragging left widens it");
-        assert_eq!(rt.state.settings.chat_width, Some(before + 60.0), "and the width is kept");
-
-        let (x, y) = rt.find("close-chat").expect("the chat's close button");
+        let (x, y) = rt.find("close-detail").expect("the detail's close button");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(!rt.state.agents.live.pane.is_open() && rt.find("chat-grip").is_none());
+        assert!(!rt.state.inspector.is_open());
         assert_eq!(rt.state.agents.live.focused, None);
+        rt.state.select("LUM-268");
+        assert_eq!(rt.state.pane_chat().map(|a| a.id.as_str()), Some("ses_2"), "the ticket reopens on the session last shown");
     }
 
     #[test]
-    fn opening_a_standalone_session_closes_the_detail() {
+    fn a_standalone_session_takes_the_pane_alone() {
         let mut rt = runtime(scene_agent_standalone);
         rt.state.select("LUM-268");
         settle(&mut rt);
-        assert!(rt.state.inspector.is_open() && !rt.state.agents.live.pane.is_open());
+        assert!(rt.state.inspector.is_open() && rt.state.pane_chat().is_none(), "the ticket has no session of its own");
         let id = rt.state.agents.sessions[0].id.clone();
         let (x, y) = rt.find(&format!("session-{id}")).expect("the standalone session under Sessions");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(!rt.state.inspector.is_open(), "no ticket, so no detail");
-        assert!(rt.state.agents.live.pane.is_open());
+        assert!(rt.state.inspector.is_open() && rt.state.selected.is_none(), "no ticket, so no detail");
+        assert!(rt.find("close-chat").is_some());
         assert_eq!(rt.state.agents.live.focused.as_deref(), Some(id.as_str()));
     }
 
@@ -800,15 +789,15 @@ mod tests {
     fn dragged_pane_widths_are_saved_and_restored() {
         let mut s = init();
         s.save_pane_widths();
-        assert_eq!(s.settings.inspector_width, None, "untouched panes save nothing");
-        s.inspector.drag_to(400.0);
+        assert_eq!(s.settings.pane_width, None, "untouched panes save nothing");
+        s.inspector.drag_to(800.0);
         s.save_pane_widths();
-        assert_eq!(s.settings.inspector_width, Some(400.0));
+        assert_eq!(s.settings.pane_width, Some(800.0));
 
         let mut next = init();
         next.settings = s.settings.clone();
         next.restore_pane_widths();
-        assert_eq!(next.inspector.width(), 400.0);
+        assert_eq!(next.inspector.width(), 800.0);
         assert!(!next.inspector.is_open(), "restoring a width doesn't open the detail pane");
     }
 

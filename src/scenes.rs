@@ -410,8 +410,7 @@ pub(crate) fn scene_agent_standalone(s: &mut State) {
     a.checkout = "junction".into();
     a.worktree = true;
     a.directory = "/Users/sam/.local/share/opencode/worktree/misty-moon".into();
-    s.selected = None;
-    s.inspector.set_open(false);
+    s.open_chat(&s.agents.sessions[0].id.clone());
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
 }

@@ -720,30 +720,29 @@ impl State {
     }
 }
 
-/// The chat pane: which session it is and its status, then the timeline, the agent's suggested
-/// commits, and the composer (or the dock, while the session waits on me). Its popovers go in
-/// `layer`.
-pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+/// The side pane's chat: which session it is and its status, then the timeline, the agent's
+/// suggested commits, and the composer (or the dock, while the session waits on me). Under its
+/// ticket's detail (`under_ticket`) the session's tab names it, so the header is its status and
+/// actions (the title only while being renamed); a standalone session's names it and closes the
+/// pane. Its popovers go in `layer`.
+pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let live = &s.agents.live;
-    let pane = col().key("agent-chat").w_full().h_full();
-    let Some(a) = live.chat.as_deref().and_then(|id| s.agents.sessions.iter().find(|x| x.id == id)) else {
+    let pane = col().key("agent-chat").w_full().grow(1.0).shrink().min_h(0.0);
+    let Some(a) = s.pane_chat() else {
         return pane;
     };
-    let close = IconButton::new(&glyphs::CLOSE)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Close chat")
-        .on_press(|s: &mut State| s.close_chat())
-        .build(k)
-        .key("close-chat");
-    // A ticket's session is titled "KEY: summary"; a standalone one goes by its checkout. Either
-    // says when it works in a worktree, by the worktree's name.
-    let label = a.ticket().map_or_else(|| a.checkout.clone(), str::to_owned);
-    let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(label).font(k.ty.ui_medium).color(c.text_muted));
-    if let Some(w) = a.worktree_name() {
-        place = place.child(crate::view::worktree_mark(&w, Some(&a.directory), k.ty.ui, c.text_faint).key("chat-worktree"));
+    let mut top = row().w_full().center_y().gap(8.0);
+    if under_ticket {
+        top = top.child(el().grow(1.0).shrink().min_w(0.0).child(crate::agent_live::status_line(s, &a.id, k)));
+    } else {
+        // A standalone session goes by its checkout, and its worktree's name when it has one.
+        let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(a.checkout.clone()).font(k.ty.ui_medium).color(c.text_muted));
+        if let Some(w) = a.worktree_name() {
+            place = place.child(crate::view::worktree_mark(&w, Some(&a.directory), k.ty.ui, c.text_faint).key("chat-worktree"));
+        }
+        top = top.child(place).child(el().grow(1.0));
     }
-    let mut top = row().w_full().center_y().gap(8.0).child(place).child(el().grow(1.0));
     let open_id = a.id.clone();
     // The editor's mark when Desktop has one, else its name.
     let editor = s.settings.editor.as_deref();
@@ -777,26 +776,33 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("push-chat"),
     );
-    // A ticket's session is disconnected from its detail; a standalone one has only its chat.
-    if a.ticket().is_none() {
-        let id = a.id.clone();
-        top = top.child(
-            IconButton::new(&UNLINK)
-                .label("Disconnect")
-                .help("Disconnect from Junction. The session stays in OpenCode.")
-                .on_press(move |s: &mut State| s.ask_disconnect(&id))
-                .build(k)
-                .key("disconnect-chat"),
-        );
+    let id = a.id.clone();
+    top = top.child(
+        IconButton::new(&UNLINK)
+            .label("Disconnect")
+            .help(match a.ticket() {
+                Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
+                None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
+            })
+            .on_press(move |s: &mut State| s.ask_disconnect(&id))
+            .build(k)
+            .key("disconnect-chat"),
+    );
+    let mut head = col().w_full().gap(6.0).px(16.0).pt(if under_ticket { 8.0 } else { 16.0 }).pb(8.0);
+    if under_ticket {
+        head = head.child(top);
+        if live.rename.as_deref() == Some(a.id.as_str()) {
+            head = head.child(title(s, a, k));
+        }
+    } else {
+        let close = IconButton::new(&glyphs::CLOSE)
+            .variant(IconButtonVariant::GhostMuted)
+            .label("Close chat")
+            .on_press(|s: &mut State| s.close_chat())
+            .build(k)
+            .key("close-chat");
+        head = head.child(top.child(close)).child(title(s, a, k)).child(crate::agent_live::status_line(s, &a.id, k));
     }
-    let mut head = col()
-        .w_full()
-        .gap(6.0)
-        .padding(16.0)
-        .pb(8.0)
-        .child(top.child(close))
-        .child(title(s, a, k))
-        .child(crate::agent_live::status_line(s, &a.id, k));
     if let Some(e) = live.error(&a.id) {
         head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
     }
@@ -805,7 +811,7 @@ pub fn chat_pane(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         Some(Err(e)) => head = head.child(text(format!("Push failed: {e}")).font(k.ty.small).color(red(k)).wrap().key("push-failed")),
         None => {}
     }
-    // Its first prompt didn't go: shown here, since a standalone session has no detail card.
+    // Its first prompt didn't go.
     if !a.sent
         && let Some(e) = &a.error
     {
