@@ -411,9 +411,8 @@ pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
         return None;
     }
     let shown = s.pane_chat().map(|a| a.id.as_str());
-    // The strip's bottom edge is the chat's top: the shown tab, in the chat's ground and open at
-    // its bottom, covers that line so it joins the chat below. Inset as the chat's card is
-    // (`view::chat_card`), so the line is the card's top edge.
+    // Inset as the chat's card is (`view::chat_card`), the first tab at its left edge: the shown
+    // tab, in the chat's ground, joins the card below.
     let mut strip = row()
         .key("session-tabs")
         .role("tablist")
@@ -422,9 +421,7 @@ pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
         .min_w(0.0)
         .mx(crate::view::FRAME_INSET)
         .items_end()
-        .gap(2.0)
-        .px(4.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.border_muted);
+        .gap(2.0);
     for sess in mine {
         strip = strip.child(tab(s, sess, shown == Some(sess.id.as_str()), k));
     }
@@ -476,7 +473,7 @@ fn tab(s: &State, sess: &AgentSession, selected: bool, k: &Kit) -> El {
         t = t.child(crate::view::worktree_mark(&w, Some(&sess.directory), k.ty.small, c.text_faint));
     }
     if selected {
-        t = t.fill(crate::chat::palette(k).bg_base).border_sides([1.0, 1.0, 0.0, 1.0], c.border_muted);
+        t = t.fill(crate::chat::palette(k).bg_base);
     }
     let (id, rename) = (sess.id.clone(), sess.id.clone());
     k.interactive(t.on_press(move |s: &mut State| s.open_chat(&id)).on_double_press(move |s: &mut State| s.start_rename(&rename)))
