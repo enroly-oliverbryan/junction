@@ -2182,6 +2182,7 @@ dependencies = [
  "opencode-feature-mentions",
  "opencode-feature-notifications",
  "opencode-feature-open-in",
+ "opencode-feature-subagents",
  "opencode-feature-timeline-extras",
  "opencode-kernel",
  "opencode-kit",
@@ -3112,6 +3113,22 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "opencode-feature-subagents"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=399bec04786271feccea35816c4bc1db949eefba#399bec04786271feccea35816c4bc1db949eefba"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "rune",
+ "rune-kit",
+ "rune-knobs",
+ "rune-theme-opencode",
+ "serde_json",
+ "session-view",
 ]
 
 [[package]]

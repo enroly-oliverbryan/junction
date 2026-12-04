@@ -113,20 +113,37 @@ impl TimelineHost for State {
     fn now_ms(&self) -> i64 {
         self.agents.live.now_ms
     }
+    /// The session the timeline shows: the focused one, or a subagent opened in its place.
     fn active_session_id(&self) -> Option<&str> {
-        self.agents.live.focused.as_deref()
+        self.agents.live.shown()
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(session)
     }
+    /// A recorded session's folder, else a subagent's.
     fn session_directory(&self, session: &str) -> Option<&str> {
-        self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.as_str())
+        let recorded = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.as_str());
+        recorded.or_else(|| self.agents.live.info(session).map(|i| i.directory.as_str()).filter(|d| !d.is_empty()))
     }
     fn session_title(&self, session: &str) -> Option<String> {
-        self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.title.clone())
+        let recorded = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.title.clone());
+        recorded.or_else(|| self.agents.live.info(session).map(|i| i.title.clone()))
     }
     fn is_session_live(&self, session: &str) -> bool {
-        self.agent_running(session)
+        self.agent_running(session) || self.agents.live.running.contains(session)
+    }
+    /// A subagent's row in the timeline opens its session in the chat (`subagents.rs`).
+    fn can_open_subagent(&self) -> bool {
+        true
+    }
+    fn resolve_subagent<'a>(&'a self, parent: &str, session: Option<&'a str>, title: &str) -> Option<&'a str> {
+        opencode_feature_subagents::child_of(self, parent, session, title)
+    }
+    fn open_subagent(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
+        opencode_feature_subagents::open_child(self, parent, child, title, agent, tx);
+    }
+    fn subagents_awaited(&self, session: &str) -> usize {
+        crate::subagents::awaited(self, session)
     }
     /// A web or mail link opens in the browser; a file link (a path, maybe with `:line`, or a
     /// path in inline code the reply named) opens in the editor Settings picked, read against
@@ -241,7 +258,11 @@ impl TimelineHost for State {
         crate::history::session_revert(self, session)
     }
     /// Each prompt's menu: Copy, Fork from here, Undo or Revert to here.
+    /// None on a subagent's page: its prompt is its parent's call.
     fn user_menu(&self, p: &Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<El> {
+        if self.agents.live.child.is_some() {
+            return None;
+        }
         crate::history::user_menu(self, p, session, id, pending)
     }
     fn user_menu_open_on(&self, id: &str) -> bool {
@@ -269,6 +290,10 @@ impl ComposerHost for State {
     }
     /// The open `@` or `/` menu takes its keys first, then the suggested next prompt.
     fn composer_on_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        // An open running list shuts before Escape does anything else (stopping the run).
+        if crate::subagents::escape(self, ev, tx) {
+            return true;
+        }
         if ev.key == Key::Escape && crate::chat_features::escape(self, tx) {
             return true;
         }
@@ -437,9 +462,10 @@ impl DockHost for State {
     fn dock_mut(&mut self) -> &mut Dock {
         &mut self.agents.live.dock
     }
-    /// The live thread already gathers a session's subagents' requests onto it.
+    /// The live thread already gathers a session's subagents' requests onto it; a subagent's
+    /// page takes its own and those below it (`subagents::pending`).
     fn dock_pending(&self, id: &str) -> Vec<Pending> {
-        self.agents.live.get(id).map(|l| l.pending.clone()).unwrap_or_default()
+        crate::subagents::pending(self, id)
     }
     fn dock_parent(&self, _id: &str) -> Option<String> {
         None
@@ -623,6 +649,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.poll_menus(tx);
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
+        changed |= crate::subagents::poll(s, tx);
         s.agents.live.view_polling = true;
         changed |= session_view::poll(s, now, tx);
         s.agents.live.view_polling = false;
@@ -642,7 +669,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         session_view::diagram::close(s, tx);
         return true;
     }
-    false
+    // The running list shuts, then a subagent's page goes back to its parent's.
+    crate::subagents::escape(s, ev, tx)
 }
 
 /// The session view's overlays (full-size images, diagrams, a tool's details).
@@ -653,6 +681,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     let mut layer = session_view::overlays(s, palette(k), cx);
     layer.extend(crate::composer::overlays(s, palette(k), cx));
     layer.extend(crate::chat_features::overlays(s, palette(k)));
+    layer.extend(crate::subagents::overlays(s, palette(k)));
     layer.extend(crate::history::overlays(s, palette(k), cx));
     layer.extend(crate::pickers::overlays(s, palette(k)));
     layer
@@ -825,13 +854,20 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
         );
     }
     let p = palette(k);
-    let Some(id) = live.focused.as_deref() else { return pane.child(head) };
+    let Some(id) = live.shown() else { return pane.child(head) };
     if let Some(bar) = crate::chat_features::find_bar(s, p) {
         head = head.child(bar);
     }
     let timeline = session_view::timeline_area(s, p, id, live.transcript.as_ref(), Vec::new(), None);
-    // The plan's pill sits over the composer, as in Desktop.
-    let pills = crate::chat_features::pills(s, p, id).map(|pill| row().key("activity").w_full().px(16.0).pb(8.0).child(pill));
+    // A subagent's page: its timeline, then its status bar in the composer's place.
+    if live.child.is_some() {
+        return pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).child(crate::subagents::page_dock(s, p, id));
+    }
+    // The running list's capsule and the plan's pill sit over the composer, as in Desktop.
+    let capsule = crate::subagents::capsule(s, p, id);
+    let gap = if capsule.is_some() { 8.0 } else { 0.0 };
+    let todos = crate::chat_features::pills(s, p, id).map(|pill| pill.ml(gap));
+    let pills = (capsule.is_some() || todos.is_some()).then(|| row().key("activity").w_full().px(16.0).pb(8.0).children(capsule).children(todos));
     let revert = crate::history::revert_bar(s, k, id);
     let commits = crate::commits::tray(s, k, id, layer);
     // Plan limits, over the composer's context indicator.

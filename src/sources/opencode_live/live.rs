@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{JobInfo, ModelRef, Pending, SessionInfo, is_job_event, parse_form, parse_job_updated, parse_permission};
+use opencode_kit::model::{JobInfo, ModelRef, Pending, SessionInfo, is_job_event, parse_form, parse_job_updated, parse_permission, parse_session};
 use serde_json::Value;
 
 use super::LiveSession;
@@ -20,6 +20,8 @@ pub struct Live {
     /// each: a run that left one going isn't over (`experimental.job.*`).
     pub(super) jobs: HashMap<String, String>,
     pub(super) pending: Vec<Pending>,
+    /// What's known of each family member: a root's from its read, a subagent's from its
+    /// parent's children read and `session.created` (the chat's subagent pages, `subagents.rs`).
     pub(super) info: HashMap<String, SessionInfo>,
 }
 
@@ -33,12 +35,33 @@ impl Live {
         self.jobs.retain(|_, s| self.root_of.contains_key(s));
         let known = &self.root_of;
         self.pending.retain(|p| known.contains_key(p.session()));
-        self.info.retain(|id, _| roots.contains(id));
+        self.info.retain(|id, _| known.contains_key(id));
         self.roots = roots;
     }
 
     pub(super) fn root(&self, session: &str) -> Option<&str> {
         self.root_of.get(session).map(String::as_str)
+    }
+
+    /// Whether `session` is a watched root or one of their subagents.
+    fn known(&self, session: &str) -> bool {
+        self.root_of.contains_key(session)
+    }
+
+    /// Every watched family member (roots and their subagents) with what's known of it, and the
+    /// ones running now: what the chat's subagent pages and running list read
+    /// (`LiveEvent::Family`).
+    pub fn family_snapshot(&self) -> super::Family {
+        let mut sessions: Vec<SessionInfo> = self
+            .info
+            .iter()
+            .filter(|(id, _)| self.known(id))
+            .map(|(id, i)| SessionInfo { id: id.clone(), ..i.clone() })
+            .collect();
+        sessions.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        let mut running: Vec<String> = self.running.iter().cloned().collect();
+        running.sort();
+        super::Family { sessions, running }
     }
 
     /// Applies one stream event. Returns whether anything changed, and the root to read again
@@ -52,21 +75,31 @@ impl Live {
                 match self.root(parent).map(str::to_owned) {
                     Some(root) if !child.is_empty() => {
                         self.root_of.insert(child.to_owned(), root);
-                        (false, None)
+                        let mut info = if d["info"].is_object() { parse_session(&d["info"]) } else { SessionInfo::default() };
+                        info.parent = Some(parent.to_owned());
+                        self.info.entry(child.to_owned()).or_insert(info);
+                        (true, None)
                     }
                     _ => (false, None),
                 }
             }
-            "session.execution.started" if self.root(sid).is_some() => (self.running.insert(sid.to_owned()), None),
+            "session.execution.started" if self.root(sid).is_some() => {
+                // A subagent's run since its last ended counts from now (its status line's time).
+                if let Some(info) = self.info.get_mut(sid).filter(|i| i.parent.is_some()) {
+                    info.outcome = None;
+                }
+                (self.running.insert(sid.to_owned()), None)
+            }
             // A run interrupted by the server shutting down resumes later: still running.
             "session.execution.interrupted" if d["reason"].as_str() == Some("shutdown") => (false, None),
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => match self.root(sid).map(str::to_owned) {
                 Some(root) => {
                     self.running.remove(sid);
-                    if sid == root {
-                        let outcome = ty.trim_start_matches("session.execution.");
-                        let info = self.info.entry(root.clone()).or_default();
-                        info.outcome = Some(outcome.to_owned());
+                    let outcome = ty.trim_start_matches("session.execution.").to_owned();
+                    // A subagent the family read hasn't brought in yet comes with the root's read.
+                    let info = if sid == root { Some(self.info.entry(root.clone()).or_default()) } else { self.info.get_mut(sid) };
+                    if let Some(info) = info {
+                        info.outcome = Some(outcome);
                     }
                     (true, Some(root))
                 }
@@ -80,7 +113,7 @@ impl Live {
                 (changed, None)
             }
             // A prompt switched the session's model or agent (the chat's picker sends them with it).
-            "session.model.selected" if self.roots.iter().any(|r| r == sid) => {
+            "session.model.selected" if self.known(sid) => {
                 let m = &d["model"];
                 let s = |v: &Value| v.as_str().unwrap_or("").to_owned();
                 let model = ModelRef { id: s(&m["id"]), provider: s(&m["providerID"]), variant: s(&m["variant"]) };
@@ -90,14 +123,14 @@ impl Live {
                 (changed, None)
             }
             // OpenCode named it from its first prompt, or someone renamed it.
-            "session.renamed" if self.roots.iter().any(|r| r == sid) => {
+            "session.renamed" if self.known(sid) => {
                 let title = d["title"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
                 let changed = info.title != title;
                 info.title = title;
                 (changed, None)
             }
-            "session.agent.selected" if self.roots.iter().any(|r| r == sid) => {
+            "session.agent.selected" if self.known(sid) => {
                 let agent = d["agent"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
                 let changed = info.agent != agent;
@@ -180,7 +213,7 @@ impl Live {
     /// What a read of one root found: its info, subagents and the family's requests (per
     /// session; a session whose read failed keeps what it had). `complete`: every read worked,
     /// so a family member's request from a session not read is gone too.
-    pub fn refreshed(&mut self, root: &str, info: Option<SessionInfo>, children: Vec<String>, pending: Vec<(String, Vec<Pending>)>, complete: bool) {
+    pub fn refreshed(&mut self, root: &str, info: Option<SessionInfo>, children: Vec<SessionInfo>, pending: Vec<(String, Vec<Pending>)>, complete: bool) {
         if !self.roots.iter().any(|r| r == root) {
             return;
         }
@@ -188,7 +221,8 @@ impl Live {
             self.info.insert(root.to_owned(), info);
         }
         for c in children {
-            self.root_of.insert(c, root.to_owned());
+            self.root_of.insert(c.id.clone(), root.to_owned());
+            self.info.insert(c.id.clone(), c);
         }
         if complete {
             let (root_of, read) = (&self.root_of, &pending);

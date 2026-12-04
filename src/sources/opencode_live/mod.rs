@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
 use opencode_kit::client_mcp::{ClientMcp, McpCall};
 use opencode_kit::wire_error::WireError;
+use opencode_feature_subagents::{SubagentReply, SubagentRequest};
 use opencode_kit::model::{Inbox, InboxChange, JobListQuery, JobStatus, Message, Pending, SessionInfo, Transcript, parse_messages, parse_session};
 use serde_json::Value;
 
@@ -108,6 +109,18 @@ pub enum LiveCommand {
     Suggest(bool),
     /// The recorded sessions' folders, each served the `junction` MCP (`commit_tool`).
     Folders(Vec<String>),
+    /// A read or Stop for the chat's running list (`opencode-feature-subagents`), answered as
+    /// `LiveEvent::Background`.
+    Background(SubagentRequest),
+}
+
+/// The watched families' subagents and who in them runs (`Live::family_snapshot`).
+#[derive(Clone, Debug, Default)]
+pub struct Family {
+    /// Every family member known, oldest first: the roots, and subagents with their `parent`.
+    pub sessions: Vec<SessionInfo>,
+    /// Running family members, roots included.
+    pub running: Vec<String>,
 }
 
 /// What the live thread reports.
@@ -141,6 +154,12 @@ pub enum LiveEvent {
     /// An agent in a Junction checkout asked for it to be built as an update (`install_build`).
     /// `session` is the watched root it belongs to.
     BuildRequested { session: String, directory: String },
+    /// The watched families' subagents changed, or who runs.
+    Family(Family),
+    /// A `shell.*` or background job event, for the chat's running list.
+    BackgroundEvent { ty: String, data: Value },
+    /// A `LiveCommand::Background`'s answer.
+    Background(Box<SubagentReply>),
 }
 
 enum Msg {
@@ -153,6 +172,8 @@ enum Msg {
     Commit(CommitSuggestion),
     Pr(PrSuggestion),
     Build { session: String, directory: String },
+    /// A `LiveCommand::Background` answered on its own thread.
+    Background(Box<SubagentReply>),
     Stop,
 }
 
@@ -297,6 +318,7 @@ impl Runner {
                 Ok(Msg::Commit(c)) => (self.emit)(LiveEvent::CommitSuggested(c)),
                 Ok(Msg::Pr(p)) => (self.emit)(LiveEvent::PrSuggested(p)),
                 Ok(Msg::Build { session, directory }) => (self.emit)(LiveEvent::BuildRequested { session, directory }),
+                Ok(Msg::Background(reply)) => (self.emit)(LiveEvent::Background(reply)),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if self.recheck_at.is_some_and(|at| at <= Instant::now()) {
@@ -312,6 +334,7 @@ impl Runner {
     fn flush(&mut self) {
         if self.dirty {
             (self.emit)(LiveEvent::Sessions(self.live.snapshot()));
+            (self.emit)(LiveEvent::Family(self.live.family_snapshot()));
         }
         if self.transcript_dirty {
             (self.emit)(LiveEvent::Transcript(self.transcript.clone().map(unbriefed)));
@@ -391,6 +414,10 @@ impl Runner {
                 self.transcript_dirty = true;
             }
             (self.emit)(LiveEvent::Reverted { session: sid.to_owned(), ty: ty.to_owned(), data: data.clone() });
+        }
+        // The chat's running list follows shells and background jobs itself (`subagents.rs`).
+        if ty.starts_with("shell.") || opencode_kit::model::is_job_event(ty) {
+            (self.emit)(LiveEvent::BackgroundEvent { ty: ty.to_owned(), data: data.clone() });
         }
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
@@ -552,6 +579,15 @@ impl Runner {
                     self.read_transcript();
                 }
             }
+            // Shell output reads poll while a panel shows: off this thread, so the stream doesn't wait.
+            LiveCommand::Background(request) => {
+                let Some(server) = self.server.clone() else { return };
+                let tx = self.stream_tx.clone();
+                let _ = std::thread::Builder::new().name("junction-opencode-background".into()).spawn(move || {
+                    let reply = opencode_feature_subagents::execute_request(&server, request);
+                    let _ = tx.send(Msg::Background(Box::new(reply)));
+                });
+            }
             other => self.write(other),
         }
     }
@@ -637,7 +673,7 @@ impl Runner {
                 }
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -686,7 +722,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -701,7 +737,7 @@ const READ_AT_ONCE: usize = 6;
 struct RootRead {
     root: String,
     info: Option<SessionInfo>,
-    family: Vec<String>,
+    family: Vec<SessionInfo>,
     pending: Vec<(String, Vec<Pending>)>,
     complete: bool,
 }
@@ -711,7 +747,7 @@ struct RootRead {
 /// goes too. Blocking.
 fn read_root(server: &Server, root: &str) -> RootRead {
     let info = server.get(&format!("/api/session/{root}")).ok().map(|v| parse_session(v.get("data").unwrap_or(&v)));
-    let mut family: Vec<String> = Vec::new();
+    let mut family: Vec<SessionInfo> = Vec::new();
     let mut level = vec![root.to_owned()];
     // Every level read: a session of the family that wasn't found is gone.
     let mut complete = true;
@@ -719,18 +755,18 @@ fn read_root(server: &Server, root: &str) -> RootRead {
         let mut next = Vec::new();
         for parent in &level {
             match server.children(parent) {
-                Ok(c) => next.extend(c.into_iter().map(|s| s.id).filter(|id| *id != root && !family.contains(id))),
+                Ok(c) => next.extend(c.into_iter().filter(|s| s.id != root && !family.iter().any(|f| f.id == s.id))),
                 Err(_) => complete = false,
             }
         }
         if next.is_empty() {
             break;
         }
-        family.extend(next.iter().cloned());
-        level = next;
+        level = next.iter().map(|s| s.id.clone()).collect();
+        family.extend(next);
     }
     let mut pending = Vec::new();
-    for session in std::iter::once(root.to_owned()).chain(family.iter().cloned()) {
+    for session in std::iter::once(root.to_owned()).chain(family.iter().map(|s| s.id.clone())) {
         // Either read failing keeps what the session had: never prune on an error.
         match (server.pending_permissions(&session), server.pending_forms(&session)) {
             (Ok(mut permissions), Ok(forms)) => {
@@ -757,6 +793,10 @@ mod tests {
         let mut l = Live::default();
         l.watch(vec!["ses_root".into()]);
         l
+    }
+
+    fn kids(ids: &[&str]) -> Vec<SessionInfo> {
+        ids.iter().map(|id| SessionInfo { id: (*id).into(), parent: Some("ses_root".into()), ..SessionInfo::default() }).collect()
     }
 
     fn info(outcome: &str, idle: i64, viewed: Option<i64>) -> SessionInfo {
@@ -848,6 +888,26 @@ mod tests {
     }
 
     #[test]
+    fn a_family_reports_its_subagents_with_their_runs() {
+        let mut l = live();
+        let created = json!({"sessionID": "ses_child", "info": {"id": "ses_child", "parentID": "ses_root", "title": "Find callers", "agent": "explore", "time": {"created": 5}}});
+        assert!(l.apply("session.created", &created).0, "a new subagent is news");
+        l.apply("session.execution.started", &json!({"sessionID": "ses_child"}));
+        let f = l.family_snapshot();
+        let child = f.sessions.iter().find(|i| i.id == "ses_child").expect("the subagent");
+        assert_eq!((child.parent.as_deref(), child.agent.as_str(), child.title.as_str()), (Some("ses_root"), "explore", "Find callers"));
+        assert_eq!(f.running, ["ses_child"]);
+        l.apply("session.execution.succeeded", &json!({"sessionID": "ses_child"}));
+        let f = l.family_snapshot();
+        assert_eq!(f.sessions.iter().find(|i| i.id == "ses_child").and_then(|i| i.outcome.as_deref()), Some("succeeded"));
+        assert!(f.running.is_empty());
+        l.apply("session.created", &json!({"sessionID": "ses_x", "info": {"id": "ses_x", "parentID": "ses_other"}}));
+        assert!(!l.family_snapshot().sessions.iter().any(|i| i.id == "ses_x"), "another family's isn't");
+        l.watch(vec![]);
+        assert!(l.family_snapshot().sessions.is_empty(), "an unwatched family goes");
+    }
+
+    #[test]
     fn forms_are_waiting_for_input_and_others_sessions_are_ignored() {
         let mut l = live();
         let form = json!({"form": {"id": "frm_1", "sessionID": "ses_root", "state": "pending", "title": "Which?", "fields": []}});
@@ -864,7 +924,7 @@ mod tests {
         let mut l = live();
         l.apply("permission.asked", &json!({"id": "per_old", "sessionID": "ses_root", "action": "edit"}));
         let fresh = parse_permission(&json!({"id": "per_new", "sessionID": "ses_root", "action": "bash"})).unwrap();
-        l.refreshed("ses_root", None, vec!["ses_child".into()], vec![("ses_root".into(), vec![fresh])], false);
+        l.refreshed("ses_root", None, kids(&["ses_child"]), vec![("ses_root".into(), vec![fresh])], false);
         let ids: Vec<String> = l.snapshot()[0].pending.iter().map(|p| p.id().to_owned()).collect();
         assert_eq!(ids, ["per_new"]);
         l.set_running(vec!["ses_child".into(), "ses_unrelated".into()]);
@@ -876,12 +936,12 @@ mod tests {
     #[test]
     fn a_complete_read_drops_a_gone_subagents_requests() {
         let mut l = live();
-        l.refreshed("ses_root", None, vec!["ses_child".into(), "ses_grandchild".into()], vec![], false);
+        l.refreshed("ses_root", None, kids(&["ses_child", "ses_grandchild"]), vec![], false);
         l.apply("permission.asked", &json!({"id": "per_deep", "sessionID": "ses_grandchild", "action": "bash"}));
         assert_eq!(l.state("ses_root"), SessionState::WaitingApproval);
         l.refreshed("ses_root", None, vec![], vec![("ses_root".into(), vec![])], false);
         assert_eq!(l.state("ses_root"), SessionState::WaitingApproval, "an incomplete read keeps it");
-        l.refreshed("ses_root", None, vec!["ses_child".into(), "ses_grandchild".into()], vec![("ses_root".into(), vec![]), ("ses_child".into(), vec![]), ("ses_grandchild".into(), vec![])], true);
+        l.refreshed("ses_root", None, kids(&["ses_child", "ses_grandchild"]), vec![("ses_root".into(), vec![]), ("ses_child".into(), vec![]), ("ses_grandchild".into(), vec![])], true);
         assert_eq!(l.state("ses_root"), SessionState::Idle, "answered while the stream was down");
     }
 
@@ -1147,6 +1207,7 @@ mod tests {
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::BuildRequested { .. }) | Err(_) => {}
+                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_)) => {}
                 }
             }
         };

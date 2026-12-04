@@ -42,8 +42,20 @@ pub struct AgentLive {
     pub history: crate::history::History,
     /// The window's waker, for what wakes it from other threads (notification clicks).
     pub waker: Option<rune::Waker>,
-    /// The session the live thread keeps a transcript of (the last focus sent).
+    /// The recorded session the chat is about (the side pane's, `wanted_focus`).
     pub focused: Option<String>,
+    /// The subagent of `focused`'s family the chat shows in its place, opened from its row in the
+    /// timeline or the running list (`subagents.rs`); none for `focused`'s own chat.
+    pub child: Option<String>,
+    /// The session the live thread was last told to keep a transcript of: `shown()`.
+    sent_focus: Option<String>,
+    /// The watched families' sessions and who in them runs (`LiveEvent::Family`).
+    pub family: Vec<opencode_kit::model::SessionInfo>,
+    pub running: HashSet<String>,
+    /// The running list over the composer: background shells, jobs and the list's own state.
+    pub shells: opencode_feature_subagents::Shells,
+    /// The running list's elapsed-time clock, whole seconds.
+    pub activity_clock: i64,
     /// The sessions the live thread was last told to follow, and their folders it serves the
     /// `junction` MCP on.
     watched: Vec<String>,
@@ -118,6 +130,12 @@ impl Default for AgentLive {
             history: Default::default(),
             waker: None,
             focused: None,
+            child: None,
+            sent_focus: None,
+            family: Vec::new(),
+            running: HashSet::new(),
+            shells: Default::default(),
+            activity_clock: 0,
             watched: Vec::new(),
             folders: Vec::new(),
             errors: Vec::new(),
@@ -148,6 +166,16 @@ impl Default for AgentLive {
 }
 
 impl AgentLive {
+    /// The session the chat's timeline shows: a subagent opened in it, else the focused one.
+    pub fn shown(&self) -> Option<&str> {
+        self.child.as_deref().or(self.focused.as_deref())
+    }
+
+    /// What's known of family member `id` (`LiveEvent::Family`).
+    pub fn info(&self, id: &str) -> Option<&opencode_kit::model::SessionInfo> {
+        self.family.iter().find(|i| i.id == id)
+    }
+
     /// The transcript the live thread keeps, when it's `session`'s.
     pub fn transcript_of(&self, session: &str) -> Option<&Transcript> {
         self.transcript.as_ref().filter(|t| t.session == session)
@@ -321,21 +349,35 @@ impl State {
             }
             let live = &mut self.agents.live;
             live.focused = want.clone();
-            live.transcript = None;
+            live.child = None;
             live.composer = TextEdit::new("");
             live.files.clear();
             live.paths.clear();
             live.rename = None;
             live.dock = session_view::dock::Dock::default();
-            live.view.expanded.clear();
-            self.live(LiveCommand::Focus(want.clone()));
             if let Some(id) = want {
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
                 self.check_commits(&id);
             }
         }
+        self.sync_shown();
         self.mark_viewed();
+    }
+
+    /// Tells the live thread to keep the shown session's transcript (`AgentLive::shown`) when
+    /// that changed: the focused session, or a subagent opened in its place.
+    pub(crate) fn sync_shown(&mut self) {
+        let live = &mut self.agents.live;
+        let shown = live.shown().map(str::to_owned);
+        if shown == live.sent_focus {
+            return;
+        }
+        live.sent_focus = shown.clone();
+        live.transcript = None;
+        live.view.expanded.clear();
+        self.live(LiveCommand::Focus(shown));
+        crate::subagents::shown_changed(self);
     }
 
     /// A finished or failed run in focus has been seen.
@@ -360,9 +402,18 @@ impl State {
                 crate::pickers::settle(self);
                 self.mark_viewed();
             }
-            LiveEvent::Online(r) => live.online = Some(r),
+            LiveEvent::Online(r) => {
+                let back = r.is_ok();
+                live.online = Some(r);
+                if back {
+                    crate::subagents::reconnected(self);
+                }
+            }
+            LiveEvent::Family(f) => crate::subagents::family(self, f),
+            LiveEvent::BackgroundEvent { ty, data } => crate::subagents::event(self, &ty, &data),
+            LiveEvent::Background(reply) => opencode_feature_subagents::apply_reply(self, *reply),
             LiveEvent::Transcript(t) => {
-                if t.as_ref().is_none_or(|t| Some(&t.session) == live.focused.as_ref()) {
+                if t.as_ref().is_none_or(|t| Some(t.session.as_str()) == live.shown()) {
                     live.transcript = t;
                     live.transcript_version += 1;
                 }

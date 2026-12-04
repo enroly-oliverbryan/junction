@@ -50,6 +50,9 @@ pub const ALL: &[Scene] = &[
     ("agent-disconnect", scene_agent_disconnect),
     ("agent-accent", scene_agent_accent),
     ("agent-suggestion", scene_agent_suggestion),
+    ("agent-subagents", scene_agent_subagents),
+    ("agent-subagents-list", scene_agent_subagents_list),
+    ("agent-subagent", scene_agent_subagent),
     ("agent-commits", scene_agent_commits),
     ("agent-commit", scene_agent_commit),
     ("agent-pr", scene_agent_pr),
@@ -588,6 +591,91 @@ pub(crate) fn scene_agent_chat(s: &mut State) {
         name: "bulk-apply-menu.ts".into(),
         mime: "text/plain".into(),
         path: "/Users/sam/work/lumen/packages/tags/src/bulk-apply-menu.ts".into(),
+    });
+}
+
+/// The agent's run handed its plan's research to two subagents: an explorer still reading the
+/// tag service, and a reviewer that finished. The running list's capsule counts the explorer.
+pub(crate) fn scene_agent_subagents(s: &mut State) {
+    use opencode_kit::model::{Message, Part, SessionInfo, ToolStatus};
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let task = |id: &str, child: &str, agent: &str, about: &str, status: ToolStatus| Part::Tool {
+        id: id.into(),
+        name: "task".into(),
+        metadata: serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }}),
+        status,
+        title: about.into(),
+        input: serde_json::json!({"description": about, "subagent_type": agent, "prompt": about}),
+        files: vec![],
+    };
+    let t = s.agents.live.transcript.as_mut().expect("the chat's transcript");
+    if let Some(Message::Assistant(a)) = t.messages.get_mut(1) {
+        a.parts.pop();
+        a.parts.push(Part::Text { text: "Two things to check before changing the query: who else calls it, and how archiving is tested.".into() });
+        a.parts.push(task("t5", "ses_c1", "explore", "Find every caller of TagService.list", ToolStatus::Running));
+        a.parts.push(task("t6", "ses_c2", "reviewer", "Review the archived-tag tests", ToolStatus::Completed));
+    }
+    // Its run is over: the explorer alone keeps it going.
+    let now = chrono::Utc::now().timestamp_millis();
+    let dir = "/Users/sam/.local/share/opencode/worktree/brave-otter";
+    let info = |id: &str, parent: Option<&str>, agent: &str, title: &str, created: i64, outcome: Option<&str>| SessionInfo {
+        id: id.into(),
+        parent: parent.map(String::from),
+        directory: dir.into(),
+        agent: agent.into(),
+        title: title.into(),
+        created,
+        idle: outcome.map(|_| created + 48_000),
+        outcome: outcome.map(String::from),
+        model: opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() },
+        ..Default::default()
+    };
+    s.agents.live.family = vec![
+        info("ses_2", None, "build", "", now - 600_000, None),
+        info("ses_c1", Some("ses_2"), "explore", "Find every caller of TagService.list", now - 95_000, None),
+        info("ses_c2", Some("ses_2"), "reviewer", "Review the archived-tag tests", now - 140_000, Some("succeeded")),
+    ];
+    s.agents.live.running = ["ses_c1".to_owned()].into();
+}
+
+/// The running list open over the composer.
+pub(crate) fn scene_agent_subagents_list(s: &mut State) {
+    scene_agent_subagents(s);
+    opencode_feature_subagents::shells::set_open(s, true);
+}
+
+/// The explorer's page, opened from its row: its timeline, and its status bar in the
+/// composer's place.
+pub(crate) fn scene_agent_subagent(s: &mut State) {
+    use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
+    scene_agent_subagents(s);
+    crate::subagents::show(s, "ses_c1");
+    let tool = |id: &str, name: &str, status: ToolStatus, title: &str| Part::Tool {
+        id: id.into(),
+        name: name.into(),
+        status,
+        title: title.into(),
+        input: serde_json::Value::Null,
+        files: vec![],
+        metadata: serde_json::Value::Null,
+    };
+    s.agents.live.transcript = Some(opencode_kit::model::Transcript {
+        session: "ses_c1".into(),
+        messages: vec![
+            Message::User { id: "msg_c1".into(), text: "Find every caller of TagService.list and say which pass includeArchived.".into() },
+            Message::Assistant(Assistant {
+                id: "msg_c2".into(),
+                parts: vec![
+                    tool("c1", "grep", ToolStatus::Completed, "TagService\\.list\\("),
+                    Part::Text { text: "Four callers. The catalog page and the export job want archived tags; the bulk-apply menu and the tag picker don't.".into() },
+                    tool("c2", "read", ToolStatus::Completed, "packages/tags/src/tag-picker.ts"),
+                    tool("c3", "read", ToolStatus::Running, "packages/exports/src/tag-export.ts"),
+                ],
+                ..Assistant::default()
+            }),
+        ],
     });
 }
 

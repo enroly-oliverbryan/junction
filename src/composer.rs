@@ -129,9 +129,10 @@ impl opencode_kernel::AppEnv for State {
     fn waker(&self) -> Option<rune::Waker> {
         self.agents.live.waker.clone()
     }
-    /// The session the chat shows: what the menus, the todos and Find are about.
+    /// The session the chat shows: what the menus, the todos and Find are about, or a subagent
+    /// opened in its place (`subagents.rs`).
     fn active_session_id(&self) -> Option<&str> {
-        self.agents.live.focused.as_deref()
+        self.agents.live.shown()
     }
 }
 /// The features' failures (a rewind or fork the server refused) show on the chat's error line.

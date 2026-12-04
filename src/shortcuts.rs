@@ -47,6 +47,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
                 ("Previous prompt", Chat(Bind::MessagePrev)),
                 ("Next prompt", Chat(Bind::MessageNext)),
                 ("Jump to message", Chat(Bind::JumpToMessage)),
+                ("Back from a subagent to its session", Caps(&["Esc"])),
                 ("Choose a model", View(ViewBind::Model)),
                 ("Cycle the effort", View(ViewBind::Variant)),
             ],

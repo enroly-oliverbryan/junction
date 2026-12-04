@@ -23,6 +23,7 @@ mod setup;
 mod shortcuts;
 mod sounds;
 mod sources;
+mod subagents;
 mod store;
 mod sync;
 mod theme;

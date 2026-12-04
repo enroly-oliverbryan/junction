@@ -36,11 +36,13 @@ opencode-feature-mentions = { git = "https://github.com/anomalyco/opencode-rune"
 opencode-feature-composer-input = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 opencode-kernel = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 # OpenCode Desktop's session features for the chat: the todos pill (timeline-extras), Find in the
-# transcript, message navigation, Rewind and Fork (history), and system notifications; opencode-ui
+# transcript, message navigation, Rewind and Fork (history), subagents' pages and the running
+# list over the composer (subagents), and system notifications; opencode-ui
 # for the message menu's popup.
 opencode-feature-timeline-extras = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 opencode-feature-find = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 opencode-feature-history = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
+opencode-feature-subagents = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "399bec04786271feccea35816c4bc1db949eefba" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
