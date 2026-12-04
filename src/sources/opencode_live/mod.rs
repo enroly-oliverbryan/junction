@@ -591,6 +591,11 @@ impl Runner {
                 let r = server.fork_session(&session, before.as_deref()).map(|info| forked = Some(info));
                 (session, r)
             }
+            // The compaction itself arrives as the transcript's `session.compaction.*` events.
+            Write::Compact { session, id, model } => {
+                let r = server.compact(&session, &id, model.as_ref());
+                (session, r)
+            }
             _ => return,
         };
         match ticket {
@@ -625,6 +630,7 @@ impl Runner {
                 LiveCommand::Write(w) => {
                     let ticket = match w.0 {
                         Write::Tracked { ticket, .. } => ticket,
+                        Write::Compact { session, .. } => return (self.emit)(LiveEvent::Failed { session, error }),
                         _ => return,
                     };
                     (self.emit)(LiveEvent::Written { ticket, result: Box::new(Err(WireError::from(error))) })

@@ -303,6 +303,10 @@ impl ComposerHost for State {
         // as the command and its arguments (`composer.rs`).
         let (mut wire, command) = self.menus_wire();
         self.close_menus(tx);
+        // Junction's own commands (`/compact`) run here and send nothing.
+        if opencode_feature_composer_input::slash::run_slash(self, &wire.text, tx) {
+            return;
+        }
         // A model or effort picked for the session goes with it, switching the session first.
         let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
         // A staged revert is committed by the send: the messages it hid go first (`history.rs`).

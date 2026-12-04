@@ -1,7 +1,8 @@
 //! OpenCode Desktop's session features in the chat, from opencode-rune's feature crates, with
 //! `State` as their host: the agent's plan as a pill over the composer
 //! (`opencode-feature-timeline-extras::todos`), the session's context usage in the composer's
-//! toolbar (Desktop's Context plugin, read through session-view's `usage`) and Find in the
+//! toolbar (Desktop's Context plugin, read through session-view's `usage`), compacting the
+//! session (Desktop's Compact session: `/compact`, or the context popover's button) and Find in the
 //! transcript (`opencode-feature-find`, ⌘F, ⌘G and ⇧⌘G, its bar under the chat's header).
 
 use opencode_feature_find::{self as find, Find, FindHost};
@@ -151,26 +152,62 @@ pub fn context_usage(s: &State) -> Option<ContextUsage> {
     Some(ContextUsage { tokens, limit })
 }
 
+/// "45,213 tokens, 23% of the 200K context window", or the tokens alone without a window.
+pub fn context_summary(u: &ContextUsage) -> String {
+    use session_view::compaction::compact;
+    match (u.percent(), u.limit) {
+        (Some(pct), Some(limit)) => format!("{} tokens, {pct}% of the {} context window", grouped(u.tokens), compact(limit)),
+        _ => format!("{} tokens", grouped(u.tokens)),
+    }
+}
+
+/// Why the chat's session can't be compacted now; None when it can. Nothing to compact is
+/// no step's tokens since the session's start or its last compaction (`context_usage`).
+pub fn compact_blocked(s: &State) -> Option<&'static str> {
+    let session = s.agents.live.focused.as_deref()?;
+    if s.agent_running(session) {
+        return Some("Compacting waits for the run to finish");
+    }
+    if context_usage(s).is_none_or(|u| u.tokens == 0) {
+        return Some("Nothing to compact yet");
+    }
+    None
+}
+
+impl State {
+    /// Compacts the chat's session, as Desktop's Compact session does
+    /// (`apps/desktop/src/shell/commands/mod.rs` `compact`): the server summarises it to shrink
+    /// its context, switching it to the composer's picked model first. The compaction shows in
+    /// the timeline as it runs; a refusal shows on the chat's error line.
+    pub(crate) fn compact_session(&mut self) {
+        use opencode_kit::client::Write;
+        let Some(session) = self.agents.live.focused.clone() else { return };
+        if let Some(why) = compact_blocked(self) {
+            return self.chat_error(why.to_owned());
+        }
+        let (_, model) = session_view::pickers::PickerHost::picked_choice(self);
+        let id = opencode_kit::client::message_id();
+        self.clear_agent_error(&session);
+        self.live(crate::sources::opencode_live::LiveCommand::Write(Box::new(crate::sources::opencode_live::Tracked(Write::Compact { session, id, model }))));
+    }
+}
+
 /// The composer toolbar's context usage, left of the send button: Desktop's ring of the window
 /// used, then the tokens and that share; its tooltip has the exact count and window. A press
-/// opens the plan limits' popover (`usage.rs`) above it, while a provider's limits are read.
+/// opens the context popover (`usage.rs`) above it: Compact session, and the plan limits while
+/// a provider's are read.
 pub fn context_indicator(s: &State, p: &Pal) -> Option<El> {
     use session_view::compaction::compact;
     let u = context_usage(s)?;
-    let (words, mut help) = match (u.percent(), u.limit) {
-        (Some(pct), Some(limit)) => (
-            format!("{} · {pct}%", compact(u.tokens)),
-            format!("{} tokens, {pct}% of the {} context window", grouped(u.tokens), compact(limit)),
-        ),
-        _ => (compact(u.tokens), format!("{} tokens", grouped(u.tokens))),
+    let words = match u.percent() {
+        Some(pct) => format!("{} · {pct}%", compact(u.tokens)),
+        None => compact(u.tokens),
     };
+    let mut help = context_summary(&u);
     let ring = u.percent().map(|pct| session_view::composer::attachments::progress_circle(p, pct));
     let label = rune::row().gap(6.0).center_y().children(ring).child(rune::text(words).font(opencode_ui::style::UI.features("\"tnum\"")).color(p.faint));
-    if !crate::usage::available(s) {
-        return Some(rune::row().key("context-usage").role("status").label(help.clone()).help(help).h(28.0).px(6.0).center_y().child(label.a11y_hidden()));
-    }
     let open = s.usage.open;
-    help.push_str(" · Usage limits");
+    help.push_str(if crate::usage::available(s) { " · Compact, usage limits" } else { " · Compact" });
     let mut button = session_view::composer::ghost_with(p, "context-usage", label.a11y_hidden(), false, open)
         .px(6.0)
         .label(help.clone())
@@ -202,4 +239,75 @@ pub fn escape(s: &mut State, tx: &mut Tx) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode_kit::client::Write;
+    use opencode_kit::model::{Compaction, CompactionStatus, Message};
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    use super::*;
+    use crate::model::SessionState;
+    use crate::sources::opencode_live::LiveCommand;
+    use crate::sync::Command;
+
+    /// The live session idle, its last step's tokens counted, and what it sends caught.
+    fn idle() -> (State, UnboundedReceiver<Command>) {
+        let mut s = crate::init();
+        crate::scene_agent_live(&mut s);
+        let l = &mut s.agents.live.sessions[0];
+        l.state = SessionState::Idle;
+        l.pending.clear();
+        let (commands, rx) = unbounded_channel();
+        s.link = Some(crate::sync::Link { commands, events: std::sync::mpsc::channel().1 });
+        (s, rx)
+    }
+
+    fn compacted(rx: &mut UnboundedReceiver<Command>) -> Option<String> {
+        std::iter::from_fn(|| rx.try_recv().ok()).find_map(|c| match c {
+            Command::Live(LiveCommand::Write(w)) => match w.0 {
+                Write::Compact { session, id, .. } => {
+                    assert!(!id.is_empty(), "a client message id");
+                    Some(session)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn compact_asks_the_server_for_the_chats_session() {
+        let (mut s, mut rx) = idle();
+        assert_eq!(compact_blocked(&s), None);
+        s.compact_session();
+        assert_eq!(compacted(&mut rx).as_deref(), Some("ses_2"));
+    }
+
+    #[test]
+    fn compact_waits_for_the_run_and_for_something_to_compact() {
+        let (mut s, mut rx) = idle();
+        s.agents.live.sessions[0].state = SessionState::Running;
+        assert_eq!(compact_blocked(&s), Some("Compacting waits for the run to finish"));
+        s.compact_session();
+        assert_eq!(compacted(&mut rx), None);
+        assert!(s.agents.live.error("ses_2").is_some(), "says why on the chat's error line");
+
+        s.agents.live.sessions[0].state = SessionState::Idle;
+        let done = Compaction { id: "cmp_1".into(), status: CompactionStatus::Completed, manual: true, ..Default::default() };
+        s.agents.live.transcript.as_mut().unwrap().messages.push(Message::Compaction(done));
+        assert_eq!(compact_blocked(&s), Some("Nothing to compact yet"), "no step since the last compaction");
+    }
+
+    #[test]
+    fn slash_compact_runs_instead_of_sending() {
+        let (mut s, mut rx) = idle();
+        s.agents.live.composer = rune::TextEdit::new("/compact");
+        session_view::composer::ComposerHost::composer_send(&mut s, &mut Tx::default());
+        assert_eq!(compacted(&mut rx).as_deref(), Some("ses_2"));
+        assert!(s.agents.live.composer.text.is_empty(), "the draft clears");
+        let sent = std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::Live(LiveCommand::Send { .. })));
+        assert!(!sent, "no prompt goes");
+    }
 }

@@ -6,7 +6,7 @@
 //! `State` is their host, as it is session-view's; the searches run on the menus' own threads.
 
 use opencode_feature_composer_input::prompt_history::PromptHistory;
-use opencode_feature_composer_input::slash::{self, Slash, SlashHost};
+use opencode_feature_composer_input::slash::{self, BuiltinSlashCommand, Slash, SlashHost};
 use opencode_feature_composer_input::suggestions::{self, Suggest, SuggestionsHost, machine};
 use opencode_feature_mentions::{self as mentions, Mentions, MentionsHost, refs};
 use opencode_kit::client::Server;
@@ -205,7 +205,31 @@ impl SlashHost for State {
     fn refresh_slash_suggestions(&mut self, tx: &mut Tx) {
         suggestions::refresh_suggestions(self, tx);
     }
+    /// Junction's own: `/compact` (Desktop's `session.compact`).
+    fn builtin_slash_commands(&self) -> Vec<BuiltinSlashCommand> {
+        if self.agents.live.focused.is_none() {
+            return Vec::new();
+        }
+        vec![BuiltinSlashCommand {
+            id: COMPACT,
+            name: "compact".into(),
+            title: "Compact session".into(),
+            description: "Summarise the session to reduce its context".into(),
+            keys: Vec::new(),
+            args: false,
+        }]
+    }
+    fn run_builtin_command(&mut self, id: &str, tx: &mut Tx) {
+        if id == COMPACT {
+            self.close_menus(tx);
+            self.compact_session();
+            tx.instant();
+        }
+    }
 }
+
+/// `/compact`'s id, as Desktop registers it.
+const COMPACT: &str = "session.compact";
 
 impl MentionsHost for State {
     fn mentions(&self) -> &Mentions {

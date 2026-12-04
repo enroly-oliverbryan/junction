@@ -1,5 +1,7 @@
-//! The usage popover: the Claude and ChatGPT plan limits behind Claude Code and Codex, from the
-//! chat composer's context indicator (`chat_features::context_indicator`), drawn as T3 Code draws them (`apps/web/src/components/usage/UsageLimits.tsx`):
+//! The context popover, from the chat composer's context indicator
+//! (`chat_features::context_indicator`): the session's context used with Compact
+//! (`State::compact_session`), then the Claude and ChatGPT plan limits behind Claude Code and
+//! Codex, drawn as T3 Code draws them (`apps/web/src/components/usage/UsageLimits.tsx`):
 //! a row per window with the share left, a bar of what's left, and when it resets. Which providers are read is a setting
 //! (`Settings::usage`, Connections › Usage limits); `sources::usage` reads them.
 
@@ -80,9 +82,6 @@ impl State {
         if !self.settings.usage.contains(&p) {
             self.usage.reads.remove(&p);
         }
-        if self.settings.usage.is_empty() {
-            self.usage.open = false;
-        }
     }
 }
 
@@ -102,13 +101,57 @@ pub fn available(s: &State) -> bool {
     !s.settings.usage.is_empty()
 }
 
-/// The popover, above the chat composer's context indicator, while it's open.
+/// The popover, above the chat composer's context indicator, while it's open: the session's
+/// context with Compact, then the plan limits while a provider's are read.
 pub fn popover(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    if !available(s) || !s.usage.open {
+    if !s.usage.open {
         return;
     }
+    let Some(context) = context(s, k) else { return };
+    let mut body = col().w(440.0).gap(16.0).child(context);
+    if available(s) {
+        body = body.child(limits(s, k));
+    }
+    // Wider than a popover's default 320 points: a window's row is T3's three columns.
+    let wide = crate::theme::popover_kit(k, 200.0, 480.0);
+    // Its trigger is the indicator, drawn in the composer's toolbar under `ANCHOR`.
+    Popover::new("usage")
+        .title("Context")
+        .label("Context")
+        .placement(Placement::TopEnd)
+        .padding(12.0)
+        .child(body)
+        .open(true)
+        .on_close(|s: &mut State| s.usage.open = false)
+        .build(&wide, layer);
+}
+
+/// The session's context used, and Compact (`State::compact_session`), off with why while it
+/// can't. None without a session in the chat.
+fn context(s: &State, k: &Kit) -> Option<El> {
+    let c = &k.c;
+    let u = crate::chat_features::context_usage(s)?;
+    let blocked = crate::chat_features::compact_blocked(s);
+    let compact = button("Compact")
+        .disabled(blocked.is_some())
+        .on_press(|s: &mut State| {
+            s.usage.open = false;
+            s.compact_session();
+        })
+        .build(k)
+        .key("context-compact")
+        .help("Summarise the session to reduce its context");
+    let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(text(crate::chat_features::context_summary(&u)).font(k.ty.small).color(c.text_base).wrap());
+    if let Some(why) = blocked {
+        words = words.child(text(why).font(k.ty.small).color(c.text_faint));
+    }
+    Some(row().key("context").w_full().gap(12.0).center_y().child(words).child(compact))
+}
+
+/// The plan limits: a section per provider, then when they were read and Refresh.
+fn limits(s: &State, k: &Kit) -> El {
     let now = s.now * 1000;
-    let mut body = col().w(440.0).gap(16.0);
+    let mut body = col().w_full().gap(16.0).child(text("Usage limits").font(k.ty.ui_medium).color(k.c.text_base));
     for p in &s.settings.usage {
         body = body.child(provider(*p, s.usage.reads.get(p), now, k));
     }
@@ -128,19 +171,7 @@ pub fn popover(s: &State, k: &Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("usage-refresh");
-    body = body.child(foot.child(el().grow(1.0)).child(refresh));
-    // Wider than a popover's default 320 points: a window's row is T3's three columns.
-    let wide = crate::theme::popover_kit(k, 200.0, 480.0);
-    // Its trigger is the indicator, drawn in the composer's toolbar under `ANCHOR`.
-    Popover::new("usage")
-        .title("Usage limits")
-        .label("Usage limits")
-        .placement(Placement::TopEnd)
-        .padding(12.0)
-        .child(body)
-        .open(true)
-        .on_close(|s: &mut State| s.usage.open = false)
-        .build(&wide, layer);
+    body.child(foot.child(el().grow(1.0)).child(refresh))
 }
 
 /// "just now", "4m ago", "2h 10m ago".
@@ -278,6 +309,6 @@ mod tests {
         assert_eq!(s.settings.usage, [Provider::Claude]);
         assert!(!s.usage.reads.contains_key(&Provider::Codex));
         s.toggle_usage_provider(Provider::Claude);
-        assert!(!s.usage.open, "nothing left to show");
+        assert!(s.usage.open, "the context and Compact stay");
     }
 }
