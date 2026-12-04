@@ -25,17 +25,25 @@ pub const MCP_NAME: &str = "junction";
 pub const TOOL: &str = "suggest_commit";
 
 const DESCRIPTION: &str = "Suggest a commit to the user. You're running in Junction, where the user commits your work themselves: don't run `git commit`. \
-When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work (for example \"frontend screen 1\", \"backend\", \"shared types\") and call this once per group, with a commit message in the repository's style and the files in that group. \
+When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work (for example \"frontend screen 1\", \"backend\", \"shared types\") and call this once per group, with a one-line commit message in the repository's style (no body) and the files in that group. \
 Each file goes in one suggestion only, and a renamed file needs both its old and new path. \
 The user sees each suggestion in Junction with its diff, can edit the message, and commits it. This returns at once: don't wait for the commit.";
 
 pub const INSTRUCTIONS: &str = "You're running in Junction, where the user commits your work themselves: don't run `git commit`. \
-When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work and call this server's `suggest_commit` tool once per group, with a commit message in the repository's style and the group's files (each file in one suggestion only; a renamed file needs both paths). \
+When work is ready to commit, or the user asks for commits (as the `commits` skill does), group your changes by area of work and call this server's `suggest_commit` tool once per group, with a one-line commit message in the repository's style (no body) and the group's files (each file in one suggestion only; a renamed file needs both paths). \
 The user reviews each suggestion's diff in Junction, can edit its message, and commits it. The tool returns at once: don't wait for the commit.";
 
 /// Told to every session Junction starts, with its first prompt: with code mode on, the tool's
 /// description isn't in the system prompt until the agent searches for it, so it wouldn't know.
 const BRIEFING: &str = "## Committing in Junction\n\n\
+You're running in Junction, where I commit your work myself: don't run `git commit`. \
+Whenever you finish work that needs committing, without being asked, call the `junction` MCP's `suggest_commit` tool \
+(in code mode: `tools.junction.suggest_commit`) once per group of files by area of work, with a one-line message in the repository's style (no body). \
+Don't write commit messages in the chat instead.";
+
+/// `BRIEFING` as sessions were sent it before messages were one line, still taken off their
+/// first prompts.
+const BRIEFING_BEFORE_ONE_LINE: &str = "## Committing in Junction\n\n\
 You're running in Junction, where I commit your work myself: don't run `git commit`. \
 Whenever you finish work that needs committing, without being asked, call the `junction` MCP's `suggest_commit` tool \
 (in code mode: `tools.junction.suggest_commit`) once per group of files by area of work, with a message in the repository's style. \
@@ -68,13 +76,15 @@ pub fn briefing_len(dir: &Path) -> usize {
 /// A user message's text as the chat shows it: without the briefing, which leads a first prompt
 /// (or, from Junctions before it moved, ends one).
 pub fn unbriefed(text: &str) -> &str {
-    if let Some(rest) = text.strip_prefix(BRIEFING) {
-        // Briefings from before `suggest_pr` lack its line.
-        let rest = rest.strip_prefix(PR_BRIEFING).unwrap_or(rest);
-        let rest = rest.strip_prefix(BUILD_BRIEFING).unwrap_or(rest);
-        return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
+    for briefing in [BRIEFING, BRIEFING_BEFORE_ONE_LINE] {
+        if let Some(rest) = text.strip_prefix(briefing) {
+            // Briefings from before `suggest_pr` lack its line.
+            let rest = rest.strip_prefix(PR_BRIEFING).unwrap_or(rest);
+            let rest = rest.strip_prefix(BUILD_BRIEFING).unwrap_or(rest);
+            return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
+        }
     }
-    text.trim_end().strip_suffix(BRIEFING).map_or(text, str::trim_end)
+    text.trim_end().strip_suffix(BRIEFING_BEFORE_ONE_LINE).map_or(text, str::trim_end)
 }
 
 /// Why a session that isn't Junction's can't use the tool.
@@ -86,7 +96,7 @@ pub fn tools() -> Vec<McpTool> {
         "properties": {
             "message": {
                 "type": "string",
-                "description": "The commit message: a subject line, then a blank line and a body if one helps."
+                "description": "The commit message: one line, no body. Only the first line is kept."
             },
             "files": {
                 "type": "array",
@@ -100,9 +110,15 @@ pub fn tools() -> Vec<McpTool> {
     vec![McpTool::new(TOOL, DESCRIPTION, schema)]
 }
 
-/// A call's arguments: its message and files.
+/// The message a suggestion keeps: the first non-empty line of what the agent sent, so a body
+/// written anyway doesn't land in the commit.
+pub fn subject(message: &str) -> &str {
+    message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+/// A call's arguments: its message (`subject`) and files.
 pub fn parse(args: &Value) -> Result<(String, Vec<String>), String> {
-    let message = args["message"].as_str().map(str::trim).filter(|m| !m.is_empty()).ok_or("`message` is missing or empty.")?;
+    let message = args["message"].as_str().map(subject).filter(|m| !m.is_empty()).ok_or("`message` is missing or empty.")?;
     let files: Vec<String> = match &args["files"] {
         Value::Array(list) => list.iter().map(|f| f.as_str().map(str::to_owned).ok_or("`files` must be a list of paths.")).collect::<Result<_, _>>()?,
         _ => return Err("`files` must be a list of paths.".into()),
@@ -143,7 +159,9 @@ mod tests {
     #[test]
     fn arguments_need_a_message_and_a_list_of_files() {
         assert_eq!(parse(&json!({"message": " Fix it ", "files": ["a"]})), Ok(("Fix it".into(), vec!["a".into()])));
+        assert_eq!(parse(&json!({"message": "\n Fix it \n\nBecause reasons.", "files": ["a"]})), Ok(("Fix it".into(), vec!["a".into()])));
         assert!(parse(&json!({"message": "", "files": ["a"]})).is_err());
+        assert!(parse(&json!({"message": " \n ", "files": ["a"]})).is_err());
         assert!(parse(&json!({"files": ["a"]})).is_err());
         assert!(parse(&json!({"message": "x", "files": "a"})).is_err());
         assert!(parse(&json!({"message": "x", "files": [1]})).is_err());
@@ -172,8 +190,9 @@ mod tests {
         let elsewhere = Repo::new("unbriefed");
         assert_eq!(unbriefed(&briefed("Add a copy button", &elsewhere.0)), "Add a copy button");
         assert_eq!(unbriefed(&briefed("Add a copy button", Path::new(env!("CARGO_MANIFEST_DIR")))), "Add a copy button");
-        assert_eq!(unbriefed(&format!("Add a copy button\n\n{BRIEFING}\n")), "Add a copy button", "as an older Junction sent it");
-        assert_eq!(unbriefed(&format!("{BRIEFING}{BUILD_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before suggest_pr");
+        assert_eq!(unbriefed(&format!("Add a copy button\n\n{BRIEFING_BEFORE_ONE_LINE}\n")), "Add a copy button", "as an older Junction sent it");
+        assert_eq!(unbriefed(&format!("{BRIEFING_BEFORE_ONE_LINE}{BUILD_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before suggest_pr");
+        assert_eq!(unbriefed(&format!("{BRIEFING_BEFORE_ONE_LINE}{PR_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before one-line messages");
         assert_eq!(unbriefed("Add a copy button"), "Add a copy button");
     }
 

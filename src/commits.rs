@@ -359,18 +359,19 @@ fn is_suggest_call(name: &str) -> bool {
     name.strip_prefix(crate::sources::commit_tool::MCP_NAME).and_then(|rest| rest.strip_prefix(['.', '_'])) == Some(tool)
 }
 
-/// The pending suggestion a timeline call in `session` made, matched by its message (then its
+/// The pending suggestion a timeline call in `session` made, matched by its message's subject
+/// (suggestions from before messages were one line may have a body) (then its
 /// files, when two have the same message). None for a call that failed or was committed or
 /// dismissed since.
 pub fn for_call<'a>(s: &'a State, session: &str, call: &session_view::tools::Call) -> Option<&'a CommitSuggestion> {
     if !is_suggest_call(call.name) || *call.status != opencode_kit::model::ToolStatus::Completed {
         return None;
     }
-    let message = call.input["message"].as_str()?.trim();
+    let message = crate::sources::commit_tool::subject(call.input["message"].as_str()?);
     let files: Vec<&str> = call.input["files"].as_array().map(|l| l.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
     // A subagent's call shows in its own session; its suggestion is its root's (the chat's).
     let focused = s.agents.live.focused.as_deref();
-    let mut same = s.agents.commits.list.iter().filter(|c| (c.session == session || Some(c.session.as_str()) == focused) && c.message == message);
+    let mut same = s.agents.commits.list.iter().filter(|c| (c.session == session || Some(c.session.as_str()) == focused) && crate::sources::commit_tool::subject(&c.message) == message);
     let first = same.clone().next();
     same.find(|c| c.files.iter().map(String::as_str).eq(files.iter().copied())).or(first)
 }
