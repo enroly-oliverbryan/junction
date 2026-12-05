@@ -83,8 +83,9 @@ fn gh_in(dir: &std::path::Path, account: &str, args: &[&str], stdin: Option<&str
 }
 
 /// A pull request to open from `head`, or the open one `number` to update, in `dir`'s
-/// repository as `account`. An empty `base` is the repository's default branch (or, updating,
-/// the one it has). Blocking. Returns its URL.
+/// repository as `account`. An empty `base` is the repository's default branch, or, updating,
+/// leaves its base alone: `gh pr edit` sends no base then, which GitHub needs for a pull request
+/// in a stack (it refuses any base for one, even the one it has). Blocking. Returns its URL.
 pub struct PrRequest<'a> {
     pub account: &'a str,
     pub head: &'a str,
@@ -116,6 +117,37 @@ pub fn open_pr(dir: &std::path::Path, r: &PrRequest) -> Result<String, String> {
         None => out.lines().rev().map(str::trim).find(|l| l.starts_with("https://")).map(str::to_owned).ok_or_else(|| format!("gh didn't say where it opened it: {out}")),
         Some(n) => gh_in(dir, r.account, &["pr", "view", &n.to_string(), "--json", "url", "--jq", ".url"], None),
     }
+}
+
+/// An open pull request's branches, read before updating it: its own head (what's pushed) and
+/// the base it has (sent again only when it changes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrRefs {
+    pub head: String,
+    pub base: String,
+}
+
+/// Pull request `number`'s branches in `dir`'s repository, as `account`. Errors for one that
+/// isn't open. Blocking.
+pub fn pr_refs(dir: &std::path::Path, account: &str, number: u64) -> Result<PrRefs, String> {
+    let out = gh_in(dir, account, &["pr", "view", &number.to_string(), "--json", "headRefName,baseRefName,state"], None)?;
+    let v: Value = serde_json::from_str(&out).map_err(|e| format!("reading #{number}: {e}"))?;
+    parse_refs(number, &v)
+}
+
+fn parse_refs(number: u64, v: &Value) -> Result<PrRefs, String> {
+    match v["state"].as_str() {
+        Some("OPEN") => {}
+        Some(state) => return Err(format!("#{number} is {}, not open.", state.to_lowercase())),
+        None => return Err(format!("GitHub didn't say whether #{number} is open.")),
+    }
+    let field = |k: &str| v[k].as_str().map(str::to_owned).filter(|s| !s.is_empty()).ok_or_else(|| format!("GitHub didn't give #{number}'s {k}."));
+    Ok(PrRefs { head: field("headRefName")?, base: field("baseRefName")? })
+}
+
+/// Whether `gh` said GitHub refused a base change because the pull request is in a stack.
+pub fn refused_for_stack(said: &str) -> bool {
+    said.to_lowercase().contains("part of a stack")
 }
 
 pub fn token(account: &str) -> Result<String, Error> {
@@ -602,6 +634,18 @@ mod tests {
         assert_eq!(pr_args(&r), ["pr", "create", "--head", "lum-1", "--title", "Copy button", "--body-file", "-"]);
         let r = PrRequest { base: "main", number: Some(7), ..r };
         assert_eq!(pr_args(&r), ["pr", "edit", "7", "--title", "Copy button", "--body-file", "-", "--base", "main"]);
+        let r = PrRequest { base: " ", ..r };
+        assert_eq!(pr_args(&r), ["pr", "edit", "7", "--title", "Copy button", "--body-file", "-"], "no base: it keeps its own");
+    }
+
+    #[test]
+    fn an_open_prs_branches_are_read_and_a_stack_refusal_recognised() {
+        let v = json!({"state": "OPEN", "headRefName": "audit-m2", "baseRefName": "audit-m1"});
+        assert_eq!(parse_refs(9, &v), Ok(PrRefs { head: "audit-m2".into(), base: "audit-m1".into() }));
+        assert!(parse_refs(9, &json!({"state": "MERGED", "headRefName": "a", "baseRefName": "b"})).unwrap_err().contains("#9 is merged"));
+        assert!(parse_refs(9, &json!({"state": "OPEN", "headRefName": "a"})).unwrap_err().contains("baseRefName"));
+        assert!(refused_for_stack("GraphQL: Cannot change the base branch because the pull request is part of a stack. (updatePullRequest)"));
+        assert!(!refused_for_stack("GraphQL: Could not resolve to a PullRequest"));
     }
 
     /// Hits the real API: `cargo test live_github -- --ignored --nocapture`.

@@ -19,6 +19,7 @@ use crate::State;
 use crate::commits::{GitDone, GitJob};
 use crate::model::{PrState, PrSuggestion};
 use crate::sounds::Sound;
+use crate::sources::pr_tool::Target;
 use crate::sync::Command;
 use crate::view::{amber, button, red};
 
@@ -28,9 +29,18 @@ pub struct Prs {
     pub list: Vec<PrSuggestion>,
     /// The Open pull request popover, while open.
     pub form: Option<PrForm>,
-    /// The pull request last opened or updated here, per session: its title, its URL, whether
-    /// it was an update, and when. Shown under the tray for `commits::LAST_FOR` (`commits::expire`).
-    pub opened: HashMap<String, (String, String, bool, Instant)>,
+    /// The pull request last opened or updated here, per session. Shown under the tray for
+    /// `commits::LAST_FOR` (`commits::expire`), or, with a note, until dismissed or replaced.
+    pub opened: HashMap<String, OpenedPr>,
+}
+
+pub struct OpenedPr {
+    pub title: String,
+    pub url: String,
+    pub update: bool,
+    /// What didn't go as asked (a base GitHub refused for a stack).
+    pub note: Option<String>,
+    pub at: Instant,
 }
 
 pub struct PrForm {
@@ -38,8 +48,8 @@ pub struct PrForm {
     pub title: TextEdit,
     pub body: TextEdit,
     pub base: TextEdit,
-    /// HEAD's branch: None until read, then `Ok(Some)` on a branch, `Ok(None)` when detached.
-    pub branch: Option<Result<Option<String>, String>>,
+    /// What it goes from (`pr_tool::target`): None until read.
+    pub branch: Option<Result<Target, String>>,
     pub opening: bool,
     pub error: Option<String>,
 }
@@ -95,9 +105,10 @@ impl State {
         }
     }
 
-    /// Opens the popover on `id`, reading the folder's branch.
+    /// Opens the popover on `id`, reading the folder's branch (and an update's pull request).
     pub fn open_pr_form(&mut self, id: i64) {
         let Some(p) = self.pr(id).cloned() else { return };
+        let account = self.settings.github_account.clone();
         self.agents.prs.form = Some(PrForm {
             id,
             title: TextEdit::new(p.title),
@@ -107,7 +118,7 @@ impl State {
             opening: false,
             error: None,
         });
-        self.send(Command::Git(GitJob::PrBranch { id, dir: p.directory }));
+        self.send(Command::Git(GitJob::PrBranch { id, dir: p.directory, account, number: p.number }));
     }
 
     pub fn close_pr_form(&mut self) {
@@ -127,12 +138,16 @@ impl State {
         if f.title.text.trim().is_empty() {
             return Some("The title is empty");
         }
+        let update = self.pr(f.id).is_some_and(|p| p.number.is_some());
         match &f.branch {
+            None if update => Some("Reading the pull request"),
             None => Some("Reading the branch"),
-            Some(Ok(None)) => Some("HEAD isn't on a branch"),
+            Some(Err(_)) if update => Some("Couldn't read the pull request"),
             Some(Err(_)) => Some("Couldn't read the branch"),
-            Some(Ok(Some(b))) if f.base.text.trim() == b => Some("Pick another base"),
-            Some(Ok(Some(_))) => None,
+            // An update needn't push: it's on GitHub already.
+            Some(Ok(t)) if t.head().is_none() => Some("HEAD isn't on a branch"),
+            Some(Ok(t)) if t.head() == Some(f.base.text.trim()) => Some("Pick another base"),
+            Some(Ok(_)) => None,
         }
     }
 
@@ -164,17 +179,24 @@ impl State {
         match done {
             GitDone::PrBranch { id, result } => {
                 if let Some(f) = self.agents.prs.form.as_mut().filter(|f| f.id == id) {
+                    // An update with no base asked for shows the one it has, which stays unless edited.
+                    if let Ok(Target { pr: Some(pr), .. }) = &result
+                        && f.base.text.trim().is_empty()
+                    {
+                        f.base = TextEdit::new(pr.base.clone());
+                    }
                     f.branch = Some(result);
                 }
             }
             GitDone::PrOpened { id, session, result } => match result {
-                Ok(url) => {
+                Ok(opened) => {
                     self.sound(Sound::Pushed);
                     let prs = &mut self.agents.prs;
                     let update = prs.list.iter().find(|p| p.id == id).is_some_and(|p| p.number.is_some());
                     let title = prs.form.as_ref().filter(|f| f.id == id).map(|f| f.title.text.trim().to_owned());
                     let title = title.or_else(|| prs.list.iter().find(|p| p.id == id).map(|p| p.title.clone())).unwrap_or_default();
-                    prs.opened.insert(session.clone(), (title, url.clone(), update, Instant::now()));
+                    let url = opened.url;
+                    prs.opened.insert(session.clone(), OpenedPr { title, url: url.clone(), update, note: opened.note, at: Instant::now() });
                     self.settle_pr(id, PrState::Opened(url));
                     // The push moved the branch, and the board's pull requests have a new one.
                     self.check_commits(&session);
@@ -254,17 +276,32 @@ pub fn tray_rows(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Vec<
         out.push(text(label).font(k.ty.small).color(c.text_faint).key("pr-label"));
         out.push(suggestion_row(s, p, k, layer));
     }
-    if let Some((title, url, update, _)) = s.agents.prs.opened.get(session) {
-        let what = if *update { "Updated" } else { "Opened" };
-        out.push(
-            row()
-                .key("pr-opened")
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text(format!("{what} pull request: {title}")).font(k.ty.small).color(crate::view::green(k)).truncate().grow(1.0).shrink().min_w(0.0))
-                .child(crate::view::open_button("View", url, "pr-opened-view", k)),
-        );
+    if let Some(o) = s.agents.prs.opened.get(session) {
+        let what = if o.update { "Updated" } else { "Opened" };
+        let mut line = row()
+            .key("pr-opened")
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text(format!("{what} pull request: {}", o.title)).font(k.ty.small).color(crate::view::green(k)).truncate().grow(1.0).shrink().min_w(0.0))
+            .child(crate::view::open_button("View", &o.url, "pr-opened-view", k));
+        if o.note.is_some() {
+            let session = session.to_owned();
+            let close = IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Dismiss")
+                .help("Dismiss")
+                .on_press(move |s: &mut State| {
+                    s.agents.prs.opened.remove(&session);
+                })
+                .build(k)
+                .key("pr-opened-dismiss");
+            line = line.child(close);
+        }
+        out.push(line);
+        if let Some(note) = &o.note {
+            out.push(text(note.clone()).font(k.ty.small).color(amber(k)).wrap().key("pr-opened-note"));
+        }
     }
     out
 }
@@ -273,8 +310,8 @@ fn suggestion_row(s: &State, p: &PrSuggestion, k: &Kit, layer: &mut Vec<El>) -> 
     let c = &k.c;
     let id = p.id;
     let into = match (&p.number, p.base.is_empty()) {
-        (Some(_), true) => "Its title and description".to_owned(),
-        (Some(_), false) => format!("Its title, description and base ({})", p.base),
+        (Some(_), true) => "Its title and description, keeping its base".to_owned(),
+        (Some(_), false) => format!("Its title and description, onto {}", p.base),
         (None, true) => "Into the default branch".to_owned(),
         (None, false) => format!("Into {}", p.base),
     };
@@ -334,7 +371,7 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
     let body = TextArea::new(&f.body).label("Description").auto_grow(6, 14).width(None).on_edit(|s: &mut State| &mut editing(s).body).build(k).key("pr-body");
     let base = TextInput::new(&f.base)
         .label("Base")
-        .placeholder("The repository's default branch")
+        .placeholder(if p.number.is_some() { "Its current base" } else { "The repository's default branch" })
         .width(None)
         .on_edit(|s: &mut State| &mut editing(s).base)
         .on_submit(|s: &mut State, _| s.confirm_pr())
@@ -347,13 +384,27 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
         .child(Field::new().label("Description").control(body).build(k))
         .child(Field::new().label("Base").control(base).build(k));
     let account = s.settings.github_account.as_deref().map(|a| format!(" as {a}")).unwrap_or_default();
-    match &f.branch {
-        None => col_ = col_.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text("Reading the branch").font(k.ty.small).color(c.text_muted))),
-        Some(Ok(Some(b))) => {
-            col_ = col_.child(text(format!("Pushes {b}, then opens it on GitHub{account}")).font(k.ty.small).color(c.text_muted).wrap().key("pr-branch"));
+    let note = |t: String, color| text(t).font(k.ty.small).color(color).wrap().key("pr-branch");
+    match (&f.branch, p.number) {
+        (None, n) => {
+            let what = if n.is_some() { "Reading the pull request" } else { "Reading the branch" };
+            col_ = col_.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text(what).font(k.ty.small).color(c.text_muted)));
         }
-        Some(Ok(None)) => col_ = col_.child(text("HEAD isn't on a branch: commit first (Commit creates one).").font(k.ty.small).color(amber(k)).wrap().key("pr-branch")),
-        Some(Err(e)) => col_ = col_.child(text(format!("Couldn't read the branch: {e}")).font(k.ty.small).color(red(k)).wrap()),
+        (Some(Err(e)), Some(n)) => col_ = col_.child(note(format!("Couldn't read #{n}: {e}"), red(k))),
+        (Some(Err(e)), None) => col_ = col_.child(note(format!("Couldn't read the branch: {e}"), red(k))),
+        (Some(Ok(t)), Some(n)) => {
+            let head = t.head().unwrap_or_default();
+            let line = match (t.pushes(), t.branch.as_deref()) {
+                (Some(b), _) => format!("Pushes {b}, then updates #{n} on GitHub{account}"),
+                (None, Some(b)) => format!("Updates #{n} on GitHub{account}. Doesn't push: this folder is on {b}, not #{n}'s branch {head}."),
+                (None, None) => format!("Updates #{n} on GitHub{account}. Doesn't push: this folder isn't on #{n}'s branch {head}."),
+            };
+            col_ = col_.child(note(line, c.text_muted));
+        }
+        (Some(Ok(t)), None) => match t.pushes() {
+            Some(b) => col_ = col_.child(note(format!("Pushes {b}, then opens it on GitHub{account}"), c.text_muted)),
+            None => col_ = col_.child(note("HEAD isn't on a branch: commit first (Commit creates one).".into(), amber(k))),
+        },
     }
     if s.settings.github_account.is_none() {
         col_ = col_.child(text("Pick a GitHub account in Settings › Connections to open it.").font(k.ty.small).color(amber(k)).wrap().key("pr-no-account"));
@@ -382,6 +433,7 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::pr_tool::Opened;
 
     fn suggestion(title: &str) -> PrSuggestion {
         PrSuggestion {
@@ -418,9 +470,9 @@ mod tests {
         s.open_pr_form(id);
         let blocked = |s: &State| s.pr_blocked(s.agents.prs.form.as_ref().unwrap());
         assert_eq!(blocked(&s), Some("Reading the branch"));
-        s.got_pr_git(GitDone::PrBranch { id, result: Ok(None) });
+        s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: None, pr: None }) });
         assert_eq!(blocked(&s), Some("HEAD isn't on a branch"));
-        s.got_pr_git(GitDone::PrBranch { id, result: Ok(Some("main".into())) });
+        s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: Some("main".into()), pr: None }) });
         assert_eq!(blocked(&s), Some("Pick another base"), "main into main");
         s.agents.prs.form.as_mut().unwrap().base = TextEdit::new("");
         assert_eq!(blocked(&s), None, "an empty base is the default branch");
@@ -436,15 +488,46 @@ mod tests {
         let f = s.agents.prs.form.as_ref().unwrap();
         assert_eq!((f.opening, f.error.as_deref()), (false, Some("no remote")));
         s.agents.prs.form.as_mut().unwrap().title = TextEdit::new("Copy button (edited)");
-        s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok("https://github.com/lumen-labs/lumen/pull/12".into()) });
+        let url = "https://github.com/lumen-labs/lumen/pull/12";
+        s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok(Opened { url: url.into(), note: None }) });
         assert!(s.pr_for("ses_2").is_none() && s.agents.prs.form.is_none());
-        let (title, url, update, _) = s.agents.prs.opened.get("ses_2").unwrap();
-        assert_eq!((title.as_str(), url.as_str(), *update), ("Copy button (edited)", "https://github.com/lumen-labs/lumen/pull/12", false));
+        let o = s.agents.prs.opened.get("ses_2").unwrap();
+        assert_eq!((o.title.as_str(), o.url.as_str(), o.update), ("Copy button (edited)", url, false));
         let mut tx = rune::Tx::default();
         assert!(!crate::commits::expire(&mut s, &mut tx), "still showing");
-        s.agents.prs.opened.get_mut("ses_2").unwrap().3 = Instant::now() - crate::commits::LAST_FOR;
+        s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
         assert!(crate::commits::expire(&mut s, &mut tx), "gone after LAST_FOR");
         assert!(s.agents.prs.opened.is_empty());
+    }
+
+    #[test]
+    fn an_update_reads_its_pull_request_and_keeps_its_base() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        s.settings.github_account = Some("sam".into());
+        s.got_pr(PrSuggestion { base: String::new(), number: Some(9), ..suggestion("Audit log, part 2") });
+        let id = s.pr_for("ses_2").unwrap().id;
+        s.open_pr_form(id);
+        let blocked = |s: &State| s.pr_blocked(s.agents.prs.form.as_ref().unwrap());
+        assert_eq!(blocked(&s), Some("Reading the pull request"));
+        let pr = crate::sources::github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into() };
+        // The folder on another branch, or none: the update doesn't push, and isn't blocked.
+        s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: None, pr: Some(pr.clone()) }) });
+        assert_eq!(blocked(&s), None);
+        assert_eq!(s.agents.prs.form.as_ref().unwrap().base.text, "audit-m1", "its current base, shown");
+        s.agents.prs.form.as_mut().unwrap().base = TextEdit::new("audit-m2");
+        assert_eq!(blocked(&s), Some("Pick another base"), "its own head, not the folder's branch");
+
+        s.agents.prs.form.as_mut().unwrap().base = TextEdit::new("main");
+        s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: Some("feature/x".into()), pr: Some(pr) }) });
+        assert_eq!(s.agents.prs.form.as_ref().unwrap().base.text, "main", "an edited base stays");
+
+        // A refused base change still updates it, and the note stays until dismissed.
+        let note = "GitHub won't move #9 onto main because it's part of a stack".to_owned();
+        s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok(Opened { url: "https://github.com/lumen-labs/lumen/pull/9".into(), note: Some(note) }) });
+        s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
+        assert!(!crate::commits::expire(&mut s, &mut rune::Tx::default()));
+        assert!(s.agents.prs.opened.get("ses_2").is_some_and(|o| o.update && o.note.is_some()));
     }
 
     #[test]

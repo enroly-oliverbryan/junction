@@ -17,7 +17,8 @@ pub const TOOL: &str = "suggest_pr";
 const DESCRIPTION: &str = "Suggest a pull request to the user instead of opening one. You're running in Junction, where the user opens pull requests themselves: \
 don't run `gh pr create` or `gh pr edit`, and don't push for one. \
 When the user asks for a pull request (as the `pr` skill does, in place of opening it on GitHub), call this with its title, its body (Markdown, in the repository's pull request template when it has one) and the branch to merge into. \
-When the session already has an open pull request (`session_context` lists them), pass its `number` to update its title and body instead. \
+When the session already has an open pull request (`session_context` lists them), pass its `number` to update its title and body instead, \
+leaving `base` out to keep the base it has (always leave it out for a pull request in a stack, whose base is another pull request's branch). \
 Suggest the commits first: the pull request takes what's committed. \
 The user sees it in Junction, can edit it, and confirms; Junction pushes the branch and opens it as their GitHub account. This returns at once: don't wait for it.";
 
@@ -46,7 +47,7 @@ pub fn tool() -> McpTool {
             },
             "base": {
                 "type": "string",
-                "description": "The branch to merge into. Leave it out for the repository's default branch."
+                "description": "The branch to merge into. Opening one, leave it out for the repository's default branch. Updating one (`number`), leave it out to keep its current base; pass it only to move the pull request onto another base."
             },
             "number": {
                 "type": "integer",
@@ -59,7 +60,8 @@ pub fn tool() -> McpTool {
     McpTool::new(TOOL, DESCRIPTION, schema)
 }
 
-/// What a call asks for: title, body, base (None: the default) and number.
+/// What a call asks for: title, body, base (None: the default branch, or, updating, the base it
+/// has) and number.
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub title: String,
@@ -105,32 +107,104 @@ pub fn suggest(directory: &str, session: &str, args: &Value, prs: &[PullRequest]
             open.number
         ));
     }
-    let base = a.base.or_else(|| git::default_branch(dir)).unwrap_or_default();
+    // An update without a base keeps the one it has: the default branch would retarget it.
+    let base = match a.number {
+        Some(_) => a.base.unwrap_or_default(),
+        None => a.base.or_else(|| git::default_branch(dir)).unwrap_or_default(),
+    };
     Ok(PrSuggestion { id: 0, session: session.to_owned(), directory: directory.to_owned(), title: a.title, body: a.body, base, number: a.number, created_at: now, state: PrState::Pending })
 }
 
 /// What the agent is told once it's suggested.
 pub fn reply(p: &PrSuggestion) -> String {
     let what = match p.number {
-        Some(n) => format!("an update to #{n}, \"{}\"", p.title),
+        Some(n) if p.base.is_empty() => format!("an update to #{n}, \"{}\", keeping its base", p.title),
+        Some(n) => format!("an update to #{n}, \"{}\", onto {}", p.title, p.base),
         None if p.base.is_empty() => format!("a pull request, \"{}\"", p.title),
         None => format!("a pull request into {}, \"{}\"", p.base, p.title),
     };
     format!("Suggested to the user: {what}. They review it in Junction, can edit it, and confirm it; Junction pushes the branch first. Don't push or open it yourself.")
 }
 
-/// Opens the suggestion (or updates its pull request) as `account`: pushes the branch the folder
-/// is on, then `gh`. Blocking. Returns the pull request's URL.
-pub fn open(dir: &Path, account: &str, title: &str, body: &str, base: &str, number: Option<u64>) -> Result<String, String> {
+/// What the popover goes from: the branch the folder is on (None: detached) and, for an update,
+/// the pull request's own branches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub branch: Option<String>,
+    pub pr: Option<github::PrRefs>,
+}
+
+impl Target {
+    /// The branch a confirm pushes: the folder's for a new pull request; for an update, its head,
+    /// and only when the folder is on it (another branch may hold other work).
+    pub fn pushes(&self) -> Option<&str> {
+        match &self.pr {
+            None => self.branch.as_deref(),
+            Some(pr) => self.branch.as_deref().filter(|b| *b == pr.head),
+        }
+    }
+
+    /// The branch the pull request merges from, which can't be its base.
+    pub fn head(&self) -> Option<&str> {
+        self.pr.as_ref().map(|p| p.head.as_str()).or(self.branch.as_deref())
+    }
+}
+
+/// The folder's branch and, updating `number`, its branches on GitHub as `account`. Blocking.
+pub fn target(dir: &Path, account: Option<&str>, number: Option<u64>) -> Result<Target, String> {
+    let branch = git::branch(dir)?;
+    let pr = match (number, account) {
+        (None, _) => None,
+        (Some(n), Some(account)) => Some(github::pr_refs(dir, account, n)?),
+        (Some(n), None) => return Err(format!("pick a GitHub account in Settings to read #{n}")),
+    };
+    Ok(Target { branch, pr })
+}
+
+/// A pull request opened or updated: its URL, and what didn't go as asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opened {
+    pub url: String,
+    pub note: Option<String>,
+}
+
+/// Opens the suggestion as `account`: pushes the branch the folder is on, then `gh pr create`.
+/// Updating `number`: pushes its head when the folder is on it, then `gh pr edit`, with the base
+/// only when it differs from the one it has. A base GitHub refuses for a stack leaves the base
+/// as it was and still updates the title and body. Blocking.
+pub fn open(dir: &Path, account: &str, title: &str, body: &str, base: &str, number: Option<u64>) -> Result<Opened, String> {
     if title.trim().is_empty() {
         return Err("The title is empty.".into());
     }
-    let Some(head) = git::branch(dir)? else { return Err("HEAD isn't on a branch: commit on one first.".into()) };
-    if base.trim() == head {
-        return Err(format!("{head} can't be merged into itself: pick another base."));
+    let base = base.trim();
+    let Some(n) = number else {
+        let Some(head) = git::branch(dir)? else { return Err("HEAD isn't on a branch: commit on one first.".into()) };
+        if base == head {
+            return Err(format!("{head} can't be merged into itself: pick another base."));
+        }
+        git::push(dir).map_err(|e| format!("Pushing {head} failed: {e}"))?;
+        let url = github::open_pr(dir, &github::PrRequest { account, head: &head, title, body, base, number })?;
+        return Ok(Opened { url, note: None });
+    };
+    let target = target(dir, Some(account), number)?;
+    let pr = target.pr.clone().expect("an update reads its pull request");
+    if base == pr.head {
+        return Err(format!("{} can't be merged into itself: pick another base.", pr.head));
     }
-    git::push(dir).map_err(|e| format!("Pushing {head} failed: {e}"))?;
-    github::open_pr(dir, &github::PrRequest { account, head: &head, title, body, base, number })
+    if let Some(head) = target.pushes() {
+        git::push(dir).map_err(|e| format!("Pushing {head} failed: {e}"))?;
+    }
+    let moving = !base.is_empty() && base != pr.base;
+    let request = |base| github::PrRequest { account, head: &pr.head, title, body, base, number };
+    match github::open_pr(dir, &request(if moving { base } else { "" })) {
+        Ok(url) => Ok(Opened { url, note: None }),
+        Err(e) if moving && github::refused_for_stack(&e) => {
+            let url = github::open_pr(dir, &request(""))?;
+            let note = format!("GitHub won't move #{n} onto {base} because it's part of a stack: it stays on {}. Its title and description are updated.", pr.base);
+            Ok(Opened { url, note: Some(note) })
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -170,10 +244,25 @@ mod tests {
         assert!(suggest(dir, "ses_1", &json!({"title": "Copy button", "body": ""}), &[open_pr("elsewhere", false)], 5).is_ok(), "nor one on another branch");
         let p = suggest(dir, "ses_1", &json!({"title": "Copy button", "body": "", "number": 7, "base": "dev"}), &[open_pr("main", false)], 5).unwrap();
         assert_eq!((p.number, p.base.as_str()), (Some(7), "dev"));
-        assert!(reply(&p).contains("an update to #7"));
+        assert!(reply(&p).contains("an update to #7") && reply(&p).contains("onto dev"), "{}", reply(&p));
+        let p = suggest(dir, "ses_1", &json!({"title": "Copy button", "body": "", "number": 7}), &[open_pr("main", false)], 5).unwrap();
+        assert_eq!(p.base, "", "an update without a base keeps its own");
+        assert!(reply(&p).contains("keeping its base"), "{}", reply(&p));
 
         let e = suggest("/nonexistent/junction", "ses_1", &json!({"title": "x", "body": ""}), &[], 5).unwrap_err();
         assert!(!e.is_empty());
+    }
+
+    #[test]
+    fn an_update_pushes_its_own_head_only_from_it() {
+        let refs = github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into() };
+        let t = |branch: Option<&str>, pr: Option<github::PrRefs>| Target { branch: branch.map(str::to_owned), pr };
+        assert_eq!(t(Some("feature/x"), None).pushes(), Some("feature/x"), "a new one pushes the folder's branch");
+        assert_eq!(t(Some("audit-m2"), Some(refs.clone())).pushes(), Some("audit-m2"));
+        assert_eq!(t(Some("feature/x"), Some(refs.clone())).pushes(), None, "not another branch in its place");
+        assert_eq!(t(None, Some(refs.clone())).pushes(), None);
+        assert_eq!(t(Some("feature/x"), Some(refs)).head(), Some("audit-m2"));
+        assert!(target(Path::new("."), None, Some(7)).unwrap_err().contains("GitHub account"));
     }
 
     #[test]

@@ -58,6 +58,7 @@ pub const ALL: &[Scene] = &[
     ("agent-commit", scene_agent_commit),
     ("agent-pr", scene_agent_pr),
     ("agent-pr-open", scene_agent_pr_open),
+    ("agent-pr-update", scene_agent_pr_update),
     ("agent-todos", scene_agent_todos),
     ("agent-find", scene_agent_find),
     ("agent-reverted", scene_agent_reverted),
@@ -786,7 +787,21 @@ pub(crate) fn scene_agent_pr_open(s: &mut State) {
     scene_agent_pr(s);
     let id = s.pr_for("ses_2").map(|p| p.id).unwrap_or_default();
     s.open_pr_form(id);
-    s.got_git(commits::GitDone::PrBranch { id, result: Ok(Some("lum-268-hide-archived-tags".into())) });
+    let target = crate::sources::pr_tool::Target { branch: Some("lum-268-hide-archived-tags".into()), pr: None };
+    s.got_git(commits::GitDone::PrBranch { id, result: Ok(target) });
+}
+
+/// An update to a stacked pull request's popover, from a folder on another branch: its base is
+/// the one it has, and it doesn't push.
+pub(crate) fn scene_agent_pr_update(s: &mut State) {
+    scene_agent_pr(s);
+    let p = s.pr_for("ses_2").cloned().expect("scene_agent_pr's suggestion");
+    s.got_pr(model::PrSuggestion { base: String::new(), number: Some(412), ..p });
+    let id = s.pr_for("ses_2").map(|p| p.id).unwrap_or_default();
+    s.open_pr_form(id);
+    let pr = crate::sources::github::PrRefs { head: "lum-268-archived-tags-2".into(), base: "lum-268-archived-tags-1".into() };
+    let target = crate::sources::pr_tool::Target { branch: Some("lum-268-hide-archived-tags".into()), pr: Some(pr) };
+    s.got_git(commits::GitDone::PrBranch { id, result: Ok(target) });
 }
 
 /// The agent's run finished, the chat's box empty, with the next prompt it suggests.

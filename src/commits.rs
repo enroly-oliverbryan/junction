@@ -71,8 +71,9 @@ pub enum GitJob {
     Push { session: String, dir: String },
     /// How many commits a push of the session's folder would send.
     Unpushed { session: String, dir: String },
-    /// HEAD's branch, for a pull request suggestion's popover (`pr_suggest`).
-    PrBranch { id: i64, dir: String },
+    /// HEAD's branch and, updating `number`, its branches on GitHub as `account`, for a pull
+    /// request suggestion's popover (`pr_suggest`, `pr_tool::target`).
+    PrBranch { id: i64, dir: String, account: Option<String>, number: Option<u64> },
     /// Pushes the branch and opens a pull request suggestion (or updates its open one) as
     /// `account` (`pr_tool::open`).
     OpenPr { id: i64, session: String, dir: String, account: String, title: String, body: String, base: String, number: Option<u64> },
@@ -86,9 +87,9 @@ pub enum GitDone {
     Committed { id: i64, result: Result<String, String> },
     Pushed { session: String, result: Result<String, String> },
     Unpushed { session: String, result: Result<usize, String> },
-    PrBranch { id: i64, result: Result<Option<String>, String> },
-    /// The pull request's URL.
-    PrOpened { id: i64, session: String, result: Result<String, String> },
+    PrBranch { id: i64, result: Result<crate::sources::pr_tool::Target, String> },
+    /// The pull request's URL, and what didn't go as asked.
+    PrOpened { id: i64, session: String, result: Result<crate::sources::pr_tool::Opened, String> },
 }
 
 /// Does a job. Blocking: the worker runs it on its own thread.
@@ -106,7 +107,7 @@ pub fn run(job: GitJob) -> GitDone {
         GitJob::Commit { id, dir, files, message, branch, expect } => {
             GitDone::Committed { id, result: git::commit(Path::new(&dir), &files, &message, branch.as_deref(), expect.as_deref()) }
         }
-        GitJob::PrBranch { id, dir } => GitDone::PrBranch { id, result: git::branch(Path::new(&dir)) },
+        GitJob::PrBranch { id, dir, account, number } => GitDone::PrBranch { id, result: crate::sources::pr_tool::target(Path::new(&dir), account.as_deref(), number) },
         GitJob::OpenPr { id, session, dir, account, title, body, base, number } => {
             GitDone::PrOpened { id, session, result: crate::sources::pr_tool::open(Path::new(&dir), &account, &title, &body, &base, number) }
         }
@@ -339,13 +340,14 @@ pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
     let before = count(c, prs);
     c.last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
     c.pushed.retain(|_, (result, at)| result.is_err() || at.elapsed() < LAST_FOR);
-    prs.opened.retain(|_, (_, _, _, at)| at.elapsed() < LAST_FOR);
+    // One with a note stays until dismissed or replaced, as a failed push does.
+    prs.opened.retain(|_, o| o.note.is_some() || o.at.elapsed() < LAST_FOR);
     let shown = c
         .last
         .values()
         .map(|(_, _, at)| at)
         .chain(c.pushed.values().filter(|(r, _)| r.is_ok()).map(|(_, at)| at))
-        .chain(prs.opened.values().map(|(_, _, _, at)| at));
+        .chain(prs.opened.values().filter(|o| o.note.is_none()).map(|o| &o.at));
     if let Some(left) = shown.map(|at| LAST_FOR.saturating_sub(at.elapsed())).min() {
         tx.wake_after(left);
     }
