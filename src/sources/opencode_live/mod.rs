@@ -32,8 +32,10 @@ use super::opencode::{connect, endpoint};
 use crate::model::{CommitSuggestion, PrSuggestion, SessionState};
 
 /// A transcript as the chat shows it: first prompts without Junction's briefing
-/// (`commit_tool::briefed`). OpenCode keeps the prompt as sent and the timeline shows its text.
+/// (`commit_tool::briefed`), and the master's quiet turns hidden (`master::quiet`). OpenCode
+/// keeps the prompt as sent and the timeline shows its text.
 fn unbriefed(mut t: Transcript) -> Transcript {
+    crate::master::quiet::hide(&mut t);
     for m in &mut t.messages {
         if let Message::User { text, .. } = m {
             let shown = super::commit_tool::unbriefed(text);

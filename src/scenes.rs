@@ -154,11 +154,15 @@ pub(crate) fn scene_master_chat(s: &mut State) {
                 ],
             ),
             notice("msg_d2", "LUM-101 merged, LUM-101 session finished"),
-            reply("msg_r2", vec![text("LUM-101 is merged and its session finished. Nothing to do.")]),
+            // A quiet turn (`master::quiet`): hidden.
+            reply("msg_r2", vec![Part::Reasoning { text: "Routine.".into(), started: 0, completed: Some(1) }, text(crate::master::quiet::MARKER)]),
             Message::User { id: "msg_u1".into(), text: "Anything still open from this morning?".into() },
             reply("msg_r3", vec![text("One thing: LUM-880's CI. Its session has the failure queued and picks it up once you answer its question about multi-room totals.")]),
         ],
     });
+    if let Some(t) = s.agents.live.transcript.as_mut() {
+        crate::master::quiet::hide(t);
+    }
 }
 
 /// Settings › Connections with the master on.

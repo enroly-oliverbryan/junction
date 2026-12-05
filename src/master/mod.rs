@@ -7,6 +7,7 @@
 pub mod busy;
 pub mod digest;
 pub mod folder;
+pub mod quiet;
 pub mod reset;
 pub mod signals;
 pub mod timeline;
