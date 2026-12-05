@@ -48,6 +48,7 @@ pub const ALL: &[Scene] = &[
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
     ("agent-disconnect", scene_agent_disconnect),
+    ("agent-disconnect-widget", scene_agent_disconnect_widget),
     ("agent-accent", scene_agent_accent),
     ("agent-suggestion", scene_agent_suggestion),
     ("agent-subagents", scene_agent_subagents),
@@ -439,11 +440,19 @@ pub(crate) fn scene_agent_pushed(s: &mut State) {
     s.settings.editor = Some("vscode".into());
 }
 
-/// A standalone session's Disconnect, asking first.
+/// A standalone session's Disconnect in the chat's header, asking first in its popover.
 pub(crate) fn scene_agent_disconnect(s: &mut State) {
     scene_agent_standalone(s);
     let id = s.agents.sessions[0].id.clone();
-    s.ask_disconnect(&id);
+    s.ask_disconnect(&id, agent::DisconnectFrom::Chat);
+}
+
+/// A session's Disconnect in the board's widget, asking first in its popover.
+pub(crate) fn scene_agent_disconnect_widget(s: &mut State) {
+    scene_agent_standalone(s);
+    s.settings.sessions_open = true;
+    let id = s.agents.sessions[0].id.clone();
+    s.ask_disconnect(&id, agent::DisconnectFrom::Widget);
 }
 
 /// The Start agent dialog with its model menu open.

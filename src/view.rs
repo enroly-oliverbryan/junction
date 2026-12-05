@@ -6,7 +6,7 @@
 use chrono::{Local, TimeZone};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Placement, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -194,7 +194,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     // The widget floats over the board's bottom-left corner; the board scrolls under it.
     let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().child(board);
-    if let Some(w) = widget(s, &sessions, &k) {
+    if let Some(w) = widget(s, &sessions, &k, &mut layer) {
         area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
     }
     let main = row().w_full().h_full().fill(c.bg_base).child(area);
@@ -219,7 +219,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(&borderless(&k));
     crate::agent::dialog(s, &k, &mut layer);
-    crate::agent::disconnect_dialog(s, &k, &mut layer);
     crate::shortcuts::dialog(s, &k, &mut layer);
     layer.extend(crate::chat::overlays(s, &k, cx));
     rune_kit::root(shell, layer)
@@ -239,7 +238,7 @@ const WIDGET_WIDTH: f32 = 260.0;
 /// The card floating over the board's bottom-left corner: sessions linked to tickets, then
 /// standalone ones (with standalone starts under way or failed), then today's calendar. None
 /// when it would be empty.
-fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
+fn widget(s: &State, all: &[Session], k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let (linked, standalone) = widget_sessions(all, &s.tickets);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
@@ -260,7 +259,7 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
         .fill(c.layer_01)
         .border(1.0, c.border_muted);
     if any_sessions {
-        card = card.child(sessions_section(s, &linked, &standalone, &starting, failed, k));
+        card = card.child(sessions_section(s, &linked, &standalone, &starting, failed, k, layer));
     }
     if s.settings.calendar {
         if any_sessions {
@@ -274,7 +273,7 @@ fn widget(s: &State, all: &[Session], k: &Kit) -> Option<El> {
 /// Sessions: the ones linked to tickets, a divider, then standalone ones and standalone starts.
 /// The header folds the sessions away, as Today's folds the day; starts under way or failed
 /// still show.
-fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit) -> El {
+fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let folded = !s.settings.sessions_open;
     let toggle = row()
@@ -312,7 +311,7 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     }
     let mut list = col().w_full().max_h(400.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
     for sess in linked {
-        list = list.child(session_row(sess, k));
+        list = list.child(session_row(s, sess, k, layer));
     }
     if !linked.is_empty() && any_standalone {
         list = list.child(el().key("sessions-divider").w_full().py(4.0).child(Divider::horizontal().build(k)));
@@ -342,7 +341,7 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
         );
     }
     for sess in standalone {
-        list = list.child(session_row(sess, k));
+        list = list.child(session_row(s, sess, k, layer));
     }
     section.child(list)
 }
@@ -367,7 +366,7 @@ pub fn worktree_mark(name: &str, folder: Option<&str>, font: rune::TextStyle, co
 
 /// A session with its state and its ticket's key, opening its chat on click, with Disconnect
 /// at its top right on hover.
-fn session_row(sess: &Session, k: &Kit) -> El {
+fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let mut meta = row().w_full().center_y().gap(6.0);
     if let Some(key) = &sess.ticket_key {
@@ -382,19 +381,25 @@ fn session_row(sess: &Session, k: &Kit) -> El {
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
-    // Disconnect, top right, shown while the row is hovered or it has focus; it asks first.
+    // Disconnect, top right, shown while the row is hovered or it has focus, or while it asks
+    // first in its popover (out to the widget's right, over the board).
     let id = sess.id.clone();
-    let disconnect = IconButton::new(&crate::chat::UNLINK)
+    let from = crate::agent::DisconnectFrom::Widget;
+    let asking = s.agents.confirm_disconnect.as_ref().is_some_and(|(i, f)| *i == sess.id && *f == from);
+    let mut disconnect = IconButton::new(&crate::chat::UNLINK)
         .variant(IconButtonVariant::GhostMuted)
         .label("Disconnect session")
         .help(match &sess.ticket_key {
             Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
             None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
         })
-        .on_press(move |s: &mut State| s.ask_disconnect(&id))
+        .on_press(move |s: &mut State| s.ask_disconnect(&id, from))
         .build(k)
-        .key(format!("session-disconnect-{}", sess.id))
-        .group_opacity(0.0, 1.0);
+        .key(format!("session-disconnect-{}", sess.id));
+    if !asking {
+        disconnect = disconnect.group_opacity(0.0, 1.0);
+    }
+    let disconnect = crate::agent::disconnect_popover(s, &sess.id, from, disconnect, Placement::RightStart, k, layer);
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")

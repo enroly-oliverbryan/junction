@@ -11,7 +11,7 @@ use opencode_kit::client::{PathAttachment, Prompt};
 use opencode_kit::model::{Attachment, Message, Pending, Transcript};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use session_view::composer::attachments as attach;
-use rune_kit::{IconButton, IconButtonVariant, Kit, glyphs};
+use rune_kit::{IconButton, IconButtonVariant, Kit, Placement, glyphs};
 use session_view::composer::ComposerHost;
 use session_view::dock::{Dock, DockHost};
 use session_view::palette::{Pal, pal};
@@ -35,6 +35,7 @@ pub(crate) static UNLINK: rune::Icon = rune::Icon {
 const CODE_LINK: &str = "opencode-code-path:";
 
 use crate::State;
+use crate::agent::DisconnectFrom;
 use crate::sources::opencode_live::LiveCommand;
 use crate::view::red;
 
@@ -810,17 +811,16 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
             .key("push-chat"),
     );
     let id = a.id.clone();
-    top = top.child(
-        IconButton::new(&UNLINK)
-            .label("Disconnect")
-            .help(match a.ticket() {
-                Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
-                None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
-            })
-            .on_press(move |s: &mut State| s.ask_disconnect(&id))
-            .build(k)
-            .key("disconnect-chat"),
-    );
+    let disconnect = IconButton::new(&UNLINK)
+        .label("Disconnect")
+        .help(match a.ticket() {
+            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
+            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
+        })
+        .on_press(move |s: &mut State| s.ask_disconnect(&id, DisconnectFrom::Chat))
+        .build(k)
+        .key("disconnect-chat");
+    top = top.child(crate::agent::disconnect_popover(s, &a.id, DisconnectFrom::Chat, disconnect, Placement::BottomEnd, k, layer));
     let mut head = col().w_full().gap(6.0).px(16.0).pt(if under_ticket { 8.0 } else { 16.0 }).pb(8.0);
     if under_ticket {
         head = head.child(top);

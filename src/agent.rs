@@ -7,7 +7,7 @@
 
 use opencode_kit::model::SessionInfo;
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Dialog, Field, Kit, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
+use rune_kit::{Dialog, Field, Kit, Placement, Popover, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
 
 use crate::State;
 use crate::chat::AttachTo;
@@ -32,8 +32,9 @@ pub struct Agents {
     /// Ticket key and why its last start failed.
     pub start_errors: Vec<(String, String)>,
     pub dialog: Option<StartDialog>,
-    /// The session whose Disconnect is asking "are you sure" (`disconnect_dialog`).
-    pub confirm_disconnect: Option<String>,
+    /// The session whose Disconnect is asking "are you sure", and which of its Disconnect buttons
+    /// the popover hangs from (`disconnect_popover`).
+    pub confirm_disconnect: Option<(String, DisconnectFrom)>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
     /// The service's sessions, as last listed for Connect existing (each switch to it asks
@@ -345,9 +346,11 @@ impl State {
         }
     }
 
-    /// Asks whether to disconnect `id` (`disconnect_dialog`) before `disconnect_agent`.
-    pub fn ask_disconnect(&mut self, id: &str) {
-        self.agents.confirm_disconnect = Some(id.to_owned());
+    /// Asks whether to disconnect `id`, in a popover on the Disconnect pressed (`from`), before
+    /// `disconnect_agent`. A second press on the same button closes it.
+    pub fn ask_disconnect(&mut self, id: &str, from: DisconnectFrom) {
+        let asking = Some((id.to_owned(), from));
+        self.agents.confirm_disconnect = if self.agents.confirm_disconnect == asking { None } else { asking };
     }
 
     /// Forgets a session's link to its ticket. The session stays in OpenCode, with its
@@ -509,24 +512,34 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     layer.extend(menus);
 }
 
-/// "Are you sure" for a session's Disconnect (the chat's header, a ticket's session card).
-pub fn disconnect_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    let Some(sess) = s.agents.confirm_disconnect.as_deref().and_then(|id| s.agents.sessions.iter().find(|x| x.id == id)) else { return };
+/// Which Disconnect button a session's "are you sure" hangs from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisconnectFrom {
+    /// The chat's header.
+    Chat,
+    /// The session's row in the board's widget.
+    Widget,
+}
+
+/// A session's Disconnect button (`trigger`) with its "are you sure" popover, open while
+/// `confirm_disconnect` names this session and button.
+pub fn disconnect_popover(s: &State, id: &str, from: DisconnectFrom, trigger: El, placement: Placement, k: &Kit, layer: &mut Vec<El>) -> El {
+    let asking = s.agents.confirm_disconnect.as_ref().is_some_and(|(i, f)| i == id && *f == from);
+    let close = |s: &mut State| s.agents.confirm_disconnect = None;
+    let pop = Popover::new(format!("disconnect-pop-{from:?}-{id}")).trigger(trigger).title("Disconnect this session?").placement(placement).open(asking).on_close(close);
+    let Some(sess) = s.agents.sessions.iter().find(|x| x.id == id).filter(|_| asking) else { return pop.build(k, layer) };
     let about = match sess.ticket() {
         Some(key) => format!("\"{}\" is no longer linked to {key}. It stays in OpenCode, and Connect existing links it again.", sess.title),
         None => format!("\"{}\" leaves Junction's Sessions. It stays in OpenCode.", sess.title),
     };
-    let close = |s: &mut State| s.agents.confirm_disconnect = None;
     let id = sess.id.clone();
     let actions = row()
         .w_full()
+        .justify_end()
         .gap(8.0)
-        .padding(16.0)
-        .pt(0.0)
-        .child(el().grow(1.0))
         .child(button("Cancel").on_press(close).build(k).key("disconnect-cancel"))
         .child(button("Disconnect").on_press(move |s: &mut State| s.disconnect_agent(&id)).build(k).key("disconnect-confirm"));
-    Dialog::new("disconnect", "Disconnect this session?").description(about).width(420.0).fit().open(true).on_close(close).child(actions).build(k, layer);
+    pop.description(about).child(actions).build(k, layer)
 }
 
 /// New session: checkout, model, worktree and notes, or where to add checkouts when there are none.
@@ -1061,7 +1074,10 @@ mod tests {
         let mut s = state();
         s.agents.sessions = vec![session("ses_1", true, None), session("ses_2", true, None)];
         s.open_chat("ses_1");
-        s.ask_disconnect("ses_1");
+        s.ask_disconnect("ses_1", DisconnectFrom::Widget);
+        s.ask_disconnect("ses_1", DisconnectFrom::Widget);
+        assert_eq!(s.agents.confirm_disconnect, None, "a second press closes the question");
+        s.ask_disconnect("ses_1", DisconnectFrom::Chat);
         assert_eq!(s.agents.sessions.len(), 2, "asking disconnects nothing");
         s.disconnect_agent("ses_1");
         assert_eq!(s.agents.confirm_disconnect, None, "the question closes");
