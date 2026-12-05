@@ -538,8 +538,10 @@ pub fn disconnect_popover(s: &State, id: &str, from: DisconnectFrom, trigger: El
         .justify_end()
         .gap(8.0)
         .child(button("Cancel").on_press(close).build(k).key("disconnect-cancel"))
-        .child(button("Disconnect").on_press(move |s: &mut State| s.disconnect_agent(&id)).build(k).key("disconnect-confirm"));
-    pop.description(about).child(actions).build(k, layer)
+        .child(button("Disconnect").variant(rune_kit::ButtonVariant::Danger).on_press(move |s: &mut State| s.disconnect_agent(&id)).build(k).key("disconnect-confirm"));
+    // Laid out and edged as the context popover is (`usage::popover`).
+    let body = col().w_full().gap(16.0).child(text(about).font(k.ty.small).color(k.c.text_base).wrap()).child(actions);
+    pop.padding(12.0).child(body).build(&crate::theme::popover_kit(k, 200.0, 340.0), layer)
 }
 
 /// New session: checkout, model, worktree and notes, or where to add checkouts when there are none.
