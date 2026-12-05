@@ -12,7 +12,7 @@ pub mod signals;
 pub mod timeline;
 
 use digest::{Happened, Outbox, SessionEvent};
-use rune::{Color, El, Icon, el, icon, text};
+use rune::{Color, El, Icon, el, icon};
 use rune_kit::Kit;
 use signals::Change;
 
@@ -307,7 +307,8 @@ pub fn settings_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 /// The circle pinned in the widget's Sessions header, folded or not: the accent, the master's
-/// mark or its unread count, and its state's dot when it isn't idle. A press opens its chat.
+/// mark, and its state's dot when it isn't idle; its label counts the digests unread. A press
+/// opens its chat.
 /// None while the master is off or not created yet.
 pub fn circle(s: &State, k: &Kit) -> Option<El> {
     let a = s.master_session()?;
@@ -315,12 +316,7 @@ pub fn circle(s: &State, k: &Kit) -> Option<El> {
     let state = s.agents.live.get(&a.id).map(|l| l.state);
     let unread = s.master.unread;
     let open = s.inspector.is_open() && s.selected.is_none() && s.agents.live.focused.as_deref() == Some(a.id.as_str());
-    let inner = if unread > 0 {
-        let count = if unread > 99 { "99+".to_owned() } else { unread.to_string() };
-        text(count).font(k.ty.small_medium).color(c.text_contrast)
-    } else {
-        icon(&MARK, 14.0).color(c.text_contrast).a11y_hidden()
-    };
+    let inner = icon(&MARK, 14.0).color(c.text_contrast).a11y_hidden();
     let mut label = "Master".to_owned();
     if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
         label.push_str(&format!(", {}", st.label().to_lowercase()));

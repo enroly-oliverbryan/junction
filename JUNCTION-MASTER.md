@@ -6,7 +6,7 @@ One long-running OpenCode session that watches everything Junction syncs, hears 
 
 - **Wakes once per sync round with changes.** GitHub and Jira sync together, every 120 s. After a round finishes, the changes since the last round go to the master as one digest. A round with no changes sends nothing.
 - **Acts without asking, within one rule.** It may start sessions that change files, but never in a folder where another agent is busy (see Busy). If the folder is busy, it queues the work into that folder's session instead.
-- **Its chat is the activity feed.** Every digest lands there as a notice row, whether or not it acts. The pinned circle shows an unread count.
+- **Its chat is the activity feed.** Every digest lands there as a notice row, whether or not it acts. The pinned circle's label counts the digests unread.
 - **Remembers through files.** Junction writes a timeline; the master keeps its own notes.
 - **Picks compact vs fresh start itself.** At the threshold, Junction asks the master which is better, then applies its answer. The user is never asked.
 - **Sessions can reach it.** Ordinary sessions get one tool, `tell_master`. This is the only Junction tool given to every session for the master's sake.
@@ -132,7 +132,7 @@ The master doesn't get: answering other sessions' permissions or questions, movi
 
 ## UI
 
-- **Circle:** an accent-coloured circle pinned in the sessions header of the board's widget, visible when the list is folded. It shows the master's state dot and an unread count (digests since it was last opened). A press opens its chat alone in the side pane, as a standalone session's does.
+- **Circle:** an accent-coloured circle pinned in the sessions header of the board's widget, visible when the list is folded. It shows a hub mark and the master's state dot; its accessibility label counts the digests unread (since it was last opened). A press opens its chat alone in the side pane, as a standalone session's does.
 - **Header:** "Master", no rename, no Disconnect.
 - **Rows:** digests, `tell_master` messages and resets render as notice rows, not user bubbles. opencode-kit already renders synthetics this way.
 - **Ticket chats:** the master's messages show as "From Master: …" notice rows.
