@@ -37,6 +37,10 @@ pub fn event(s: &mut State, ty: &str, data: &Value, session: &str, root: &str, r
     if session != root {
         s.agents.live.notices.roots.insert(session.to_owned(), root.to_owned());
     }
+    // The master runs on every digest: only what it asks of me posts, not its runs ending.
+    if ty.starts_with("session.execution.") && s.is_master(root) {
+        return;
+    }
     notifications::notify_event(s, ty, data, session, running_child, &mut |want| want);
 }
 
@@ -152,6 +156,19 @@ mod tests {
         assert_eq!(posted.borrow().len(), 1);
         seen(&mut s, &root);
         assert!(posted.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_masters_runs_ending_post_nothing_but_its_requests_do() {
+        let (mut s, posted) = state();
+        let master = crate::model::AgentSession { id: "ses_m".into(), title: "Master".into(), role: crate::model::Role::Master, sent: true, ..Default::default() };
+        s.agents.sessions.push(master);
+        event(&mut s, "session.execution.succeeded", &serde_json::json!({"sessionID": "ses_m"}), "ses_m", "ses_m", false);
+        event(&mut s, "session.execution.failed", &serde_json::json!({"sessionID": "ses_m"}), "ses_m", "ses_m", false);
+        assert!(posted.borrow().is_empty(), "it runs on every digest");
+        let data = serde_json::json!({"id": "per_m", "sessionID": "ses_m", "permission": "bash", "patterns": ["ls"]});
+        event(&mut s, "permission.asked", &data, "ses_m", "ses_m", false);
+        assert_eq!(posted.borrow().len(), 1);
     }
 
     #[test]

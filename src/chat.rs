@@ -118,6 +118,16 @@ impl TimelineHost for State {
     fn active_session_id(&self) -> Option<&str> {
         self.agents.live.shown()
     }
+    /// Desktop's default, but the master's chat is its activity feed: each digest Junction
+    /// sends it stands as a row of its own rather than folding into the work after it.
+    fn timeline_detail(&self) -> session_view::detail::Detail {
+        use session_view::detail::{Activity, Category, Detail, Placement};
+        let mut d = Detail::default();
+        if self.agents.live.shown().is_some_and(|id| self.is_master(id)) {
+            d.set(Category::Notices, Activity { placement: Placement::Separate, expanded: false });
+        }
+        d
+    }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(session)
     }
@@ -692,6 +702,10 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
 /// where Enter or leaving it saves and Escape doesn't.
 fn title(s: &State, a: &crate::model::AgentSession, k: &Kit) -> El {
     let c = &k.c;
+    // The master is "Master": no rename.
+    if a.is_master() {
+        return text(crate::master::folder::TITLE).font(k.ty.body_medium).color(c.text_base).key("chat-title");
+    }
     if s.agents.live.rename.as_deref() == Some(a.id.as_str()) {
         return rune_kit::TextInput::new(&s.agents.live.rename_edit)
             .label("Session name")
@@ -728,7 +742,7 @@ fn title(s: &State, a: &crate::model::AgentSession, k: &Kit) -> El {
 impl State {
     /// The chat header's title becomes a field holding it, selected.
     pub fn start_rename(&mut self, id: &str) {
-        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id) else { return };
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id && !a.is_master()) else { return };
         let mut edit = TextEdit::new(a.short_title());
         edit.anchor = 0;
         edit.focus = edit.text.len();
@@ -754,45 +768,8 @@ impl State {
     }
 }
 
-/// The side pane's chat: which session it is and its status, then the timeline, the agent's
-/// suggested commits, and the composer (or the dock, while the session waits on me). Under its
-/// ticket's detail (`under_ticket`) the session's tab names it, so the header is its status and
-/// actions (the title only while being renamed); a standalone session's names it and closes the
-/// pane. Its popovers go in `layer`.
-pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) -> El {
-    let c = &k.c;
-    let live = &s.agents.live;
-    let pane = col().key("agent-chat").w_full().grow(1.0).shrink().min_h(0.0);
-    let Some(a) = s.pane_chat() else {
-        return pane;
-    };
-    let mut top = row().w_full().center_y().gap(8.0);
-    if under_ticket {
-        top = top.child(el().grow(1.0).shrink().min_w(0.0).child(crate::agent_live::status_line(s, &a.id, k)));
-    } else {
-        // A standalone session goes by its checkout, and its worktree's name when it has one.
-        let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(a.checkout.clone()).font(k.ty.ui_medium).color(c.text_muted));
-        if let Some(w) = a.worktree_name() {
-            place = place.child(crate::view::worktree_mark(&w, Some(&a.directory), k.ty.ui, c.text_faint).key("chat-worktree"));
-        }
-        top = top.child(place).child(el().grow(1.0));
-    }
-    let open_id = a.id.clone();
-    // The editor's mark when Desktop has one, else its name.
-    let editor = s.settings.editor.as_deref();
-    let open_label = crate::editor::open_in_label(editor);
-    let open = match crate::editor::mark(editor, k.dark) {
-        Some(mark) => IconButton::new(mark)
-            .label(open_label.clone())
-            .help(open_label)
-            .on_press(move |s: &mut State| s.open_session_folder(&open_id))
-            .build(k),
-        None => crate::view::button(open_label)
-            .help("Open this session's folder")
-            .on_press(move |s: &mut State| s.open_session_folder(&open_id))
-            .build(k),
-    };
-    top = top.child(open.key("open-in-editor"));
+/// The chat header's Push and Disconnect, after `top`'s other buttons.
+fn push_and_disconnect(s: &State, a: &crate::model::AgentSession, mut top: El, k: &Kit, layer: &mut Vec<El>) -> El {
     let pushing = s.agents.commits.pushing.contains(&a.id);
     let nothing = s.nothing_to_push(&a.id);
     let push_id = a.id.clone();
@@ -820,7 +797,55 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
         .on_press(move |s: &mut State| s.ask_disconnect(&id, DisconnectFrom::Chat))
         .build(k)
         .key("disconnect-chat");
-    top = top.child(crate::agent::disconnect_popover(s, &a.id, DisconnectFrom::Chat, disconnect, Placement::BottomEnd, k, layer));
+    top.child(crate::agent::disconnect_popover(s, &a.id, DisconnectFrom::Chat, disconnect, Placement::BottomEnd, k, layer))
+}
+
+/// The side pane's chat: which session it is and its status, then the timeline, the agent's
+/// suggested commits, and the composer (or the dock, while the session waits on me). Under its
+/// ticket's detail (`under_ticket`) the session's tab names it, so the header is its status and
+/// actions (the title only while being renamed); a standalone session's names it and closes the
+/// pane. Its popovers go in `layer`.
+pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) -> El {
+    let c = &k.c;
+    let live = &s.agents.live;
+    let pane = col().key("agent-chat").w_full().grow(1.0).shrink().min_h(0.0);
+    let Some(a) = s.pane_chat() else {
+        return pane;
+    };
+    let mut top = row().w_full().center_y().gap(8.0);
+    // The master's folder is Junction's, not a checkout: no place, Push or Disconnect.
+    let master = a.is_master();
+    if under_ticket {
+        top = top.child(el().grow(1.0).shrink().min_w(0.0).child(crate::agent_live::status_line(s, &a.id, k)));
+    } else if master {
+        top = top.child(text("Junction").font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
+    } else {
+        // A standalone session goes by its checkout, and its worktree's name when it has one.
+        let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(a.checkout.clone()).font(k.ty.ui_medium).color(c.text_muted));
+        if let Some(w) = a.worktree_name() {
+            place = place.child(crate::view::worktree_mark(&w, Some(&a.directory), k.ty.ui, c.text_faint).key("chat-worktree"));
+        }
+        top = top.child(place).child(el().grow(1.0));
+    }
+    let open_id = a.id.clone();
+    // The editor's mark when Desktop has one, else its name.
+    let editor = s.settings.editor.as_deref();
+    let open_label = crate::editor::open_in_label(editor);
+    let open = match crate::editor::mark(editor, k.dark) {
+        Some(mark) => IconButton::new(mark)
+            .label(open_label.clone())
+            .help(open_label)
+            .on_press(move |s: &mut State| s.open_session_folder(&open_id))
+            .build(k),
+        None => crate::view::button(open_label)
+            .help("Open this session's folder")
+            .on_press(move |s: &mut State| s.open_session_folder(&open_id))
+            .build(k),
+    };
+    top = top.child(open.key("open-in-editor"));
+    if !master {
+        top = push_and_disconnect(s, a, top, k, layer);
+    }
     let mut head = col().w_full().gap(6.0).px(16.0).pt(if under_ticket { 8.0 } else { 16.0 }).pb(8.0);
     if under_ticket {
         head = head.child(top);

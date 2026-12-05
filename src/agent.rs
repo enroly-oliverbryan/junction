@@ -177,15 +177,17 @@ impl State {
     }
 
     /// The sessions Connect existing offers for `d`: the service's, less those Junction already
-    /// records (under any ticket), ones naming the ticket first, then by last update, filtered by
-    /// the search's words over title and folder.
+    /// records (under any ticket) and any in the master's folder, ones naming the ticket first,
+    /// then by last update, filtered by the search's words over title and folder.
     pub(crate) fn connectable(&self, d: &StartDialog) -> Vec<&SessionInfo> {
         let Some(Ok(all)) = &self.agents.service_sessions else { return Vec::new() };
         let words: Vec<String> = d.search.text.split_whitespace().map(str::to_lowercase).collect();
         let key = d.ticket_key.to_lowercase();
+        let master_dir = crate::master::folder::dir();
         let mut list: Vec<&SessionInfo> = all
             .iter()
             .filter(|x| !self.agents.sessions.iter().any(|a| a.id == x.id))
+            .filter(|x| std::path::Path::new(&x.directory) != master_dir)
             .filter(|x| {
                 let hay = format!("{} {}", x.title, x.directory).to_lowercase();
                 words.iter().all(|w| hay.contains(w))
@@ -215,7 +217,7 @@ impl State {
     }
 
     /// The service's models the dialog offers: the ones Settings › Models shows.
-    fn offered_models(&self) -> Option<Result<Models, String>> {
+    pub(crate) fn offered_models(&self) -> Option<Result<Models, String>> {
         self.agents.models.as_ref().map(|r| r.as_ref().map(|m| m.shown(&self.settings.model_visibility)).map_err(Clone::clone))
     }
 
@@ -312,7 +314,8 @@ impl State {
     /// flight.
     pub fn set_agent_sessions(&mut self, sessions: Vec<AgentSession>) {
         let known: Vec<&str> = self.agents.sessions.iter().map(|s| s.id.as_str()).collect();
-        let added: Vec<(String, String)> = sessions.iter().filter(|s| !known.contains(&s.id.as_str())).map(|s| (s.ticket_key.clone(), s.id.clone())).collect();
+        // The master is recorded with no ticket, but it's no standalone start's.
+        let added: Vec<(String, String)> = sessions.iter().filter(|s| !known.contains(&s.id.as_str()) && !s.is_master()).map(|s| (s.ticket_key.clone(), s.id.clone())).collect();
         let mut open = None;
         for (key, id) in added {
             if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == key) {
@@ -334,6 +337,7 @@ impl State {
         // standalone one's pane closes.
         let gone = self.agents.live.chat.as_ref().is_some_and(|id| !sessions.iter().any(|s| s.id == *id));
         self.agents.sessions = sessions;
+        self.master_recorded();
         if gone {
             self.agents.live.chat = None;
             if self.selected.is_none() {
@@ -357,7 +361,8 @@ impl State {
     /// messages and worktree; Connect existing links it again.
     pub fn disconnect_agent(&mut self, id: &str) {
         self.agents.confirm_disconnect = None;
-        let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id).map(|s| s.ticket_key.clone()) else { return };
+        // The master's record is Junction's own: turning it off in Settings is how it goes.
+        let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id && !s.is_master()).map(|s| s.ticket_key.clone()) else { return };
         let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
         self.set_agent_sessions(rest);
         self.send(Command::DisconnectAgent { session: id.to_owned(), ticket_key });
@@ -804,7 +809,7 @@ fn close_menu(s: &mut State) {
 
 /// Each model's label in the menu: its name, with its provider when another provider's model
 /// has the same name (the menu answers with the label).
-fn model_labels(models: &Models) -> Vec<String> {
+pub(crate) fn model_labels(models: &Models) -> Vec<String> {
     models
         .list
         .iter()
@@ -895,6 +900,7 @@ mod tests {
             created_at: 1,
             sent,
             error: error.map(String::from),
+            role: Default::default(),
         }
     }
 

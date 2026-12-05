@@ -357,6 +357,7 @@ mod tests {
             created_at: 0,
             sent: true,
             error: None,
+            role: Default::default(),
         };
         s.agents.sessions = vec![session];
         s.agents.live.focused = Some("ses_menus".into());

@@ -16,7 +16,7 @@ const MERGED_DAYS: i64 = 14;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Pull request fields every search needs.
-const FIELDS: &str = "number title body url isDraft merged updatedAt headRefName baseRefName mergeable reviewDecision
+const FIELDS: &str = "number title body url isDraft merged updatedAt headRefName headRefOid baseRefName mergeable reviewDecision
   latestOpinionatedReviews(first: 30) { nodes { state } }
   author { login }
   repository { nameWithOwner defaultBranchRef { name } }";
@@ -450,6 +450,8 @@ fn parse_pr(n: &Value, account: &str, project: &str) -> Option<PullRequest> {
             .map_or(0, |r| r.iter().filter(|r| r["state"] == "APPROVED").count() as u32),
         required_approvals: 0,
         ci,
+        failing_checks: newest_checks(commit).map(|n| n.into_iter().filter(|(_, ci)| *ci == Ci::Failing).map(|(name, _)| name.to_owned()).collect()).unwrap_or_default(),
+        head: n["headRefOid"].as_str().unwrap_or_default().to_string(),
         coderabbit,
         repo,
         number,
@@ -488,6 +490,12 @@ fn checks(commit: &Value) -> impl Iterator<Item = ((&str, &str), &str, Option<&s
 /// cancelling the older of two `pull_request` events), while the pull request page shows it grey.
 /// So only the newest run of each workflow counts, and cancelled ones don't.
 fn ci_from_checks(commit: &Value) -> Option<Ci> {
+    let states: Vec<Ci> = newest_checks(commit)?.into_iter().map(|(_, s)| s).collect();
+    Some([Ci::Failing, Ci::Pending, Ci::Passing].into_iter().find(|s| states.contains(s)).unwrap_or(Ci::None))
+}
+
+/// Each check's name and state from its newest run, when the checks were fetched in full.
+fn newest_checks(commit: &Value) -> Option<Vec<(&str, Ci)>> {
     let suites = &commit["checkSuites"];
     let fetched = suites["nodes"].as_array()?.len() as u64;
     if suites["totalCount"].as_u64().is_some_and(|n| n > fetched) {
@@ -505,8 +513,7 @@ fn ci_from_checks(commit: &Value) -> Option<Ci> {
             newest.insert(key, (started, state));
         }
     }
-    let states: Vec<Ci> = newest.into_values().map(|(_, s)| s).collect();
-    Some([Ci::Failing, Ci::Pending, Ci::Passing].into_iter().find(|s| states.contains(s)).unwrap_or(Ci::None))
+    Some(newest.into_iter().map(|((_, name), (_, state))| (name, state)).collect())
 }
 
 #[cfg(test)]

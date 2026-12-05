@@ -432,6 +432,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(github_section(s, &k, &mut layer))
             .child(calendar_section(s, &k))
             .child(opencode_section(s, &k))
+            // Setup is for what Junction needs: the master can wait for Settings.
+            .children((!first_run).then(|| crate::master::settings_section(s, &k, &mut layer)))
             .child(crate::usage::settings_section(s, &k))
             // Setup is for what Junction needs; updates can wait for Settings.
             .children((!first_run).then(|| crate::update::settings_section(s, &k))),
@@ -554,7 +556,7 @@ pub(crate) fn section(key: &str, title: &str, state: Option<(String, rune::Color
 }
 
 /// Keeps a button at its own width inside a column.
-fn left(e: El) -> El {
+pub(crate) fn left(e: El) -> El {
     row().child(e)
 }
 
@@ -573,7 +575,7 @@ pub(crate) fn note(msg: impl Into<String>, k: &Kit) -> El {
     text(msg.into()).font(k.ty.caption()).color(k.c.text_muted).wrap()
 }
 
-fn error(msg: impl Into<String>, k: &Kit) -> El {
+pub(crate) fn error(msg: impl Into<String>, k: &Kit) -> El {
     text(msg.into()).font(k.ty.caption()).color(crate::view::red(k)).wrap()
 }
 

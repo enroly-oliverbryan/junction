@@ -105,9 +105,50 @@ pub struct AgentSession {
     pub sent: bool,
     /// Why the first prompt didn't send (it can be sent again).
     pub error: Option<String>,
+    /// An ordinary session, or the master's (`master`).
+    pub role: Role,
+}
+
+/// What a recorded session is to Junction. The master's are kept out of the board, the widget's
+/// rows, Connect existing and Disconnect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Role {
+    /// A ticket's or a standalone session.
+    #[default]
+    Session,
+    /// The master session (`JUNCTION-MASTER.md`). One at a time.
+    Master,
+    /// A master replaced by a fresh start: kept, not shown.
+    MasterArchived,
+}
+
+impl Role {
+    /// As the store's `role` column has it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Session => "",
+            Role::Master => "master",
+            Role::MasterArchived => "master-archived",
+        }
+    }
+
+    /// The store's `role` column; anything unknown is an ordinary session.
+    pub fn parse(s: &str) -> Role {
+        match s {
+            "master" => Role::Master,
+            "master-archived" => Role::MasterArchived,
+            _ => Role::Session,
+        }
+    }
 }
 
 impl AgentSession {
+    /// The master's, current or archived: none of the board's, the widget's or Connect
+    /// existing's business.
+    pub fn is_master(&self) -> bool {
+        self.role != Role::Session
+    }
+
     /// The ticket it works on; None for a standalone session.
     pub fn ticket(&self) -> Option<&str> {
         Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
@@ -290,6 +331,13 @@ pub struct PullRequest {
     #[serde(default)]
     pub required_approvals: u32,
     pub ci: Ci,
+    /// The failing checks' names (workflows, apps, statuses), when the checks were fetched in
+    /// full: my open pull requests only.
+    #[serde(default)]
+    pub failing_checks: Vec<String>,
+    /// The head commit's SHA: a new push changes it, a re-run doesn't.
+    #[serde(default)]
+    pub head: String,
     pub conflicts: bool,
     /// CodeRabbit's check conclusion (`SUCCESS`, `NEUTRAL`, ...) when it ran.
     pub coderabbit: Option<String>,
@@ -633,6 +681,8 @@ pub fn pr(number: u64, title: &str) -> PullRequest {
         approvals: 0,
         required_approvals: 2,
         ci: Ci::Passing,
+        failing_checks: Vec::new(),
+        head: String::new(),
         conflicts: false,
         coderabbit: None,
         review_requested: false,

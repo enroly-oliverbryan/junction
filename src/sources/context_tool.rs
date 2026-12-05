@@ -86,21 +86,25 @@ pub fn gather(reads: &Reads, root: &str) -> Result<Context, String> {
     let prs = session_prs(store.prs().unwrap_or_default(), session.ticket(), branch.as_deref());
     let commits = store.pending_commits().unwrap_or_default().into_iter().filter(|c| c.session == root).collect();
     let pr_suggestion = store.pending_prs().unwrap_or_default().into_iter().find(|p| p.session == root);
-    let ticket = session.ticket().map(|key| {
-        let board = || store.tickets().unwrap_or_default().into_iter().find(|t| t.key == key);
-        let reader = reads.jira.lock().ok().and_then(|r| r.clone());
-        let read = match reader {
-            Some(r) => reads.rt.block_on(r.issue(key)).map_err(|e| e.to_string()),
-            None => Err("Jira isn't connected in Junction".to_owned()),
-        };
-        match (read, board()) {
-            (Ok(issue), _) => TicketRead::Jira(Box::new(issue)),
-            (Err(error), Some(t)) => TicketRead::Board { ticket: Box::new(t), error },
-            (Err(error), None) => TicketRead::Unread { key: key.to_owned(), error },
-        }
-    });
+    let ticket = session.ticket().map(|key| read_ticket(reads, &store, key));
     let unpushed = git::unpushed(dir);
     Ok(Context { session, ticket, prs, branch, unpushed, commits, pr_suggestion })
+}
+
+/// Ticket `key` from Jira, else the board's copy, else why neither. Blocking (Jira). The
+/// master's `ticket` tool reads any ticket this way (`master_tool`).
+pub fn read_ticket(reads: &Reads, store: &Store, key: &str) -> TicketRead {
+    let board = || store.tickets().unwrap_or_default().into_iter().find(|t| t.key == key);
+    let reader = reads.jira.lock().ok().and_then(|r| r.clone());
+    let read = match reader {
+        Some(r) => reads.rt.block_on(r.issue(key)).map_err(|e| e.to_string()),
+        None => Err("Jira isn't connected in Junction".to_owned()),
+    };
+    match (read, board()) {
+        (Ok(issue), _) => TicketRead::Jira(Box::new(issue)),
+        (Err(error), Some(t)) => TicketRead::Board { ticket: Box::new(t), error },
+        (Err(error), None) => TicketRead::Unread { key: key.to_owned(), error },
+    }
 }
 
 /// The pull requests of `root`, a recorded session working in `dir`, as last synced: for
@@ -161,21 +165,8 @@ pub fn render(c: &Context) -> String {
         };
         let _ = writeln!(o, "- Pull request suggestion waiting on the user: \"{}\" ({what})", p.title);
     }
-    match &c.ticket {
-        Some(TicketRead::Jira(i)) => render_issue(&mut o, i),
-        Some(TicketRead::Board { ticket: t, error }) => {
-            let _ = writeln!(o, "\n# Ticket {}: {}\n", t.key, t.summary);
-            let _ = writeln!(o, "Jira couldn't be read just now ({error}): this is the board's last copy, without comments, links or subtasks. Read those with the Atlassian tools if you need them.\n");
-            let _ = writeln!(o, "- URL: {}", t.url);
-            fields(&mut o, &t.status, t.issue_type.as_deref(), t.priority.as_deref(), t.assignee.as_deref(), None, &[]);
-            if let Some(d) = &t.description {
-                let _ = writeln!(o, "\n## Description\n\n{d}");
-            }
-        }
-        Some(TicketRead::Unread { key, error }) => {
-            let _ = writeln!(o, "\n# Ticket {key}\n\nJunction couldn't read it from Jira ({error}). Read it with the Atlassian tools.");
-        }
-        None => {}
+    if let Some(t) = &c.ticket {
+        render_ticket(&mut o, t);
     }
     let _ = writeln!(o, "\n# Pull requests\n");
     if c.prs.is_empty() {
@@ -185,6 +176,25 @@ pub fn render(c: &Context) -> String {
         render_pr(&mut o, p);
     }
     o.trim_end().to_owned()
+}
+
+/// A ticket as read (`read_ticket`), as a `# Ticket` section after a blank line.
+pub fn render_ticket(o: &mut String, t: &TicketRead) {
+    match t {
+        TicketRead::Jira(i) => render_issue(o, i),
+        TicketRead::Board { ticket: t, error } => {
+            let _ = writeln!(o, "\n# Ticket {}: {}\n", t.key, t.summary);
+            let _ = writeln!(o, "Jira couldn't be read just now ({error}): this is the board's last copy, without comments, links or subtasks. Read those with the Atlassian tools if you need them.\n");
+            let _ = writeln!(o, "- URL: {}", t.url);
+            fields(o, &t.status, t.issue_type.as_deref(), t.priority.as_deref(), t.assignee.as_deref(), None, &[]);
+            if let Some(d) = &t.description {
+                let _ = writeln!(o, "\n## Description\n\n{d}");
+            }
+        }
+        TicketRead::Unread { key, error } => {
+            let _ = writeln!(o, "\n# Ticket {key}\n\nJunction couldn't read it from Jira ({error}). Read it with the Atlassian tools.");
+        }
+    }
 }
 
 fn fields(o: &mut String, status: &str, ty: Option<&str>, priority: Option<&str>, assignee: Option<&str>, reporter: Option<&str>, labels: &[String]) {
@@ -294,6 +304,8 @@ mod tests {
             approvals: 1,
             required_approvals: 2,
             ci: Ci::Failing,
+            failing_checks: Vec::new(),
+            head: String::new(),
             conflicts: true,
             coderabbit: Some("SUCCESS".into()),
             review_requested: false,

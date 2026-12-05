@@ -13,6 +13,7 @@ mod fonts;
 mod history;
 mod log;
 mod login;
+mod master;
 mod model;
 mod notifications;
 mod pickers;
@@ -77,6 +78,8 @@ pub struct State {
     pub usage: usage::Usage,
     /// Junction's own updates: master's, and builds agents asked for.
     pub updates: update::Updates,
+    /// The master session (`JUNCTION-MASTER.md`).
+    pub master: master::Master,
     /// What Needs me held, for the chime when something new lands there.
     pub chime: chime::Chime,
     /// The meeting bells rung.
@@ -217,7 +220,9 @@ impl State {
             Event::OpenCode(status) => {
                 self.opencode = Some(status);
                 self.refresh_menus_server();
+                self.ensure_master();
             }
+            Event::MasterFailed(error) => self.master_failed(error),
             Event::OpenCodeCli(cli) => self.form.opencode_cli = Some(cli),
             Event::OpenCodeInstalled(result) => self.opencode_installed(result),
             Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
@@ -231,6 +236,7 @@ impl State {
             Event::Git(done) => self.got_git(done),
             Event::Attached(to, read) => self.attached(to, read),
             Event::Update(u) => self.got_update(u),
+            Event::Round { changes, away } => self.master_round(changes, away),
             Event::NeedsSignIn(src) => {
                 let st = self.status(src);
                 st.syncing = false;
@@ -331,6 +337,7 @@ fn init() -> State {
         agents: agent::Agents::default(),
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
+        master: master::Master::default(),
         chime: chime::Chime::default(),
         bells: sounds::Bells::default(),
         dismissed_meetings: Default::default(),
@@ -435,6 +442,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = chat_changed || !events.is_empty();
     for ev in events {
         s.apply(ev);
+    }
+    // A master's compact-or-fresh answer applies once it's idle; no answer in time compacts.
+    if let Some(left) = s.master_reset_step() {
+        tx.wake_after(left);
     }
     chime::poll(s);
     sounds::poll(s);

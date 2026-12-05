@@ -228,6 +228,12 @@ fn with<'a>(args: &[&'a str], files: &'a [String]) -> Vec<&'a str> {
     args.iter().copied().chain(files.iter().map(String::as_str)).collect()
 }
 
+/// `git status --porcelain` in `dir`: a line per changed or untracked file, empty when clean.
+pub fn status(dir: &Path) -> Result<Vec<String>, String> {
+    let out = run(dir, &["status", "--porcelain", "--untracked-files=normal"], &[], None)?;
+    Ok(out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect())
+}
+
 /// The tree of `dir`'s repository as it is on disk (uncommitted and untracked files in, ignored
 /// ones out), written to its object database: what `git commit -a` with every new file would
 /// commit. The user's own index is left alone.

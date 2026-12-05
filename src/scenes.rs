@@ -67,7 +67,107 @@ pub const ALL: &[Scene] = &[
     ("agent-commands", scene_agent_commands),
     ("agent-question", scene_agent_question),
     ("agent-model", scene_agent_model),
+    ("master", scene_master),
+    ("master-chat", scene_master_chat),
+    ("settings-master", scene_settings_master),
+    ("master-light", scene_master_light),
 ];
+
+/// The master's circle in the Light theme with an orange accent.
+pub(crate) fn scene_master_light(s: &mut State) {
+    scene_master(s);
+    s.settings.appearance = theme::Appearance::Light;
+    s.settings.accent = Some("#f97316".into());
+}
+
+/// The board with the master on: its circle in the widget's folded Sessions header, running,
+/// three digests unread.
+pub(crate) fn scene_master(s: &mut State) {
+    scene_board(s);
+    s.settings.sessions_open = false;
+    s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.4".into(), url: "http://127.0.0.1:4096".into() });
+    master_fixture(s);
+}
+
+/// The master on, recorded and running, with three digests unread.
+fn master_fixture(s: &mut State) {
+    s.settings.master = true;
+    s.agents.sessions.push(model::AgentSession {
+        id: "ses_master".into(),
+        service: "mac.local".into(),
+        checkout: "Junction".into(),
+        directory: "/Users/sam/Library/Application Support/Junction/master".into(),
+        title: master::folder::TITLE.into(),
+        created_at: view::FIXTURE_NOW - 86_400,
+        sent: true,
+        role: model::Role::Master,
+        ..Default::default()
+    });
+    s.agents.live.sessions.push(sources::opencode_live::LiveSession {
+        id: "ses_master".into(),
+        title: master::folder::TITLE.into(),
+        state: model::SessionState::Running,
+        pending: vec![],
+        model: Some(opencode_kit::model::ModelRef { provider: "claude-agent".into(), id: "claude-opus-5-5".into(), variant: String::new() }),
+        agent: master::folder::AGENT.into(),
+        updated: (view::FIXTURE_NOW - 60) * 1000,
+        idle: None,
+        revert: None,
+    });
+    s.master.unread = 3;
+}
+
+/// The master's chat open alone in the side pane: digests as notice rows, what it did about
+/// them, and a question from me.
+pub(crate) fn scene_master_chat(s: &mut State) {
+    use opencode_kit::model::{Assistant, Message, Notice, NoticeKind, Part, ToolStatus};
+    scene_master(s);
+    s.settings.sessions_open = true;
+    s.agents.live.online = Some(Ok(()));
+    if let Some(l) = s.agents.live.sessions.iter_mut().find(|l| l.id == "ses_master") {
+        l.state = model::SessionState::Idle;
+    }
+    s.open_master();
+    let notice = |id: &str, text: &str| Message::Notice(Notice { id: id.into(), kind: NoticeKind::Text(text.into()) });
+    let done = Some(view::FIXTURE_NOW * 1000);
+    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts, completed: done, ..Assistant::default() });
+    let tool = |id: &str, name: &str, title: &str| Part::Tool {
+        id: id.into(),
+        name: name.into(),
+        status: ToolStatus::Completed,
+        title: title.into(),
+        input: serde_json::Value::Null,
+        files: vec![],
+        metadata: serde_json::Value::Null,
+    };
+    let text = |t: &str| Part::Text { text: t.into() };
+    s.agents.live.transcript = Some(opencode_kit::model::Transcript {
+        session: "ses_master".into(),
+        messages: vec![
+            notice("msg_d1", "While you were away: LUM-880 CI failing, LUM-268 approved, and 2 more"),
+            reply(
+                "msg_r1",
+                vec![
+                    tool("m1", "junction_board", "Board"),
+                    text("LUM-880's `unit-tests` fail in `invoice-preview.test.ts` since the last push. Its session is waiting on a question, so I queued the failure into it instead of starting another."),
+                    tool("m2", "junction_message_session", "LUM-880: Invoice preview renders blank"),
+                ],
+            ),
+            notice("msg_d2", "LUM-101 merged, LUM-101 session finished"),
+            reply("msg_r2", vec![text("LUM-101 is merged and its session finished. Nothing to do.")]),
+            Message::User { id: "msg_u1".into(), text: "Anything still open from this morning?".into() },
+            reply("msg_r3", vec![text("One thing: LUM-880's CI. Its session has the failure queued and picks it up once you answer its question about multi-room totals.")]),
+        ],
+    });
+}
+
+/// Settings › Connections with the master on.
+pub(crate) fn scene_settings_master(s: &mut State) {
+    scene_connections(s);
+    master_fixture(s);
+    s.agents.models = Some(Ok(model_fixtures()));
+    s.settings.master_model = Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() });
+}
 
 /// Settings that make the board show, for scenes and tests.
 pub(crate) fn ready_settings() -> Settings {
@@ -106,6 +206,7 @@ pub(crate) fn agent_fixtures(s: &mut State) {
             created_at: view::FIXTURE_NOW - 3600,
             sent: true,
             error: None,
+            role: Default::default(),
         })
         .collect();
     s.agents.live.sessions = fixtures
@@ -516,6 +617,7 @@ pub(crate) fn scene_agents(s: &mut State) {
         created_at: view::FIXTURE_NOW,
         sent,
         error: error.map(String::from),
+        role: Default::default(),
     };
     s.agents.sessions = vec![session("ses_2", true, true, None), session("ses_1", false, false, Some("OpenCode isn't answering at http://127.0.0.1:4096"))];
     s.agents.starting.push(("LUM-268".into(), "junction, new worktree".into()));

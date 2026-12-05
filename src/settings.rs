@@ -90,7 +90,17 @@ pub struct Settings {
     /// Junction's repository, for master's updates. None: the one the installed build came from
     /// (kept here once a check finds it).
     pub update_repo: Option<String>,
+    /// Run the master session (`JUNCTION-MASTER.md`): one long-running session that hears what
+    /// each sync round changed and acts on it.
+    pub master: bool,
+    /// The master's model. None: OpenCode's default.
+    pub master_model: Option<ModelChoice>,
+    /// The master's last-step tokens at which it's compacted or started fresh.
+    pub master_threshold: u64,
 }
+
+/// `Settings::master_threshold`'s choices in Settings, in tokens.
+pub const MASTER_THRESHOLDS: [u64; 4] = [200_000, 400_000, 600_000, 800_000];
 
 /// How the board lays out its tickets.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +183,9 @@ impl Default for Settings {
             updates: true,
             update_auto_build: true,
             update_repo: None,
+            master: false,
+            master_model: None,
+            master_threshold: 400_000,
         }
     }
 }
@@ -315,6 +328,8 @@ mod tests {
         let old = Settings::from_json(r#"{"jira_project":"ABC"}"#);
         assert_eq!(old.jira_project, "ABC");
         assert!(old.wrap_code, "a missing field takes its default");
+        assert!(!old.master && old.master_model.is_none());
+        assert_eq!(old.master_threshold, 400_000);
         assert_eq!(Settings::from_json("not json"), Settings::default());
     }
 

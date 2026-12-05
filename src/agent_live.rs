@@ -205,7 +205,8 @@ impl State {
         if !self.settings.opencode {
             return;
         }
-        let ids: Vec<String> = self.agents.sessions.iter().map(|s| s.id.clone()).collect();
+        // An archived master isn't followed: nothing shows it.
+        let ids: Vec<String> = self.agents.sessions.iter().filter(|s| s.role != crate::model::Role::MasterArchived).map(|s| s.id.clone()).collect();
         if ids != self.agents.live.watched {
             self.agents.live.watched = ids.clone();
             // What was kept per session goes with the sessions no longer recorded.
@@ -356,6 +357,7 @@ impl State {
             live.rename = None;
             live.dock = session_view::dock::Dock::default();
             if let Some(id) = want {
+                self.master_shown(&id);
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
                 self.check_commits(&id);
@@ -426,20 +428,48 @@ impl State {
                 if ty.starts_with("session.execution.") {
                     self.check_commits(&root);
                 }
-                // A subagent's request waits on me too; only the root's run ending counts.
+                // A subagent's request waits on me too; only the root's run ending counts. The
+                // master runs on every digest: its runs ending stay quiet.
+                let master = self.is_master(&root);
                 let sound = match ty.as_str() {
                     "permission.asked" | "form.created" => Some(crate::sounds::Sound::Waiting),
-                    "session.execution.succeeded" if session == root && !running_child => Some(crate::sounds::Sound::Finished),
-                    "session.execution.failed" if session == root => Some(crate::sounds::Sound::Failed),
+                    "session.execution.succeeded" if session == root && !running_child && !master => Some(crate::sounds::Sound::Finished),
+                    "session.execution.failed" if session == root && !master => Some(crate::sounds::Sound::Failed),
                     _ => None,
                 };
                 if let Some(sound) = sound {
                     self.sound(sound);
                 }
+                // The master hears of it with the next digest (not of its own runs).
+                let heard = match ty.as_str() {
+                    "session.execution.succeeded" if session == root && !running_child => Some(crate::master::digest::Happened::Finished),
+                    "session.execution.failed" if session == root => Some(crate::master::digest::Happened::Failed),
+                    "permission.asked" => Some(crate::master::digest::Happened::Permission),
+                    "form.created" => Some(crate::master::digest::Happened::Question),
+                    _ => None,
+                };
+                if let Some(what) = heard {
+                    self.master_heard(&root, what);
+                }
+                // The master's own run ending: its tokens are read, for compacting.
+                if session == root && matches!(ty.as_str(), "session.execution.succeeded" | "session.execution.failed") {
+                    self.master_run_ended(&root);
+                }
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
-            LiveEvent::CommitSuggested(c) => self.got_commit(c),
-            LiveEvent::PrSuggested(p) => self.got_pr(p),
+            LiveEvent::CommitSuggested(c) => {
+                self.master_heard(&c.session, crate::master::digest::Happened::Commits(vec![c.message.clone()]));
+                self.got_commit(c);
+            }
+            LiveEvent::PrSuggested(p) => {
+                self.master_heard(&p.session, crate::master::digest::Happened::Pr(p.title.clone()));
+                self.got_pr(p);
+            }
+            LiveEvent::SyntheticSent { id, result } => self.master_sent(&id, result),
+            LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
+            LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
+            LiveEvent::MasterTokens { session, tokens } => self.master_tokens(&session, tokens),
+            LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             LiveEvent::BuildRequested { session, directory } => self.start_build(crate::update::Origin::Session { session, directory }),
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
@@ -492,7 +522,8 @@ impl State {
             if before == Some(l.title.as_str()) {
                 continue;
             }
-            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && a.title != l.title) {
+            // The master is "Master" whatever OpenCode calls it.
+            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && a.title != l.title && !a.is_master()) {
                 a.title = l.title.clone();
                 changed.push((a.id.clone(), a.title.clone()));
             }
@@ -508,7 +539,8 @@ impl State {
         if !self.settings.opencode {
             return all;
         }
-        for a in &self.agents.sessions {
+        // The master has its circle instead.
+        for a in self.agents.sessions.iter().filter(|a| !a.is_master()) {
             let Some(l) = self.agents.live.get(&a.id) else { continue };
             let at = if l.updated > 0 { l.updated / 1000 } else { a.created_at };
             all.push(Session {

@@ -387,6 +387,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         created_at: now,
         sent: false,
         error: None,
+        role: Default::default(),
     };
     let text = match &req.ticket {
         Some(t) => {
@@ -441,13 +442,14 @@ pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> 
         created_at: now,
         sent: true,
         error: None,
+        role: Default::default(),
     })
 }
 
 /// The checkout a folder is, is in, or is a worktree of (a worktree's `.git` is a file naming
 /// its main repository's `.git/worktrees/<name>`), and whether it's a worktree. A folder no
 /// checkout claims goes by its own name.
-fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
+pub(crate) fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, bool) {
     use std::path::Path;
     let gitdir = std::fs::read_to_string(Path::new(directory).join(".git")).ok();
     let main = gitdir.as_deref().and_then(|t| t.trim().strip_prefix("gitdir:")).and_then(|g| g.trim().split("/.git/worktrees/").next()).map(str::to_owned);

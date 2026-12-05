@@ -180,12 +180,18 @@ impl State {
     /// its context, switching it to the composer's picked model first. The compaction shows in
     /// the timeline as it runs; a refusal shows on the chat's error line.
     pub(crate) fn compact_session(&mut self) {
-        use opencode_kit::client::Write;
         let Some(session) = self.agents.live.focused.clone() else { return };
         if let Some(why) = compact_blocked(self) {
             return self.chat_error(why.to_owned());
         }
         let (_, model) = session_view::pickers::PickerHost::picked_choice(self);
+        self.compact(session, model);
+    }
+
+    /// Asks the server to compact `session` on `model` (None: the one it runs). The caller
+    /// checks it isn't running: the server refuses then. The master's resets use it too.
+    pub(crate) fn compact(&mut self, session: String, model: Option<opencode_kit::model::ModelRef>) {
+        use opencode_kit::client::Write;
         let id = opencode_kit::client::message_id();
         self.clear_agent_error(&session);
         self.live(crate::sources::opencode_live::LiveCommand::Write(Box::new(crate::sources::opencode_live::Tracked(Write::Compact { session, id, model }))));

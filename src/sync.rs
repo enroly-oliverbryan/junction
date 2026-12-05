@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::master::signals::{self, Change, Snapshot};
 use crate::model::{AgentSession, CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
@@ -21,10 +22,10 @@ use crate::sources::jira::{self, Jira, Site};
 use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, self_update, usage};
 use crate::store::Store;
 
-/// Atlassian allows 250 requests a window; a fetch is two or three calls.
-const JIRA_EVERY: Duration = Duration::from_secs(120);
-/// One GraphQL query a minute: 60 of GitHub's 5,000 points an hour.
-const GITHUB_EVERY: Duration = Duration::from_secs(60);
+/// A sync round: GitHub, then Jira (pull requests decide which tickets Jira fetches). Atlassian
+/// allows 250 requests a window and a Jira fetch is two or three calls; GitHub's query is 30 of
+/// its 5,000 points an hour at this rate.
+const ROUND_EVERY: Duration = Duration::from_secs(120);
 /// Today's agenda changes rarely; the countdown ticks locally.
 const CALENDAR_EVERY: Duration = Duration::from_secs(300);
 /// The OpenCode service is local and `/api/info` is cheap: notice it starting or stopping.
@@ -95,6 +96,14 @@ pub enum Command {
     ReadAttachment(std::path::PathBuf, crate::chat::AttachTo),
     /// Check for, build or install an update of Junction (answered with `Event::Update`).
     Update(self_update::Job),
+    /// Write the master's folder (`master::folder`) and, when `create`, create and record the
+    /// master session on `model` unless one is recorded (answered with `Event::AgentSessions`,
+    /// or `Event::MasterFailed`).
+    EnsureMaster { create: bool, model: Option<crate::settings::ModelChoice> },
+    /// Start the master fresh: a new master session in its folder on `model`, recorded as the
+    /// master, with `old` archived (answered with `Event::AgentSessions`, or
+    /// `Event::MasterFailed`).
+    FreshMaster { old: String, model: Option<crate::settings::ModelChoice> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +137,10 @@ pub enum Event {
     Tickets { tickets: Vec<Ticket>, at: i64 },
     Prs { prs: Vec<PullRequest>, at: i64 },
     Events { events: Vec<CalEvent>, at: i64 },
+    /// A sync round finished, with what it changed on the board (maybe nothing), for the
+    /// master; `away`: the first round since launch, so the changes happened while Junction was
+    /// closed. Sent after every round: the session events collected meanwhile go out then too.
+    Round { changes: Vec<Change>, away: bool },
     Failed(Source, String),
     /// No stored session for this source.
     NeedsSignIn(Source),
@@ -147,6 +160,8 @@ pub enum Event {
     AgentSessions { seq: u64, sessions: Vec<AgentSession> },
     /// Starting, connecting, forking or disconnecting on this ticket failed; shown under it.
     AgentFailed { ticket_key: String, error: String },
+    /// Creating the master session failed.
+    MasterFailed(String),
     Models(Box<Result<opencode::Models, String>>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
@@ -181,7 +196,8 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            let involved = involved_keys(&store.prs().unwrap_or_default());
+            let baseline = Snapshot { prs: store.prs().unwrap_or_default(), tickets: store.tickets().unwrap_or_default() };
+            let involved = involved_keys(&baseline.prs);
             let (done_tx, done_rx) = unbounded_channel();
             let worker = Worker {
                 store,
@@ -199,6 +215,12 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 jira_reader: Arc::default(),
                 service_starting: Arc::new(AtomicBool::new(false)),
                 service_tried: None,
+                round: None,
+                round_again: false,
+                baseline,
+                first_round: true,
+                rebaseline_next: false,
+                rebaseline_this: false,
             };
             rt.block_on(worker.run(cmd_rx, done_rx));
         })
@@ -311,6 +333,26 @@ struct Worker {
     /// A service start is under way, and when Junction last tried one.
     service_starting: Arc<AtomicBool>,
     service_tried: Option<std::time::Instant>,
+    /// The sync round under way, if any.
+    round: Option<Round>,
+    /// A round was asked for while one was under way: it's the next one.
+    round_again: bool,
+    /// The board as the last round left it (at launch, as the store kept it), to tell what the
+    /// next round changed (`Event::Round`).
+    baseline: Snapshot,
+    /// No round has finished since launch: its changes happened while Junction was closed.
+    first_round: bool,
+    /// What the board covers changed (project, account, site): the next round to start takes
+    /// its board as the baseline without reporting changes, and the round under way does too.
+    rebaseline_next: bool,
+    rebaseline_this: bool,
+}
+
+/// Which source a sync round waits on: GitHub's pull requests first, then Jira's tickets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Round {
+    GitHub,
+    Jira,
 }
 
 impl Worker {
@@ -319,32 +361,30 @@ impl Worker {
     }
 
     async fn run(mut self, mut commands: UnboundedReceiver<Command>, mut done: UnboundedReceiver<Done>) {
-        let mut jira_tick = tokio::time::interval(JIRA_EVERY);
-        let mut github_tick = tokio::time::interval(GITHUB_EVERY);
+        let mut round_tick = tokio::time::interval(ROUND_EVERY);
         let mut calendar_tick = tokio::time::interval(CALENDAR_EVERY);
         let mut opencode_tick = tokio::time::interval(OPENCODE_EVERY);
         let mut usage_tick = tokio::time::interval(USAGE_EVERY);
         let mut update_tick = tokio::time::interval(UPDATE_EVERY);
-        for t in [&mut jira_tick, &mut github_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick, &mut update_tick] {
+        for t in [&mut round_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick, &mut update_tick] {
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
-        // GitHub first: its pull requests decide which tickets Jira fetches. Jira's first run
-        // waits for GitHub's (`Done::GitHub` starts it).
-        self.sync_github();
-        github_tick.reset();
-        jira_tick.reset();
-        let mut jira_waits_for_github = true;
+        self.start_round();
+        round_tick.reset();
         loop {
             tokio::select! {
                 Some(d) = done.recv() => {
-                    let github = matches!(d, Done::GitHub { .. });
+                    let source = match d {
+                        Done::GitHub { .. } => Some(Round::GitHub),
+                        Done::Jira { .. } => Some(Round::Jira),
+                        _ => None,
+                    };
                     self.finished(d);
-                    if github && std::mem::take(&mut jira_waits_for_github) {
-                        self.sync_jira();
+                    if source.is_some() && source == self.round {
+                        self.round_step();
                     }
                 }
-                _ = github_tick.tick() => self.sync_github(),
-                _ = jira_tick.tick() => self.sync_jira(),
+                _ = round_tick.tick() => self.start_round(),
                 _ = calendar_tick.tick() => self.sync_calendar(),
                 _ = opencode_tick.tick() => {
                     if self.settings.opencode {
@@ -360,21 +400,16 @@ impl Worker {
                 }
                 cmd = commands.recv() => match cmd {
                     Some(Command::Sync) => {
-                        self.sync_github();
-                        self.sync_jira();
+                        self.start_round();
                         self.sync_calendar();
-                        github_tick.reset();
-                        jira_tick.reset();
+                        round_tick.reset();
                         calendar_tick.reset();
                     }
                     Some(Command::SignIn(Source::Calendar)) => {
                         self.sign_in_calendar();
                         calendar_tick.reset();
                     }
-                    Some(Command::SignIn(_)) => {
-                        self.sign_in_jira();
-                        jira_tick.reset();
-                    }
+                    Some(Command::SignIn(_)) => self.sign_in_jira(),
                     Some(Command::GhAccounts) => {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::GhAccounts(github::accounts().map_err(|e| e.to_string()))));
@@ -416,6 +451,8 @@ impl Worker {
                     Some(Command::RetitleAgent { session, title }) => self.agent_thread(move |store, emit| retitle_agent(store, emit, &session, &title)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
+                    Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
+                    Some(Command::FreshMaster { old, model }) => self.agent_thread(move |store, emit| fresh_master(store, emit, &old, model)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
                         let emit = self.emit.clone();
@@ -463,13 +500,13 @@ impl Worker {
                         }
                         if github_changed {
                             self.github.generation += 1;
-                            self.sync_github();
-                            github_tick.reset();
                         }
                         if jira_changed {
                             self.jira.generation += 1;
-                            self.sync_jira();
-                            jira_tick.reset();
+                            self.rebaseline_next = true;
+                            self.rebaseline_this |= self.round.is_some();
+                            self.start_round();
+                            round_tick.reset();
                         }
                         if calendar_on {
                             self.sync_calendar();
@@ -497,6 +534,54 @@ impl Worker {
                 },
             }
         }
+    }
+
+    /// Starts a sync round (GitHub, then Jira), or asks for one after the round under way.
+    fn start_round(&mut self) {
+        if self.round.is_some() {
+            self.round_again = true;
+            return;
+        }
+        self.round = Some(Round::GitHub);
+        self.rebaseline_this |= std::mem::take(&mut self.rebaseline_next);
+        if !self.sync_github() {
+            self.round_step();
+        }
+    }
+
+    /// The source the round waited on reported: on to Jira, or the round is over.
+    fn round_step(&mut self) {
+        match self.round {
+            Some(Round::GitHub) => {
+                self.round = Some(Round::Jira);
+                self.sync_jira();
+            }
+            Some(Round::Jira) => {
+                self.round = None;
+                self.round_finished();
+                if std::mem::take(&mut self.round_again) {
+                    self.start_round();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A round is over: what it changed since the last goes to the UI (nothing, too: the UI
+    /// sends the master what sessions did meanwhile), and its board is the next baseline. A
+    /// source that failed left the store as it was, so it changes nothing.
+    fn round_finished(&mut self) {
+        let after = match (self.store.prs(), self.store.tickets()) {
+            (Ok(prs), Ok(tickets)) => Snapshot { prs, tickets },
+            (Err(e), _) | (_, Err(e)) => {
+                crate::log::error(format_args!("reading the board after a sync: {e}"));
+                return self.send(Event::Round { changes: Vec::new(), away: false });
+            }
+        };
+        let away = std::mem::replace(&mut self.first_round, false);
+        let changes = if std::mem::take(&mut self.rebaseline_this) { Vec::new() } else { signals::diff(&self.baseline, &after) };
+        self.send(Event::Round { changes, away });
+        self.baseline = after;
     }
 
     /// Applies a source task's result: the store and the UI hear of it here, and a run asked
@@ -586,10 +671,11 @@ impl Worker {
         }
     }
 
-    fn sync_github(&mut self) {
-        let Some(account) = self.settings.github_account.clone() else { return };
+    /// Whether a `Done::GitHub` is coming: false with no account picked.
+    fn sync_github(&mut self) -> bool {
+        let Some(account) = self.settings.github_account.clone() else { return false };
         let project = self.settings.jira_project.clone();
-        let Some((client, generation)) = self.github.start() else { return };
+        let Some((client, generation)) = self.github.start() else { return true };
         let (emit, done) = (self.emit.clone(), self.done.clone());
         tokio::spawn(async move {
             emit.send(Event::Syncing(Source::GitHub));
@@ -612,6 +698,7 @@ impl Worker {
             };
             let _ = done.send(Done::GitHub { client, generation, outcome });
         });
+        true
     }
 
     fn sync_jira(&mut self) {
@@ -822,27 +909,39 @@ async fn calendar_run(client: Option<Calendar>) -> (Option<Calendar>, Outcome<Ve
 /// session to send to again.
 fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest) {
     let ticket_key = req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default();
-    let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.clone(), error });
     let store = match store {
         Ok(s) => s,
-        Err(e) => return failed(e),
+        Err(e) => return emit(Event::AgentFailed { ticket_key, error: e }),
     };
-    let created = match opencode::create(&req, chrono::Utc::now().timestamp()) {
-        Ok(c) => c,
-        Err(e) => return failed(e),
-    };
+    let recorded = |store: &Store| emit_sessions(store, emit);
+    if let Err(error) = start_recorded(&store, &req, &recorded) {
+        emit(Event::AgentFailed { ticket_key, error });
+    }
+}
+
+/// Creates the session, records it and sends its first prompt, calling `recorded` once it's
+/// recorded and again once the prompt's outcome is: the recorded session, and whether its first
+/// prompt went. Err when there's no recorded session. Blocking (a worktree takes minutes). The
+/// worker's Start agent and the master's `start_session` (`master_tool`) both start this way.
+pub(crate) fn start_recorded(store: &Store, req: &opencode::StartRequest, recorded: &dyn Fn(&Store)) -> Result<(AgentSession, Result<(), String>), String> {
+    let created = opencode::create(req, chrono::Utc::now().timestamp())?;
     if let Err(e) = store.add_agent_session(&created.session, &created.prompt) {
         // Unrecorded, it would run where Junction can't find it again.
         created.discard();
-        return failed(format!("recording the session: {e}"));
+        return Err(format!("recording the session: {e}"));
     }
     // A standalone session started with nothing typed has no first prompt: it's ready as is.
-    if created.prompt.is_empty() {
-        return first_prompt_result(&store, emit, &created.session.id, Ok(()));
+    let sent = if created.prompt.is_empty() {
+        Ok(())
+    } else {
+        recorded(store);
+        opencode::send_first(&created.server, &created.session.id, &created.session.directory, &created.prompt)
+    };
+    if let Err(e) = store.first_prompt_result(&created.session.id, sent.as_ref().err().map(String::as_str), chrono::Utc::now().timestamp()) {
+        crate::log::error(format_args!("store write failed: {e}"));
     }
-    emit_sessions(&store, emit);
-    let sent = opencode::send_first(&created.server, &created.session.id, &created.session.directory, &created.prompt);
-    first_prompt_result(&store, emit, &created.session.id, sent);
+    recorded(store);
+    Ok((created.session, sent))
 }
 
 fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
@@ -945,6 +1044,65 @@ fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &openc
     emit_sessions(&store, emit);
 }
 
+/// Writes the master's folder; with `create`, creates the master session there and records it,
+/// unless another start recorded one meanwhile. It has no first prompt: digests are its prompts.
+fn ensure_master(store: Result<Store, String>, emit: &dyn Fn(Event), create: bool, model: Option<crate::settings::ModelChoice>) {
+    if !create {
+        let dir = crate::master::folder::dir();
+        if let Err(e) = crate::master::folder::ensure(&dir) {
+            crate::log::error(format_args!("writing {}: {e}", dir.display()));
+        }
+        return;
+    }
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return emit(Event::MasterFailed(e)),
+    };
+    if store.agent_sessions().is_ok_and(|all| all.iter().any(|a| a.role == crate::model::Role::Master)) {
+        return emit_sessions(&store, emit);
+    }
+    let recorded = crate::master::folder::create(model.as_ref(), chrono::Utc::now().timestamp(), |s| record_sent(&store, s).map_err(|e| e.to_string()));
+    match recorded {
+        Ok(_) => emit_sessions(&store, emit),
+        Err(e) => emit(Event::MasterFailed(e)),
+    }
+}
+
+/// Starts the master fresh (`master::reset`): a new session in its folder, as `ensure_master`
+/// creates one, recorded as the master with `old` archived. Only while `old` is the recorded
+/// master; another start that replaced it meanwhile is reported as it is.
+fn fresh_master(store: Result<Store, String>, emit: &dyn Fn(Event), old: &str, model: Option<crate::settings::ModelChoice>) {
+    use crate::model::Role;
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return emit(Event::MasterFailed(e)),
+    };
+    let current = match store.agent_sessions() {
+        Ok(all) => all.into_iter().find(|a| a.role == Role::Master).map(|a| a.id),
+        Err(e) => return emit(Event::MasterFailed(format!("reading the sessions: {e}"))),
+    };
+    match current {
+        Some(id) if id == old => {}
+        Some(_) => return emit_sessions(&store, emit),
+        None => return emit(Event::MasterFailed("no master is recorded to start fresh".into())),
+    }
+    // The old one is archived first, so there's never two masters; put back if recording fails.
+    let record = |s: &AgentSession| -> Result<(), String> {
+        store.set_agent_role(old, Role::MasterArchived).map_err(|e| format!("archiving {old}: {e}"))?;
+        record_sent(&store, s).map_err(|e| {
+            let _ = store.delete_agent_session(&s.id);
+            if let Err(back) = store.set_agent_role(old, Role::Master) {
+                crate::log::error(format_args!("putting back master {old}: {back}"));
+            }
+            e.to_string()
+        })
+    };
+    match crate::master::folder::create(model.as_ref(), chrono::Utc::now().timestamp(), record) {
+        Ok(_) => emit_sessions(&store, emit),
+        Err(e) => emit(Event::MasterFailed(format!("starting it fresh: {e}"))),
+    }
+}
+
 /// Records a session whose prompts don't come from Junction.
 fn record_sent(store: &Store, session: &AgentSession) -> rusqlite::Result<()> {
     let none = crate::store::FirstPrompt::default();
@@ -955,14 +1113,26 @@ fn record_sent(store: &Store, session: &AgentSession) -> rusqlite::Result<()> {
 /// Sends every recorded session, numbered in the order they were read: agent threads race, and
 /// the UI keeps only the latest read (`Event::AgentSessions`).
 fn emit_sessions(store: &Store, emit: &dyn Fn(Event)) {
+    if let Some((seq, sessions)) = read_sessions(store) {
+        emit(Event::AgentSessions { seq, sessions });
+    }
+}
+
+/// Every recorded session, numbered in the order read (`Event::AgentSessions`'s `seq`; the
+/// live thread's `LiveEvent::AgentSessions` takes the same numbers). None when the read fails,
+/// logged.
+pub(crate) fn read_sessions(store: &Store) -> Option<(u64, Vec<AgentSession>)> {
     static SEQ: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
     let mut seq = SEQ.lock().unwrap_or_else(|p| p.into_inner());
     match store.agent_sessions() {
         Ok(sessions) => {
             *seq += 1;
-            emit(Event::AgentSessions { seq: *seq, sessions });
+            Some((*seq, sessions))
         }
-        Err(e) => crate::log::error(format_args!("reading agent sessions: {e}")),
+        Err(e) => {
+            crate::log::error(format_args!("reading agent sessions: {e}"));
+            None
+        }
     }
 }
 

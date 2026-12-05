@@ -112,6 +112,15 @@ pub enum LiveCommand {
     /// A read or Stop for the chat's running list (`opencode-feature-subagents`), answered as
     /// `LiveEvent::Background`.
     Background(SubagentRequest),
+    /// A synthetic message into `session` (`POST /api/session/{id}/synthetic`): shown in its
+    /// chat as `description`, read by its model as `text`; `resume` wakes it. `id` is a message
+    /// id chosen beforehand, so sending it again returns the first copy. Answered as
+    /// `LiveEvent::SyntheticSent`; once it's delivered, `timeline` goes in the master's.
+    Synthetic { session: String, id: String, text: String, description: String, metadata: Value, resume: bool, timeline: Option<crate::master::timeline::Entry> },
+    /// Read the session's context tokens off its newest messages
+    /// (`GET /api/session/{id}/message?limit=5&order=desc`, `master::reset::context_tokens`),
+    /// answered as `LiveEvent::MasterTokens`: the master's, after each of its runs.
+    ReadTokens(String),
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -160,6 +169,17 @@ pub enum LiveEvent {
     BackgroundEvent { ty: String, data: Value },
     /// A `LiveCommand::Background`'s answer.
     Background(Box<SubagentReply>),
+    /// A `LiveCommand::Synthetic`'s outcome, by its message id.
+    SyntheticSent { id: String, result: Result<(), String> },
+    /// A recorded session told the master something (`tell_master`), for the next digest.
+    ToldMaster { session: String, message: String },
+    /// The master answered compact or fresh (`recommend_reset`).
+    ResetRecommended { choice: String, reason: String },
+    /// A `LiveCommand::ReadTokens`'s answer: the tokens in the session's context.
+    MasterTokens { session: String, tokens: u64 },
+    /// The recorded sessions after the master started one (`start_session`), numbered as the
+    /// worker's `sync::Event::AgentSessions` are.
+    AgentSessions { seq: u64, sessions: Vec<crate::model::AgentSession> },
 }
 
 enum Msg {
@@ -174,6 +194,8 @@ enum Msg {
     Build { session: String, directory: String },
     /// A `LiveCommand::Background` answered on its own thread.
     Background(Box<SubagentReply>),
+    /// An event for the UI from a call's thread (the master's tools, `tell_master`).
+    Emit(LiveEvent),
     Stop,
 }
 
@@ -319,6 +341,7 @@ impl Runner {
                 Ok(Msg::Pr(p)) => (self.emit)(LiveEvent::PrSuggested(p)),
                 Ok(Msg::Build { session, directory }) => (self.emit)(LiveEvent::BuildRequested { session, directory }),
                 Ok(Msg::Background(reply)) => (self.emit)(LiveEvent::Background(reply)),
+                Ok(Msg::Emit(e)) => (self.emit)(e),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if self.recheck_at.is_some_and(|at| at <= Instant::now()) {
@@ -588,7 +611,22 @@ impl Runner {
                     let _ = tx.send(Msg::Background(Box::new(reply)));
                 });
             }
+            LiveCommand::ReadTokens(session) => self.read_tokens(session),
             other => self.write(other),
+        }
+    }
+
+    /// The session's context tokens, from its newest messages; nothing when they don't say
+    /// (no step with tokens among them) or the read fails.
+    fn read_tokens(&mut self, session: String) {
+        let Some(server) = &self.server else { return };
+        match server.read(&format!("/api/session/{session}/message?limit=5&order=desc")) {
+            Ok(v) => {
+                if let Some(tokens) = crate::master::reset::context_tokens(&parse_messages(&v)) {
+                    (self.emit)(LiveEvent::MasterTokens { session, tokens });
+                }
+            }
+            Err(e) => crate::log::error(format_args!("reading {session}'s tokens: {e}")),
         }
     }
 
@@ -673,7 +711,8 @@ impl Runner {
                 }
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) => {}
+                LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -712,6 +751,16 @@ impl Runner {
                 self.recheck_at = Some(Instant::now() + RECHECK_AFTER_STOP);
                 (session, r.and(cancelled))
             }
+            LiveCommand::Synthetic { session, id, text, description, metadata, resume, timeline } => {
+                let body = serde_json::json!({ "id": id, "text": text, "description": description, "metadata": metadata, "resume": resume });
+                let result = server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)).map(|_| ()).map_err(|e| e.to_string());
+                if result.is_ok()
+                    && let Some(entry) = &timeline
+                {
+                    crate::master::timeline::append(entry);
+                }
+                return (self.emit)(LiveEvent::SyntheticSent { id, result });
+            }
             LiveCommand::Viewed { session, idle } => {
                 let r = server.view(&session, idle);
                 if r.is_ok()
@@ -722,7 +771,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1207,7 +1256,8 @@ mod tests {
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::BuildRequested { .. }) | Err(_) => {}
-                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_)) => {}
+                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::AgentSessions { .. }) => {}
                 }
             }
         };

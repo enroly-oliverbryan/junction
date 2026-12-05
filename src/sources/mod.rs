@@ -7,6 +7,7 @@ pub mod git;
 pub mod github;
 pub mod google;
 pub mod jira;
+pub mod master_tool;
 pub mod oauth;
 pub mod opencode;
 pub mod opencode_install;
@@ -15,6 +16,7 @@ pub mod opencode_service;
 pub mod pr_tool;
 pub mod self_update;
 pub mod shell_env;
+pub mod tell_master_tool;
 pub mod usage;
 
 use std::time::Duration;

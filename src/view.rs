@@ -292,7 +292,8 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
         .child(el().grow(1.0))
         .on_press(|s: &mut State| s.update_settings(|st| st.sessions_open = !st.sessions_open));
     let (linked, standalone) = if folded { (&[][..], &[][..]) } else { (linked, standalone) };
-    let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle));
+    // The master's circle stays in the header, folded or not.
+    let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle)).children(crate::master::circle(s, k));
     if s.settings.opencode {
         head = head.child(
             IconButton::new(&glyphs::PLUS)
@@ -1371,6 +1372,8 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         base: "master".into(),
         required_approvals: 2,
         ci,
+        failing_checks: Vec::new(),
+        head: String::new(),
         conflicts: false,
         coderabbit: Some("SUCCESS".into()),
         review_requested: false,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Ticket};
+use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Role, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -36,9 +36,14 @@ pub struct SyncState {
     pub last_error: Option<String>,
 }
 
-pub fn default_path() -> PathBuf {
+/// `~/Library/Application Support/Junction`: the cache, and the master's folder.
+pub fn app_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join("Library/Application Support/Junction/junction.db")
+    home.join("Library/Application Support/Junction")
+}
+
+pub fn default_path() -> PathBuf {
+    app_dir().join("junction.db")
 }
 
 impl Store {
@@ -168,6 +173,9 @@ const MIGRATIONS: &[&str] = &[
          state      TEXT NOT NULL DEFAULT 'pending',
          url        TEXT
      );",
+    // What a session is to Junction (`model::Role`): '' an ordinary one, 'master' the master's,
+    // 'master-archived' one a fresh start replaced.
+    "ALTER TABLE agent_sessions ADD COLUMN role TEXT NOT NULL DEFAULT '';",
 ];
 
 impl Store {
@@ -263,7 +271,7 @@ impl Store {
     /// Every agent session, newest first.
     pub fn agent_sessions(&self) -> rusqlite::Result<Vec<AgentSession>> {
         let mut stmt = self.conn.prepare(
-            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error
+            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error, role
              FROM agent_sessions ORDER BY created_at DESC, session_id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -278,6 +286,7 @@ impl Store {
                 created_at: r.get(7)?,
                 sent: r.get(8)?,
                 error: r.get(9)?,
+                role: Role::parse(&r.get::<_, String>(10)?),
             })
         })?;
         rows.collect()
@@ -287,9 +296,9 @@ impl Store {
     pub fn add_agent_session(&self, s: &AgentSession, prompt: &FirstPrompt) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at],
+            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, role)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at, s.role.as_str()],
         )?;
         let mut insert = tx.prepare("INSERT INTO first_prompt_files (session_id, position, name, mime, path, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
         let mut position = 0;
@@ -333,6 +342,12 @@ impl Store {
 
     pub fn rename_agent_session(&self, session_id: &str, title: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET title = ?2 WHERE session_id = ?1", params![session_id, title])?;
+        Ok(())
+    }
+
+    /// Sets a session's role: a fresh start archives the master it replaces (`Role::MasterArchived`).
+    pub fn set_agent_role(&self, session_id: &str, role: Role) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE agent_sessions SET role = ?2 WHERE session_id = ?1", params![session_id, role.as_str()])?;
         Ok(())
     }
 
@@ -517,6 +532,7 @@ mod tests {
             created_at: 10,
             sent: false,
             error: None,
+            role: Role::Session,
         };
         let prompt = FirstPrompt {
             text: "plan ENROLY-1".into(),
@@ -544,6 +560,43 @@ mod tests {
         s.delete_agent_session("ses_1").unwrap();
         assert!(s.agent_sessions().unwrap().is_empty());
         assert_eq!(s.first_prompt("ses_1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_sessions_role_round_trips_and_older_rows_are_ordinary() {
+        // A row from before the role column, then the migration adding it.
+        let conn = Connection::open_in_memory().unwrap();
+        for step in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len() - 1)).unwrap();
+        conn.execute(
+            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
+             VALUES ('ses_old', 'LUM-1', 'local', 'lumen', '/w/lumen', 0, 'LUM-1: Old', '', 'msg_1', 5)",
+            [],
+        )
+        .unwrap();
+        let s = Store::init(conn).unwrap();
+        assert_eq!(s.agent_sessions().unwrap()[0].role, Role::Session);
+
+        let master = AgentSession { id: "ses_m".into(), title: "Master".into(), directory: "/m".into(), created_at: 10, role: Role::Master, ..Default::default() };
+        record_sent_for_test(&s, &master);
+        let read = s.agent_sessions().unwrap();
+        assert_eq!(read[0], AgentSession { sent: true, ..master });
+        let archived = AgentSession { id: "ses_a".into(), created_at: 1, role: Role::MasterArchived, ..Default::default() };
+        record_sent_for_test(&s, &archived);
+        assert_eq!(s.agent_sessions().unwrap().iter().map(|a| a.role).collect::<Vec<_>>(), [Role::Master, Role::Session, Role::MasterArchived]);
+
+        // A fresh start: the master is archived, a new one takes its role.
+        s.set_agent_role("ses_m", Role::MasterArchived).unwrap();
+        s.set_agent_role("ses_a", Role::Master).unwrap();
+        let roles: Vec<(String, Role)> = s.agent_sessions().unwrap().into_iter().map(|a| (a.id, a.role)).collect();
+        assert_eq!(roles, [("ses_m".into(), Role::MasterArchived), ("ses_old".into(), Role::Session), ("ses_a".into(), Role::Master)]);
+    }
+
+    fn record_sent_for_test(s: &Store, a: &AgentSession) {
+        s.add_agent_session(a, &FirstPrompt::default()).unwrap();
+        s.first_prompt_result(&a.id, None, a.created_at).unwrap();
     }
 
     #[test]
