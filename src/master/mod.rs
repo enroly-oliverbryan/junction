@@ -12,7 +12,7 @@ pub mod signals;
 pub mod timeline;
 
 use digest::{Happened, Outbox, SessionEvent};
-use rune::{El, Icon, el, icon, text};
+use rune::{Color, El, Icon, el, icon, text};
 use rune_kit::Kit;
 use signals::Change;
 
@@ -51,11 +51,11 @@ pub struct Master {
     pub fresh_id: Option<String>,
 }
 
-/// The circle's mark: a four-pointed spark.
+/// The circle's mark: a hub, one node linked to three.
 static MARK: Icon = Icon {
-    name: "junction-master-mark",
+    name: "junction-master-hub",
     view: 16.0,
-    body: r#"<path d="M8 1.5C8.4 5.2 10.8 7.6 14.5 8C10.8 8.4 8.4 10.8 8 14.5C7.6 10.8 5.2 8.4 1.5 8C5.2 7.6 7.6 5.2 8 1.5Z" fill="currentColor"/>"#,
+    body: r#"<path d="M8 8V3.2M8 8L12.4 10.6M8 8L3.6 10.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="2.6" fill="currentColor"/><circle cx="8" cy="2.6" r="1.6" fill="currentColor"/><circle cx="13" cy="11" r="1.6" fill="currentColor"/><circle cx="3" cy="11" r="1.6" fill="currentColor"/>"#,
 };
 
 impl State {
@@ -319,7 +319,7 @@ pub fn circle(s: &State, k: &Kit) -> Option<El> {
         let count = if unread > 99 { "99+".to_owned() } else { unread.to_string() };
         text(count).font(k.ty.small_medium).color(c.text_contrast)
     } else {
-        icon(&MARK, 12.0).color(c.text_contrast).a11y_hidden()
+        icon(&MARK, 14.0).color(c.text_contrast).a11y_hidden()
     };
     let mut label = "Master".to_owned();
     if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
@@ -328,10 +328,17 @@ pub fn circle(s: &State, k: &Kit) -> Option<El> {
     if unread > 0 {
         label.push_str(&format!(", {unread} unread"));
     }
-    let mut disc = el().size(22.0, 22.0).radius(11.0).center().fill(c.bg_accent).child(inner);
-    if open {
-        disc = disc.border(1.5, c.text_base);
-    }
+    // The accent lit from the top left, with a light rim; open, the rim is the text colour.
+    let lit = c.bg_accent.mix(Color::WHITE, 0.12);
+    let shade = c.bg_accent.mix(Color::BLACK, 0.35);
+    let disc = el()
+        .size(22.0, 22.0)
+        .radius(11.0)
+        .center()
+        .fill(c.bg_accent)
+        .linear_gradient(std::f32::consts::PI * 0.85, [(0.0, lit), (1.0, shade)])
+        .child(inner);
+    let disc = if open { disc.border(1.5, c.text_base) } else { disc.border(1.0, Color::WHITE.alpha(0.45)) };
     let mut ring = el().size(22.0, 22.0).child(disc);
     if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
         // Ringed in the widget's ground, so it reads over the accent's edge.

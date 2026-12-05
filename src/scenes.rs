@@ -73,9 +73,10 @@ pub const ALL: &[Scene] = &[
     ("master-light", scene_master_light),
 ];
 
-/// The master's circle in the Light theme with an orange accent.
+/// The master's circle in the Light theme with an orange accent, nothing unread so its mark shows.
 pub(crate) fn scene_master_light(s: &mut State) {
     scene_master(s);
+    s.master.unread = 0;
     s.settings.appearance = theme::Appearance::Light;
     s.settings.accent = Some("#f97316".into());
 }
