@@ -1159,12 +1159,13 @@ mod tests {
     fn the_widgets_sessions_fold_from_their_header_and_stay_folded() {
         let mut rt = runtime(scene_board);
         settle(&mut rt);
-        assert!(rt.find("session-ses_t2").is_some(), "open at first");
+        assert!(rt.find("session-ses_t4").is_some(), "open at first");
+        assert!(rt.find("session-ses_t2").is_none(), "a ticket's session shows on its card");
         let (x, y) = rt.find("sessions-header").expect("the sessions header");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(rt.find("session-ses_t2").is_none());
+        assert!(rt.find("session-ses_t4").is_none());
         assert!(rt.find("new-session").is_some(), "the + stays");
         assert!(!rt.state.settings.sessions_open);
     }

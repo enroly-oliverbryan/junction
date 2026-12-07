@@ -1,6 +1,6 @@
 //! Normalised items and column assignment. Column mapping lives here and only here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -250,15 +250,21 @@ impl Need<'_> {
     }
 }
 
-/// The widget's sessions: the ones linked to a ticket, then the standalone ones, each latest
-/// activity first. A ticket's are left out when the ticket is done (Released) or off the board (it
-/// went done before today, or isn't mine any more), unless running or waiting on me.
-pub fn widget_sessions<'a>(sessions: &'a [Session], tickets: &[Ticket]) -> (Vec<&'a Session>, Vec<&'a Session>) {
-    let open = |s: &Session| match s.ticket_key.as_deref() {
-        Some(k) => tickets.iter().any(|t| t.key == k && !is_done(t)),
+/// The keys of the tickets with a card (or row) on the board.
+pub fn on_board<'a>(columns: &[(Column, Vec<Card<'a>>)]) -> HashSet<&'a str> {
+    columns.iter().flat_map(|(_, cards)| cards.iter().map(|c| c.ticket.key.as_str())).collect()
+}
+
+/// The widget's sessions: the standalone ones, after any ticket's session left with nowhere else
+/// to show, each latest activity first. A ticket's session shows on its card, so it's here only
+/// while its ticket has none (`on_board`: it went done before today, or isn't mine any more, or is
+/// someone else's with others hidden) and it's running or waiting on me.
+pub fn widget_sessions<'a>(sessions: &'a [Session], on_board: &HashSet<&str>) -> (Vec<&'a Session>, Vec<&'a Session>) {
+    let shown = |s: &Session| match s.ticket_key.as_deref() {
+        Some(k) => !on_board.contains(k) && (s.state.needs_me() || s.state == SessionState::Running),
         None => true,
     };
-    let mut v: Vec<&Session> = sessions.iter().filter(|s| open(s) || s.state.needs_me() || s.state == SessionState::Running).collect();
+    let mut v: Vec<&Session> = sessions.iter().filter(|s| shown(s)).collect();
     v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
     v.into_iter().partition(|s| s.ticket_key.is_some())
 }
@@ -285,7 +291,7 @@ pub const MEETING_LEAD_SECS: i64 = 15 * 60;
 
 /// The meeting the countdown is about: the one on now, else the next one starting within
 /// `MEETING_LEAD_SECS`. Skips all-day and declined events, and ones dismissed (by id).
-pub fn next_event<'a>(events: &'a [CalEvent], now: i64, dismissed: &std::collections::HashSet<String>) -> Option<&'a CalEvent> {
+pub fn next_event<'a>(events: &'a [CalEvent], now: i64, dismissed: &HashSet<String>) -> Option<&'a CalEvent> {
     events
         .iter()
         .filter(|e| !e.all_day && !e.declined && e.end > now && !dismissed.contains(&e.id))
@@ -917,47 +923,53 @@ mod tests {
         assert!(doing.needs.is_empty(), "a running session doesn't need me");
     }
 
+    fn widget_ids(sessions: &[Session], tickets: &[Ticket], show_others: bool) -> (Vec<String>, Vec<String>) {
+        let b = board(tickets, &[], sessions, show_others, &StatusColumns::new());
+        let (linked, standalone) = widget_sessions(sessions, &on_board(&b));
+        let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        (ids(&linked), ids(&standalone))
+    }
+
     #[test]
-    fn widget_lists_ticket_sessions_then_standalone_ones() {
-        let mut later = session("later", SessionState::Idle, Some("ENROLY-2"));
+    fn widget_lists_standalone_sessions_and_leaves_ticket_ones_to_their_cards() {
+        let mut later = session("later", SessionState::Idle, None);
         later.last_activity = "2026-11-28T10:00:00Z".into();
         let sessions = [
             session("linked", SessionState::Running, Some("ENROLY-1")),
+            session("asking", SessionState::WaitingApproval, Some("ENROLY-2")),
             session("quiet", SessionState::Idle, None),
             later,
             session("orphan", SessionState::Failed, None),
         ];
         let tickets = [ticket("ENROLY-1", "In Progress", "In Progress"), ticket("ENROLY-2", "In Progress", "In Progress")];
-        let (linked, standalone) = widget_sessions(&sessions, &tickets);
-        let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&linked), ["later", "linked"], "every ticket's sessions, latest first");
-        assert_eq!(ids(&standalone), ["quiet", "orphan"]);
+        let (linked, standalone) = widget_ids(&sessions, &tickets, false);
+        assert!(linked.is_empty(), "a ticket on the board shows its sessions on its card");
+        assert_eq!(standalone, ["later", "quiet", "orphan"], "every standalone session, latest first");
     }
 
     #[test]
-    fn widget_leaves_out_released_tickets_sessions_unless_they_need_me() {
-        let sessions = [
-            session("released", SessionState::Idle, Some("ENROLY-1")),
-            session("asking", SessionState::WaitingApproval, Some("ENROLY-1")),
-            session("open", SessionState::Idle, Some("ENROLY-2")),
-        ];
-        let tickets = [ticket("ENROLY-1", "Released", "Done"), ticket("ENROLY-2", "In Progress", "In Progress")];
-        let (linked, _) = widget_sessions(&sessions, &tickets);
-        let ids: Vec<_> = linked.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["asking", "open"]);
+    fn widget_leaves_released_tickets_sessions_to_their_dimmed_cards() {
+        let sessions = [session("asking", SessionState::WaitingApproval, Some("ENROLY-1"))];
+        let tickets = [ticket("ENROLY-1", "Released", "Done")];
+        assert!(widget_ids(&sessions, &tickets, false).0.is_empty());
     }
 
     #[test]
-    fn widget_leaves_out_sessions_of_tickets_off_the_board_unless_active() {
+    fn widget_keeps_active_sessions_of_tickets_off_the_board() {
+        let mut theirs = ticket("ENROLY-3", "In Progress", "In Progress");
+        theirs.mine = false;
         let sessions = [
             session("gone", SessionState::Idle, Some("ENROLY-9")),
             session("busy", SessionState::Running, Some("ENROLY-9")),
-            session("open", SessionState::Idle, Some("ENROLY-2")),
+            session("asking", SessionState::WaitingInput, Some("ENROLY-9")),
+            session("theirs", SessionState::Running, Some("ENROLY-3")),
+            session("open", SessionState::Running, Some("ENROLY-2")),
         ];
-        let tickets = [ticket("ENROLY-2", "In Progress", "In Progress")];
-        let (linked, _) = widget_sessions(&sessions, &tickets);
-        let ids: Vec<_> = linked.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["busy", "open"]);
+        let tickets = [ticket("ENROLY-2", "In Progress", "In Progress"), theirs];
+        let (linked, _) = widget_ids(&sessions, &tickets, false);
+        assert_eq!(linked, ["busy", "asking", "theirs"]);
+        let (linked, _) = widget_ids(&sessions, &tickets, true);
+        assert_eq!(linked, ["busy", "asking"], "someone else's ticket shown on the board has its card");
     }
 
     #[test]

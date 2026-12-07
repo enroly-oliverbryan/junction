@@ -10,8 +10,9 @@ use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Ki
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
-    feature_env, feature_env_url, feature_envs, is_done, next_event, widget_sessions,
+    feature_env, feature_env_url, feature_envs, is_done, next_event, on_board, widget_sessions,
 };
+use std::collections::HashSet;
 use crate::settings::BoardLayout;
 use crate::sources::google;
 use crate::sync::{Command, Source};
@@ -176,6 +177,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let sessions = s.board_sessions();
     let columns = board(&s.tickets, &s.prs, &sessions, s.settings.show_others, &s.settings.columns);
+    let on_board = on_board(&columns);
     let board = match s.settings.board {
         BoardLayout::Columns => columns
             .into_iter()
@@ -194,7 +196,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     // The widget floats over the board's bottom-left corner; the board scrolls under it.
     let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().child(board);
-    if let Some(w) = widget(s, &sessions, &k, &mut layer) {
+    if let Some(w) = widget(s, &sessions, &on_board, &k, &mut layer) {
         area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
     }
     let main = row().w_full().h_full().fill(c.bg_base).child(area);
@@ -235,11 +237,11 @@ fn borderless(k: &Kit) -> Kit {
 
 const WIDGET_WIDTH: f32 = 260.0;
 
-/// The card floating over the board's bottom-left corner: sessions linked to tickets, then
-/// standalone ones (with standalone starts under way or failed), then today's calendar. None
-/// when it would be empty.
-fn widget(s: &State, all: &[Session], k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    let (linked, standalone) = widget_sessions(all, &s.tickets);
+/// The card floating over the board's bottom-left corner: standalone sessions (with standalone
+/// starts under way or failed), after any ticket's session whose ticket has no card
+/// (`widget_sessions`), then today's calendar. None when it would be empty.
+fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let (linked, standalone) = widget_sessions(all, on_board);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
     // With OpenCode on, Sessions always shows: its + starts a standalone session.
@@ -270,7 +272,8 @@ fn widget(s: &State, all: &[Session], k: &Kit, layer: &mut Vec<El>) -> Option<El
     Some(k.elevate(card, &k.elevation.floating))
 }
 
-/// Sessions: the ones linked to tickets, a divider, then standalone ones and standalone starts.
+/// Sessions: ticket sessions with no card to show on, a divider, then standalone ones and
+/// standalone starts.
 /// The header folds the sessions away, as Today's folds the day; starts under way or failed
 /// still show.
 fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit, layer: &mut Vec<El>) -> El {
