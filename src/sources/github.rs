@@ -200,8 +200,27 @@ pub struct GitHub {
 
 /// How long a branch's rules are read from `GitHub::rules`.
 const RULES_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-/// Pages of 50 a search reads at most.
-const MAX_PAGES: usize = 5;
+/// Pull requests a search reads at most.
+const MAX_NODES: usize = 250;
+/// A search's page size: GitHub's GraphQL gives up at about 10 s with a 502, and 50 of my open
+/// pull requests with their check suites took 5 to 10 s. Halved on each 502 or 504, down to
+/// `MIN_PAGE`, where the search fails.
+fn page_size(alias: &str) -> usize {
+    if alias == "mine" { 25 } else { 50 }
+}
+const MIN_PAGE: usize = 5;
+
+/// GitHub's gateway gave up on a query (502 or 504): a smaller page may get through.
+#[derive(Debug)]
+struct GatewayTimeout(String);
+
+impl std::fmt::Display for GatewayTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GatewayTimeout {}
 
 impl GitHub {
     pub fn new(account: &str, project: &str) -> Result<GitHub, Error> {
@@ -275,18 +294,26 @@ impl GitHub {
         }
     }
 
-    /// One search, as `{ "nodes": [...] }`: up to `MAX_PAGES` pages of 50.
+    /// One search, as `{ "nodes": [...] }`: up to `MAX_NODES`, in pages of `page_size`, a page
+    /// GitHub times out on asked again at half the size.
     async fn search(&self, alias: &'static str, q: &str) -> Result<(&'static str, Value), Error> {
         let mut nodes: Vec<Value> = Vec::new();
         let mut after: Option<String> = None;
-        for _ in 0..MAX_PAGES {
+        let mut size = page_size(alias);
+        while nodes.len() < MAX_NODES {
             let query = format!(
-                "query {{ s: search(query: {}, type: ISSUE, first: 50{}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on PullRequest {{ {FIELDS} {} }} }} }} }}",
+                "query {{ s: search(query: {}, type: ISSUE, first: {size}{}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ ... on PullRequest {{ {FIELDS} {} }} }} }} }}",
                 json!(q),
                 after.as_ref().map(|c| format!(", after: {}", json!(c))).unwrap_or_default(),
                 rollup(alias == "mine"),
             );
-            let page = self.graphql(alias, &query).await?;
+            let page = match self.graphql(alias, &query).await {
+                Err(e) if e.is::<GatewayTimeout>() && size / 2 >= MIN_PAGE => {
+                    size /= 2;
+                    continue;
+                }
+                page => page?,
+            };
             nodes.extend(page["nodes"].as_array().into_iter().flatten().cloned());
             match page["pageInfo"]["endCursor"].as_str() {
                 Some(cursor) if page["pageInfo"]["hasNextPage"] == true => after = Some(cursor.to_owned()),
@@ -309,6 +336,9 @@ impl GitHub {
             .await?;
         let status = res.status();
         let body = res.text().await?;
+        if matches!(status.as_u16(), 502 | 504) {
+            return Err(GatewayTimeout(format!("GitHub timed out ({status}, {alias} search)")).into());
+        }
         let v: Value = serde_json::from_str(&body).map_err(|_| format!("HTTP {status} ({alias} search)"))?;
         if !status.is_success() {
             let message = v["message"].as_str().unwrap_or("");
