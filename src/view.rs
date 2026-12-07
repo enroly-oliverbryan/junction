@@ -167,7 +167,7 @@ fn purple(k: &Kit) -> Color {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Set on every run: a run that doesn't is unzoomed.
     cx.zoom(s.settings.zoom);
-    if !s.settings.ready() || s.settings_open {
+    if !s.settings.ready() {
         return crate::setup::view(s, cx);
     }
     let look = s.settings.look();
@@ -221,8 +221,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(&borderless(&k));
     crate::agent::dialog(s, &k, &mut layer);
+    crate::setup::dialog(s, &k, &mut layer);
     crate::shortcuts::dialog(s, &k, &mut layer);
-    layer.extend(crate::chat::overlays(s, &k, cx));
+    let overlays = crate::chat::overlays(s, &k, cx);
+    // Settings' drawn menus (editor, code font) are the popup the chat's overlays draw; with no
+    // chat on show they're drawn here.
+    if s.settings_open && s.agents.live.focused.is_none() {
+        layer.extend(opencode_ui::popup::view(s, crate::chat::palette(&k)));
+    }
+    layer.extend(overlays);
     rune_kit::root(shell, layer)
 }
 
@@ -489,7 +496,7 @@ fn today(s: &State, k: &Kit) -> El {
     }
     if st.error.as_deref() == Some(google::NOT_CONFIGURED) {
         return section.child(text("Calendar needs a Google OAuth client.").font(k.ty.small).color(c.text_faint).wrap()).child(
-            button("Open Settings").on_press(|s: &mut State| s.open_settings_at(crate::setup::SettingsTab::Connections)).build(k).key("calendar-settings"),
+            button("Open Settings").on_press(|s: &mut State| s.open_settings_at(crate::setup::SettingsPage::Calendar)).build(k).key("calendar-settings"),
         );
     }
     if let Some(err) = &st.error {

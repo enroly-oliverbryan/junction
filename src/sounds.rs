@@ -1,5 +1,5 @@
 //! Junction's sound effects: each one synthesised here into a WAV in the temp folder (once per
-//! run) and played with `afplay`, so none ship as files. Settings › Customisation › Sounds turns
+//! run) and played with `afplay`, so none ship as files. Settings › Notifications › Sounds turns
 //! each group on or off and sets the volume (`Sounds`).
 //!
 //! - Events: something new in Needs me ("ba dink!", `chime.rs`), a session waiting on me, a run

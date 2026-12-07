@@ -871,14 +871,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_opens_on_its_first_tab() {
+    fn settings_opens_on_its_first_page() {
         let mut s = init();
-        s.open_settings_at(setup::SettingsTab::Models);
+        s.open_settings_at(setup::SettingsPage::Models);
         s.open_settings();
-        assert_eq!(s.form.tab, setup::SettingsTab::Models, "already open, it stays on its tab");
+        assert_eq!(s.form.page, setup::SettingsPage::Models, "already open, it stays on its page");
         s.close_settings();
         s.open_settings();
-        assert_eq!(s.form.tab, setup::SettingsTab::default());
+        assert_eq!(s.form.page, setup::SettingsPage::default());
     }
 
     #[test]
@@ -918,8 +918,8 @@ mod tests {
     fn dragging_a_checkout_reorders_the_list() {
         let mut s = init();
         scene_connections(&mut s);
-        // Tall enough that the Connections tab's checkouts are on screen without scrolling.
-        let mut rt = Runtime::new(s, view::view, (1480.0, 1400.0), Env { system_dark: true, scale: 2.0 });
+        s.form.page = setup::SettingsPage::Checkouts;
+        let mut rt = Runtime::new(s, view::view, (1480.0, 880.0), Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
         settle(&mut rt);
         let names = |s: &State| s.settings.checkouts.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
@@ -1049,23 +1049,29 @@ mod tests {
 
     #[test]
     fn settings_open_from_the_toolbar_and_close_from_the_top_right() {
-        let mut s = init();
-        scene_board(&mut s);
-        let mut rt = Runtime::new(s, view::view, (1480.0, 2600.0), Env { system_dark: true, scale: 2.0 });
-        rt.frame(0.0);
+        let mut rt = runtime(scene_board);
         tap(&mut rt, "open-settings");
-        assert!(rt.state.settings_open && rt.find("setup-columns").is_some(), "opens on Customisation");
+        assert!(rt.state.settings_open && rt.find("setup-theme").is_some(), "opens on Appearance");
+        assert!(rt.find("board").is_some(), "a dialog over the board");
         assert!(rt.find("setup-jira").is_none());
-        let (x, y) = rt.find("segment1").expect("Connections tab");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..10 {
-            rt.frame(1.0 / 60.0);
-        }
-        assert!(rt.find("setup-jira").is_some() && rt.find("setup-columns").is_none());
+        tap(&mut rt, "settings-page-jira");
+        assert!(rt.find("setup-jira").is_some() && rt.find("setup-theme").is_none());
         assert!(rt.find("settings-done").is_none(), "no Done button: changes save as they're made");
-        tap(&mut rt, "settings-close");
-        assert!(!rt.state.settings_open && rt.find("board").is_some());
+        tap(&mut rt, "settings-dialog/header/close");
+        assert!(!rt.state.settings_open && rt.find("settings-dialog").is_none());
+    }
+
+    #[test]
+    fn the_settings_search_narrows_the_sidebar_and_shows_its_first_match() {
+        let mut rt = runtime(scene_board);
+        tap(&mut rt, "open-settings");
+        rt.update(|s, _| s.form.search = rune::TextEdit::new("volume"));
+        settle(&mut rt);
+        assert!(rt.find("settings-page-notifications").is_some() && rt.find("settings-page-jira").is_none());
+        assert!(rt.find("setup-sounds").is_some(), "the match shows without picking it");
+        rt.update(|s, _| s.form.search = rune::TextEdit::new("zzz"));
+        settle(&mut rt);
+        assert!(rt.find("settings-page-notifications").is_none() && rt.find("setup-sounds").is_none());
     }
 
     #[test]
@@ -1103,6 +1109,7 @@ mod tests {
     #[test]
     fn the_editor_picker_lists_editors_with_their_icons_and_saves_the_pick() {
         let mut rt = runtime(scenes::scene_settings);
+        rt.update(|s, _| s.form.page = setup::SettingsPage::Chat);
         settle(&mut rt);
         tap(&mut rt, "editor-menu");
         settle(&mut rt);

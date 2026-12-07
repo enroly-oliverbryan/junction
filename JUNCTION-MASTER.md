@@ -136,7 +136,7 @@ The master doesn't get: answering other sessions' permissions or questions, movi
 - **Header:** "Master", no rename, no Disconnect.
 - **Rows:** digests, `tell_master` messages and resets render as notice rows, not user bubbles. opencode-kit already renders synthetics this way.
 - **Ticket chats:** the master's messages show as "From Master: …" notice rows.
-- **Settings › Connections › Master:** on/off, model (same picker as the Start agent dialog), and compaction threshold (default 400k).
+- **Settings › Master:** on/off, model (same picker as the Start agent dialog), and compaction threshold (default 400k).
 
 ## Code layout
 

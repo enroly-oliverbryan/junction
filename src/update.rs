@@ -1,5 +1,5 @@
 //! Junction updating itself, the UI's half (`sources::self_update` is the worker's): the
-//! toolbar's update button and its popover, Settings › Connections › Updates, and putting the
+//! toolbar's update button and its popover, Settings › Updates, and putting the
 //! window back as it was after the restart.
 //!
 //! An update is built from one of two places: master, when a check finds commits the installed
@@ -462,7 +462,7 @@ fn master_section(s: &State, k: &Kit) -> El {
     let building_master = u.build.as_ref().is_some_and(|b| b.origin == Origin::Master);
     match &u.remote {
         None if u.checking => sec = sec.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(small("Checking master", k))),
-        None => sec = sec.child(small(if s.settings.updates { "Master hasn't been checked yet." } else { "Checking master is off in Settings › Connections › Updates." }, k)),
+        None => sec = sec.child(small(if s.settings.updates { "Master hasn't been checked yet." } else { "Checking master is off in Settings › Updates." }, k)),
         Some(Err(e)) => sec = sec.child(text(format!("Couldn't check master: {e}")).font(k.ty.small).color(red(k)).wrap()),
         Some(Ok(r)) => {
             let commits = |n: u32| if n == 1 { "1 commit".to_owned() } else { format!("{n} commits") };
@@ -493,7 +493,7 @@ fn master_section(s: &State, k: &Kit) -> El {
     sec.child(actions)
 }
 
-/// Settings › Connections › Updates.
+/// Settings › Updates.
 pub fn settings_section(s: &State, k: &Kit) -> El {
     let installed = s.updates.running().map_or_else(|| "Development build".to_owned(), Version::label);
     let mut sec = crate::setup::section("setup-updates", "Updates", Some((installed, k.c.text_muted)), k).child(crate::setup::note(

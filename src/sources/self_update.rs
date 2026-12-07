@@ -227,7 +227,7 @@ pub fn is_checkout(dir: &Path) -> bool {
 /// from. A worktree leads to its repository.
 pub fn repo(setting: Option<&str>) -> Result<PathBuf, String> {
     let dir = setting.map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
-    let choose = "Choose Junction's repository in Settings › Connections › Updates.";
+    let choose = "Choose Junction's repository in Settings › Updates.";
     if !dir.is_dir() {
         return Err(format!("{} isn't there any more. {choose}", dir.display()));
     }

@@ -165,9 +165,10 @@ pub(crate) fn scene_master_chat(s: &mut State) {
     }
 }
 
-/// Settings › Connections with the master on.
+/// Settings › Master with the master on.
 pub(crate) fn scene_settings_master(s: &mut State) {
     scene_connections(s);
+    s.form.page = setup::SettingsPage::Master;
     master_fixture(s);
     s.agents.models = Some(Ok(model_fixtures()));
     s.settings.master_model = Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() });
@@ -408,7 +409,7 @@ pub(crate) fn scene_settings_models(s: &mut State) {
     s.agents.models = Some(Ok(model_fixtures()));
     s.settings.model_visibility.insert("openai/gpt-6.2-astra".into(), false);
     s.settings.model_visibility.insert("openai/gpt-5.6-luna".into(), true);
-    s.form.tab = setup::SettingsTab::Models;
+    s.form.page = setup::SettingsPage::Models;
 }
 
 pub(crate) fn scene_settings(s: &mut State) {
@@ -423,10 +424,10 @@ pub(crate) fn scene_settings(s: &mut State) {
     s.form.mono_fonts = Some(vec!["Menlo".into(), "Monaco".into(), "Courier New".into()]);
 }
 
-/// Settings' Connections tab, OpenCode connected.
+/// Settings › OpenCode, connected.
 pub(crate) fn scene_connections(s: &mut State) {
     scene_settings(s);
-    s.form.tab = setup::SettingsTab::Connections;
+    s.form.page = setup::SettingsPage::OpenCode;
     s.settings.opencode = true;
     s.settings.checkouts = checkout_fixtures();
     s.form.checkout_names = Form::new(&s.settings).checkout_names;
@@ -1053,7 +1054,7 @@ pub(crate) fn scene_agent_question(s: &mut State) {
     s.agents.live.dock.picks.insert("frm_1/where".into(), vec!["menu".into()]);
 }
 
-/// Settings' Connections tab with OpenCode on and no service answering.
+/// Settings › OpenCode with OpenCode on and no service answering.
 pub(crate) fn scene_opencode_down(s: &mut State) {
     scene_connections(s);
     s.opencode = Some(sources::opencode::Status::NotRunning { url: "http://127.0.0.1:4096".into(), registered: false, reason: "nothing is listening".into() });

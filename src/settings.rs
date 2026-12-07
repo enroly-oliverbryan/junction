@@ -43,7 +43,7 @@ pub struct Settings {
     /// None: the system's default app for the file.
     pub editor: Option<String>,
     /// The family code is set in, app-wide: an installed monospace family by name (Settings ›
-    /// Customisation › Code font). None: OpenMono, which Junction bundles.
+    /// Appearance › Code font). None: OpenMono, which Junction bundles.
     pub mono_font: Option<String>,
     /// Settings › Models' switches, by `provider/id`: shown (true) or hidden in the Start agent
     /// dialog. A model not here follows OpenCode Desktop's default list (`ModelOption::shown`).

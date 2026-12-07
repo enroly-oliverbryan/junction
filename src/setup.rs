@@ -1,12 +1,12 @@
-//! Setup and Settings: one page with a section per integration. It's the whole window on first
-//! run (and whenever Jira or GitHub isn't picked), and the Settings page afterwards, which splits
-//! into tabs: Customisation (theme, chat, notifications, sounds, the status-to-column map), Connections
-//! (the integrations) and Models.
+//! Setup and Settings. Setup is the whole window on first run (and whenever Jira or GitHub isn't
+//! picked): one page with a section per integration. Settings is a dialog over the board
+//! afterwards: a sidebar of pages (`SettingsPage`) in groups, with a search over their names and
+//! what's on them, and the picked page's sections beside it.
 
 use rune::{Cx, El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{
-    ColorPicker, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Slider,
-    SortableItem, SortableList, SortableState, Spinner, Switch, TextInput, glyphs,
+    ColorPicker, Dialog, Divider, Field, Hsv, IconButton, IconButtonVariant, Kit, SegmentedControl, Select, Sidebar,
+    SidebarRow, Slider, SortableItem, SortableList, SortableState, Spinner, Switch, TextInput, glyphs,
 };
 
 use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
@@ -21,25 +21,106 @@ use crate::view::button;
 use opencode_ui::popup::{self, Item, Menu, MenuButton, PopupHost};
 use crate::{SourceStatus, State};
 
-/// The Settings page's tabs. First-run setup has none: it's only connections.
+/// Settings' pages, one per row of its sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SettingsTab {
+pub enum SettingsPage {
     #[default]
-    Customisation,
-    Connections,
+    Appearance,
+    Board,
+    Chat,
+    Notifications,
+    Jira,
+    GitHub,
+    Calendar,
+    OpenCode,
+    Checkouts,
     Models,
+    Master,
+    Usage,
+    Updates,
 }
 
-impl SettingsTab {
-    const ALL: [SettingsTab; 3] = [SettingsTab::Customisation, SettingsTab::Connections, SettingsTab::Models];
+/// The sidebar's groups, in order: a title and its pages.
+const GROUPS: [(&str, &[SettingsPage]); 4] = [
+    ("General", &[SettingsPage::Appearance, SettingsPage::Board, SettingsPage::Chat, SettingsPage::Notifications]),
+    ("Connections", &[SettingsPage::Jira, SettingsPage::GitHub, SettingsPage::Calendar, SettingsPage::OpenCode]),
+    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Master, SettingsPage::Usage]),
+    ("Junction", &[SettingsPage::Updates]),
+];
+
+impl SettingsPage {
+    fn all() -> impl Iterator<Item = SettingsPage> {
+        GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied())
+    }
 
     fn label(self) -> &'static str {
         match self {
-            SettingsTab::Customisation => "Customisation",
-            SettingsTab::Connections => "Connections",
-            SettingsTab::Models => "Models",
+            SettingsPage::Appearance => "Appearance",
+            SettingsPage::Board => "Board",
+            SettingsPage::Chat => "Chat",
+            SettingsPage::Notifications => "Notifications",
+            SettingsPage::Jira => "Jira",
+            SettingsPage::GitHub => "GitHub",
+            SettingsPage::Calendar => "Google Calendar",
+            SettingsPage::OpenCode => "OpenCode",
+            SettingsPage::Checkouts => "Checkouts",
+            SettingsPage::Models => "Models",
+            SettingsPage::Master => "Master",
+            SettingsPage::Usage => "Usage limits",
+            SettingsPage::Updates => "Updates",
         }
     }
+
+    /// Its row's key in the sidebar, and its scroll position's.
+    fn key(self) -> &'static str {
+        match self {
+            SettingsPage::Appearance => "appearance",
+            SettingsPage::Board => "board",
+            SettingsPage::Chat => "chat",
+            SettingsPage::Notifications => "notifications",
+            SettingsPage::Jira => "jira",
+            SettingsPage::GitHub => "github",
+            SettingsPage::Calendar => "calendar",
+            SettingsPage::OpenCode => "opencode",
+            SettingsPage::Checkouts => "checkouts",
+            SettingsPage::Models => "models",
+            SettingsPage::Master => "master",
+            SettingsPage::Usage => "usage",
+            SettingsPage::Updates => "updates",
+        }
+    }
+
+    /// What's on the page, for the sidebar's search: lowercase words beyond its name.
+    fn keywords(self) -> &'static str {
+        match self {
+            SettingsPage::Appearance => "theme light dark accent colour color code font monospace typeface",
+            SettingsPage::Board => "columns status statuses jira todo doing waiting release",
+            SettingsPage::Chat => "editor open files in links wrap code blocks lines suggest next prompt suggestions",
+            SettingsPage::Notifications => "sounds volume permission question run finishes fails events actions errors bell",
+            SettingsPage::Jira => "atlassian site project key board type scrum kanban sprints tickets sign in",
+            SettingsPage::GitHub => "gh account pull requests cli login",
+            SettingsPage::Calendar => "meetings oauth client id secret sign in",
+            SettingsPage::OpenCode => "service cli install update version start serve",
+            SettingsPage::Checkouts => "repositories repos folders order agents worktree",
+            SettingsPage::Models => "providers start agent picker show hide",
+            SettingsPage::Master => "session model compaction threshold digest",
+            SettingsPage::Usage => "claude code codex plan limits",
+            SettingsPage::Updates => "version build master restart repository check",
+        }
+    }
+
+    /// Whether the sidebar lists it under `query` (lowercase, trimmed): every word of the query is
+    /// in its name or what's on it.
+    fn matches(self, query: &str) -> bool {
+        let label = self.label().to_lowercase();
+        query.split_whitespace().all(|w| label.contains(w) || self.keywords().contains(w))
+    }
+}
+
+/// The page Settings shows: the picked one while the search lists it, else the search's first
+/// match. None when nothing matches.
+fn shown_page(picked: SettingsPage, query: &str) -> Option<SettingsPage> {
+    if picked.matches(query) { Some(picked) } else { SettingsPage::all().find(|p| p.matches(query)) }
 }
 
 /// How long the accent picker rests before its colour is saved.
@@ -67,7 +148,9 @@ pub struct Form {
     pub sites: Vec<Site>,
     /// None until `gh` answered.
     pub accounts: Option<Result<Vec<Account>, String>>,
-    pub tab: SettingsTab,
+    pub page: SettingsPage,
+    /// The sidebar's search.
+    pub search: TextEdit,
     /// The accent picker's colour (it keeps the hue through greys, which a hex code can't), and
     /// its hex field.
     pub accent_hsv: Hsv,
@@ -107,7 +190,8 @@ impl Form {
             open: None,
             sites: Vec::new(),
             accounts: None,
-            tab: SettingsTab::default(),
+            page: SettingsPage::default(),
+            search: TextEdit::new(""),
             accent_hsv: Hsv::new(0.0, 0.0, 0.0),
             accent_hex: TextEdit::new(""),
             checkout_names: checkout_names(settings),
@@ -249,21 +333,40 @@ impl State {
         self.commit_project();
         self.form.project = TextEdit::new(&self.settings.jira_project);
         self.form.open = None;
+        self.form.search = TextEdit::new("");
         self.settings_open = false;
     }
 
-    /// Opens Settings on its first tab (or brings setup up to date), asking `gh` for its accounts
-    /// again. Already open, it stays on its tab.
+    /// Opens Settings on its first page (or brings setup up to date), asking `gh` for its accounts
+    /// again. Already open, it stays on its page.
     pub fn open_settings(&mut self) {
-        let tab = if self.settings_open { self.form.tab } else { SettingsTab::default() };
-        self.open_settings_at(tab);
+        let page = if self.settings_open { self.form.page } else { SettingsPage::default() };
+        self.open_settings_at(page);
     }
 
-    /// Opens Settings on `tab`.
-    pub fn open_settings_at(&mut self, tab: SettingsTab) {
-        self.form.tab = tab;
+    /// Opens Settings on `page`.
+    pub fn open_settings_at(&mut self, page: SettingsPage) {
+        self.form.search = TextEdit::new("");
         self.settings_open = true;
+        self.show_settings_page(page);
         self.refresh_setup();
+    }
+
+    /// Shows `page` in Settings, from its sidebar.
+    fn show_settings_page(&mut self, page: SettingsPage) {
+        self.form.page = page;
+        self.form.open = None;
+        if matches!(page, SettingsPage::Models | SettingsPage::Master) && self.settings.opencode {
+            self.send(Command::ListModels);
+        }
+    }
+
+    /// Enter in the sidebar's search: its first match becomes the picked page.
+    fn take_settings_search(&mut self) {
+        let query = self.form.search.text.trim().to_lowercase();
+        if let Some(page) = shown_page(self.form.page, &query) {
+            self.show_settings_page(page);
+        }
     }
 
     /// What setup shows that isn't pushed by the worker: `gh`'s accounts, OpenCode, the Google client.
@@ -387,61 +490,32 @@ fn setup_blocker(s: &State) -> Option<&'static str> {
     }
 }
 
+/// First-run setup, the whole window: what Junction needs connected, then Finish.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = theme::kit(&s.settings.look());
     let c = &k.c;
     let mut layer = Vec::new();
-    let first_run = !s.settings.ready();
-    let (title, intro) = if first_run {
-        ("Set up Junction", "Junction needs Jira, GitHub and OpenCode. Calendar is optional, and everything here can be changed later in Settings.")
-    } else {
-        ("Settings", "Changes apply straight away.")
-    };
-
     let heading = col()
-        .grow(1.0)
-        .shrink()
+        .w_full()
         .gap(6.0)
-        .child(text(title).font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base))
-        .child(text(intro).font(k.ty.ui).color(c.text_muted).wrap());
-    let mut head = row().w_full().items_start().gap(12.0).child(heading);
-    if !first_run {
-        head = head.child(
-            IconButton::new(&glyphs::CLOSE)
-                .variant(IconButtonVariant::GhostMuted)
-                .label("Close settings")
-                .help("Close (Esc)")
-                .on_press(|s: &mut State| s.close_settings())
-                .build(&k)
-                .key("settings-close"),
+        .child(text("Set up Junction").font(rune::TextStyle { size: 20.0, weight: 600.0, line_height: 28.0, ..k.ty.ui }).color(c.text_base))
+        .child(
+            text("Junction needs Jira, GitHub and OpenCode. Calendar is optional, and everything here can be changed later in Settings.")
+                .font(k.ty.ui)
+                .color(c.text_muted)
+                .wrap(),
         );
-    }
-    let mut page = col().w_full().max_w(680.0).gap(20.0).child(head);
-    let tab = if first_run { SettingsTab::Connections } else { s.form.tab };
-    if !first_run {
-        page = page.child(tabs(tab, &k));
-    }
-    let panel = col().key(PANEL).w_full().gap(20.0);
-    let panel = match tab {
-        SettingsTab::Customisation => {
-            panel.child(theme_section(s, &k)).child(editor_section(s, &k)).child(notify_section(s, &k)).child(sounds_section(s, &k)).child(columns_section(s, &k, &mut layer))
-        }
-        SettingsTab::Models => panel.children(models_sections(s, &k)),
-        SettingsTab::Connections => panel
-            .child(jira_section(s, &k, &mut layer))
-            .child(github_section(s, &k, &mut layer))
-            .child(calendar_section(s, &k))
-            .child(opencode_section(s, &k))
-            // Setup is for what Junction needs: the master can wait for Settings.
-            .children((!first_run).then(|| crate::master::settings_section(s, &k, &mut layer)))
-            .child(crate::usage::settings_section(s, &k))
-            // Setup is for what Junction needs; updates can wait for Settings.
-            .children((!first_run).then(|| crate::update::settings_section(s, &k))),
-    };
-    page = page.child(panel);
-    if first_run {
-        page = page.child(footer(s, &k));
-    }
+    // Setup is for what Junction needs: the master, models and updates can wait for Settings.
+    let panel = col()
+        .key(PANEL)
+        .w_full()
+        .gap(20.0)
+        .child(jira_section(s, &k, &mut layer))
+        .child(github_section(s, &k, &mut layer))
+        .child(calendar_section(s, &k))
+        .child(opencode_section(s, &k))
+        .child(crate::usage::settings_section(s, &k));
+    let page = col().w_full().max_w(680.0).gap(20.0).child(heading).child(panel).child(footer(s, &k));
 
     let body = col()
         .key("setup")
@@ -458,33 +532,127 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .scroll(ScrollSpec { stick_bottom: false })
                 .child(row().w_full().justify_center().px(24.0).pb(32.0).child(page)),
         );
-    // The editor picker's menu.
-    layer.extend(popup::view(s, crate::chat::palette(&k)));
     crate::shortcuts::dialog(s, &k, &mut layer);
     rune_kit::root(body, layer)
 }
 
-/// The tab's content, which the tabs control.
+/// The shown page's sections, in Settings and in setup.
 const PANEL: &str = "settings-panel";
 
-fn tabs(tab: SettingsTab, k: &Kit) -> El {
-    let labels = SettingsTab::ALL.map(SettingsTab::label);
-    let selected = SettingsTab::ALL.iter().position(|t| *t == tab);
-    let mut control = SegmentedControl::new(&labels, selected).label("Settings").as_tabs().fit();
-    for i in 0..SettingsTab::ALL.len() {
-        control = control.controls(i, PANEL);
+/// The Settings dialog's width, and its sidebar's.
+const DIALOG_W: f32 = 940.0;
+const NAV_W: f32 = 208.0;
+/// The height of the dialog under its header; it shrinks in a shorter window.
+const DIALOG_BODY_H: f32 = 620.0;
+
+/// The Settings dialog, while open (and setup is done): the sidebar of pages, then the shown
+/// page's sections, scrolling. Changes save as they're made, so it has no buttons of its own.
+pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    if !s.settings_open || !s.settings.ready() {
+        return;
     }
-    let control = control
-        .on_pick(|s: &mut State, i, _| {
-            s.form.tab = SettingsTab::ALL[i];
-            s.form.open = None;
-            if s.form.tab == SettingsTab::Models && s.settings.opencode {
-                s.send(Command::ListModels);
-            }
-        })
+    let c = &k.c;
+    let query = s.form.search.text.trim().to_lowercase();
+    let shown = shown_page(s.form.page, &query);
+    let mut menus = Vec::new();
+
+    let mut search = TextInput::new(&s.form.search).label("Search settings").placeholder("Search").leading_icon(&glyphs::SEARCH).width(None);
+    if !s.form.search.text.is_empty() {
+        search = search.clear_button();
+    }
+    let search = search
+        .on_edit(|s: &mut State| &mut s.form.search)
+        .on_submit(|s: &mut State, _| s.take_settings_search())
         .build(k)
-        .key("settings-tabs");
-    left(control)
+        .key("settings-search");
+    let mut nav = Sidebar::new().label("Settings").header_padding(12.0, 8.0).header(search);
+    for (group, pages) in GROUPS {
+        let rows: Vec<El> = pages
+            .iter()
+            .filter(|p| p.matches(&query))
+            .map(|&p| {
+                SidebarRow::new(p.label())
+                    .selected(shown == Some(p))
+                    .on_select(move |s: &mut State, _| s.show_settings_page(p))
+                    .build(k)
+                    .key(format!("settings-page-{}", p.key()))
+            })
+            .collect();
+        if !rows.is_empty() {
+            // Fainter and smaller than the rows, so a group's title doesn't read as one of them.
+            let title = row().w_full().h(26.0).px(8.0).pt(8.0).center_y().role("heading").child(text(group).font(k.ty.small_medium).color(c.text_faint));
+            nav = nav.child(col().key(format!("settings-group-{group}")).role("group").label(group).w_full().gap(2.0).pt(6.0).child(title).children(rows));
+        }
+    }
+    if shown.is_none() {
+        nav = nav.child(el().w_full().px(8.0).pt(8.0).child(note("No settings match", k)));
+    }
+    let nav = nav.footer(note("Changes apply straight away.", k)).build(k);
+
+    let panel = col().key(PANEL).w_full().padding(20.0).gap(16.0);
+    let panel = match shown {
+        Some(p) => panel.children(page(s, p, k, &mut menus)),
+        None => panel,
+    };
+    // Each page keeps its own scroll position.
+    let pane = col()
+        .key(format!("settings-scroll-{}", shown.map_or("none", SettingsPage::key)))
+        .w(0.0)
+        .grow(1.0)
+        .shrink()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(panel);
+    let radius = k.metrics.dialog.unwrap_or_else(|| rune_kit::DialogMetrics::kit(k)).radius;
+    let body = row()
+        .key("settings")
+        .w_full()
+        .h(DIALOG_BODY_H)
+        .shrink()
+        .min_h(0.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(el().key("settings-nav").w(NAV_W).h_full().min_h(0.0).child(nav))
+        .child(
+            row()
+                .w(0.0)
+                .grow(1.0)
+                .shrink()
+                .h_full()
+                .min_h(0.0)
+                .fill(c.bg_base)
+                .corners([0.0, 0.0, radius, 0.0])
+                .clip_corners([0.0, 0.0, radius, 0.0])
+                .child(pane),
+        );
+    Dialog::new("settings", "Settings")
+        .width(DIALOG_W)
+        .fit()
+        .open(true)
+        .close_label("Close settings")
+        .on_close(|s: &mut State| s.close_settings())
+        .child(body)
+        .build(k, layer);
+    layer.extend(menus);
+}
+
+/// A page's sections.
+fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
+    match page {
+        SettingsPage::Appearance => vec![theme_section(s, k), code_font_section(s, k)],
+        SettingsPage::Board => vec![columns_section(s, k, layer)],
+        SettingsPage::Chat => vec![chat_section(s, k)],
+        SettingsPage::Notifications => vec![notify_section(s, k), sounds_section(s, k)],
+        SettingsPage::Jira => vec![jira_section(s, k, layer)],
+        SettingsPage::GitHub => vec![github_section(s, k, layer)],
+        SettingsPage::Calendar => vec![calendar_section(s, k)],
+        SettingsPage::OpenCode => vec![opencode_section(s, k)],
+        SettingsPage::Checkouts => vec![checkouts_section(s, k)],
+        SettingsPage::Models => models_sections(s, k),
+        SettingsPage::Master => vec![crate::master::settings_section(s, k, layer)],
+        SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
+        SettingsPage::Updates => vec![crate::update::settings_section(s, k)],
+    }
 }
 
 /// A sun: the Light theme.
@@ -830,7 +998,7 @@ fn opencode_section(s: &State, k: &Kit) -> El {
         if !s.form.opencode_cli.as_ref().is_some_and(opencode_install::Cli::usable) || !s.settings.opencode {
             return sec;
         }
-        return opencode_service(sec, s, k);
+        return opencode_service(sec, s, k).child(Divider::horizontal().build(k)).child(checkouts(s, k, true));
     }
     let switch = switch_row(
         Switch::new(s.settings.opencode)
@@ -897,7 +1065,7 @@ fn opencode_cli(s: &State, k: &Kit) -> El {
     }
 }
 
-/// The service's half of the OpenCode section: starting it, its state, and the checkouts.
+/// The service's half of the OpenCode section: starting it and its state.
 fn opencode_service(mut sec: El, s: &State, k: &Kit) -> El {
     use crate::sources::opencode::Status;
     let start = switch_row(
@@ -949,18 +1117,29 @@ fn opencode_service(mut sec: El, s: &State, k: &Kit) -> El {
                 .child(row().gap(8.0).child(start_now()).child(retry()))
         }
     };
-    sec.child(Divider::horizontal().build(k)).child(checkouts(s, k))
+    sec
+}
+
+/// Settings › Checkouts.
+fn checkouts_section(s: &State, k: &Kit) -> El {
+    let count = match s.settings.checkouts.len() {
+        0 => "None yet".to_owned(),
+        1 => "1 checkout".to_owned(),
+        n => format!("{n} checkouts"),
+    };
+    section("setup-checkouts", "Checkouts", Some((count, k.c.text_muted)), k).child(checkouts(s, k, false))
 }
 
 /// The checkouts an agent can start in: a grip, a name field, the path and Remove for each, then
 /// Add. A row drags by its grip (or lifts with Space from the keyboard) to a new place in the
-/// list, the order the Start agent dialog offers them in.
-fn checkouts(s: &State, k: &Kit) -> El {
+/// list, the order the Start agent dialog offers them in. `heading` titles it, inside another
+/// section.
+fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
     let mut list = col()
         .key("checkouts")
         .w_full()
         .gap(10.0)
-        .child(text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base))
+        .children(heading.then(|| text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base)))
         .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one, in this order: drag a checkout to move it.", k));
     let mut rows = Vec::with_capacity(s.settings.checkouts.len());
     for (i, c) in s.settings.checkouts.iter().enumerate() {
@@ -1129,17 +1308,23 @@ fn mono_picker(s: &State, k: &Kit) -> El {
 /// A line of code in the code font, as the chat sets it.
 const MONO_PREVIEW: &str = "const tags = await TagService.list({ archived: false }); // 0O 1lI {}[]";
 
-fn editor_section(s: &State, k: &Kit) -> El {
-    let picker = editor_picker(s, k);
-    let mut field = Field::new().label("Open files in").control(picker);
-    if s.form.editors.is_none() {
-        field = field.suffix("Looking for installed editors.");
-    }
+/// Settings › Appearance's code font: the picker and a line set in it.
+fn code_font_section(s: &State, k: &Kit) -> El {
     let mut mono = Field::new().label("Code font").control(mono_picker(s, k));
     if s.form.mono_fonts.is_none() {
         mono = mono.suffix("Looking for installed fonts.");
     }
     let preview = text(MONO_PREVIEW).font(k.ty.mono).color(k.c.text_muted).wrap().key("mono-font-preview");
+    section("setup-code-font", "Code", None, k).child(mono.build(k)).child(preview)
+}
+
+/// Settings › Chat: the editor file links open in, code wrapping and next-prompt suggestions.
+fn chat_section(s: &State, k: &Kit) -> El {
+    let picker = editor_picker(s, k);
+    let mut field = Field::new().label("Open files in").control(picker);
+    if s.form.editors.is_none() {
+        field = field.suffix("Looking for installed editors.");
+    }
     let wrap = switch_row(
         Switch::new(s.settings.wrap_code)
             .label("Wrap long lines in code blocks")
@@ -1150,20 +1335,15 @@ fn editor_section(s: &State, k: &Kit) -> El {
             .build(k),
     )
     .key("wrap-code");
-    section("setup-editor", "Chat", None, k)
-        .child(field.build(k))
-        .child(mono.build(k))
-        .child(preview)
-        .child(wrap)
-        .child(
-            switch_row(
-                Switch::new(s.settings.prompt_suggestions)
-                    .label("Suggest the next prompt")
-                    .on_toggle(|s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions))
-                    .build(k),
-            )
-            .key("prompt-suggestions"),
+    section("setup-editor", "Chat", None, k).child(field.build(k)).child(wrap).child(
+        switch_row(
+            Switch::new(s.settings.prompt_suggestions)
+                .label("Suggest the next prompt")
+                .on_toggle(|s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions))
+                .build(k),
         )
+        .key("prompt-suggestions"),
+    )
 }
 
 /// Settings › Models: which of the service's models the Start agent dialog offers. One section
@@ -1174,7 +1354,7 @@ fn models_sections(s: &State, k: &Kit) -> Vec<El> {
     let vis = &s.settings.model_visibility;
     let intro = section("setup-models", "Models", None, k).child(note(ABOUT, k));
     let models = match (&s.settings.opencode, &s.agents.models) {
-        (false, _) => return vec![intro.child(note("Turn on OpenCode in Connections to choose its models.", k))],
+        (false, _) => return vec![intro.child(note("Turn on OpenCode in Settings › OpenCode to choose its models.", k))],
         (true, None) => return vec![intro.child(busy("Listing OpenCode's models", k))],
         (true, Some(Err(e))) => return vec![intro.child(note(format!("Couldn't list OpenCode's models: {e}"), k))],
         (true, Some(Ok(m))) => &m.list,
@@ -1420,6 +1600,20 @@ fn footer(s: &State, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_pages_by_what_is_on_them() {
+        let hits = |q: &str| SettingsPage::all().filter(|p| p.matches(q)).collect::<Vec<_>>();
+        assert_eq!(hits("").len(), 13, "no query lists every page");
+        assert_eq!(hits("accent"), [SettingsPage::Appearance]);
+        assert_eq!(hits("volume"), [SettingsPage::Notifications]);
+        assert_eq!(hits("usage"), [SettingsPage::Usage]);
+        assert!(hits("zzz").is_empty());
+        // The picked page stays while it matches; else the first match shows.
+        assert_eq!(shown_page(SettingsPage::Master, "model"), Some(SettingsPage::Master));
+        assert_eq!(shown_page(SettingsPage::Jira, "model"), Some(SettingsPage::Models));
+        assert_eq!(shown_page(SettingsPage::Jira, "zzz"), None);
+    }
 
     #[test]
     fn column_overrides_drop_when_they_match_the_default() {

@@ -68,7 +68,7 @@ impl State {
         self.read_usage(stale);
     }
 
-    /// Settings › Connections › Usage limits: reads `p` or stops.
+    /// Settings › Usage limits: reads `p` or stops.
     pub fn toggle_usage_provider(&mut self, p: Provider) {
         self.update_settings(|st| match st.usage.iter().position(|x| *x == p) {
             Some(i) => {
@@ -233,7 +233,7 @@ fn window_row(p: Provider, w: &Window, now: i64, k: &Kit) -> El {
     row().key(format!("usage-{}-{}", p.key(), w.id)).w_full().gap(12.0).center_y().child(label).child(bar).child(end)
 }
 
-/// Settings › Connections › Usage limits: which providers' limits the toolbar reads.
+/// Settings › Usage limits: which providers' limits the toolbar reads.
 pub fn settings_section(s: &State, k: &Kit) -> El {
     let mut sec = crate::setup::section("setup-usage", "Usage limits", None, k);
     for p in Provider::ALL {

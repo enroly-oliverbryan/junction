@@ -225,12 +225,12 @@ impl State {
     }
 }
 
-/// Settings › Connections › Master's model menu, by `Form::open`.
+/// Settings › Master's model menu, by `Form::open`.
 const MODEL_MENU: &str = "master-model";
 /// The model menu's entry for OpenCode's default model (`Settings::master_model` None).
 const DEFAULT_MODEL: &str = "OpenCode's default";
 
-/// Settings › Connections › Master: on or off, its model (the Start agent dialog's list) and
+/// Settings › Master: on or off, its model (the Start agent dialog's list) and
 /// the compaction threshold.
 pub fn settings_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     use crate::setup::{error, left, note, section, switch_row};

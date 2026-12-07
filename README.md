@@ -134,7 +134,7 @@ running through it: they run in the OpenCode service, not in Junction.
 
 ### Settings and themes
 
-![Settings › Connections](docs/screenshots/connections.png)
+![Settings](docs/screenshots/settings.png)
 
 ![Light theme](docs/screenshots/light.png)
 
@@ -146,7 +146,7 @@ The screenshots in `docs/screenshots` are headless scenes:
 
 ```sh
 cargo build
-for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits agent-pr-open usage update-ready connections light agent-accent; do
+for scene in board board-list detail start-agent agent-live agent-question agent-todos agent-commits agent-pr-open usage update-ready settings light agent-accent; do
   target/debug/junction --scene $scene --snap docs/screenshots/$scene.png
 done
 ```

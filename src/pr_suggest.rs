@@ -407,7 +407,7 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
         },
     }
     if s.settings.github_account.is_none() {
-        col_ = col_.child(text("Pick a GitHub account in Settings › Connections to open it.").font(k.ty.small).color(amber(k)).wrap().key("pr-no-account"));
+        col_ = col_.child(text("Pick a GitHub account in Settings › GitHub to open it.").font(k.ty.small).color(amber(k)).wrap().key("pr-no-account"));
     }
     let waiting = s.commits_for(&p.session).count();
     if waiting > 0 {

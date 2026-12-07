@@ -12,7 +12,7 @@ use rune_kit::{Dialog, Field, Kit, Placement, Popover, SegmentedControl, Select,
 use crate::State;
 use crate::chat::AttachTo;
 use crate::model::AgentSession;
-use crate::setup::SettingsTab;
+use crate::setup::SettingsPage;
 use crate::settings::ModelChoice;
 use crate::sources::opencode::{ConnectRequest, Models, StartRequest};
 use crate::sync::Command;
@@ -379,16 +379,16 @@ impl State {
         self.agents.start_errors.push((ticket_key, error));
     }
 
-    /// From the dialog with no checkouts: Settings, on Connections where checkouts are added.
+    /// From the dialog with no checkouts: Settings › Checkouts, where they're added.
     fn checkouts_in_settings(&mut self) {
         self.agents.dialog = None;
-        self.open_settings_at(SettingsTab::Connections);
+        self.open_settings_at(SettingsPage::Checkouts);
     }
 
     /// From the dialog with every model hidden: Settings › Models.
     fn models_in_settings(&mut self) {
         self.agents.dialog = None;
-        self.open_settings_at(SettingsTab::Models);
+        self.open_settings_at(SettingsPage::Models);
     }
 }
 
@@ -1050,7 +1050,7 @@ mod tests {
         assert!(!s.can_start(s.agents.dialog.as_ref().unwrap()), "a hidden model doesn't start");
         s.models_in_settings();
         assert!(s.agents.dialog.is_none() && s.settings_open);
-        assert_eq!(s.form.tab, SettingsTab::Models);
+        assert_eq!(s.form.page, SettingsPage::Models);
     }
 
     #[test]
