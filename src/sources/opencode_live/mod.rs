@@ -31,9 +31,9 @@ use super::context_tool;
 use super::opencode::{connect, endpoint};
 use crate::model::{CommitSuggestion, PrSuggestion, SessionState};
 
-/// A transcript as the chat shows it: first prompts without Junction's briefing
-/// (`commit_tool::briefed`), and the master's quiet turns hidden (`master::quiet`). OpenCode
-/// keeps the prompt as sent and the timeline shows its text.
+/// A transcript as the chat shows it: older sessions' first prompts without the Junction
+/// briefing they carried (`commit_tool::unbriefed`; newer ones get it as a synthetic of its own,
+/// which the timeline doesn't show), and the master's quiet turns hidden (`master::quiet`).
 fn unbriefed(mut t: Transcript) -> Transcript {
     crate::master::quiet::hide(&mut t);
     for m in &mut t.messages {
@@ -101,7 +101,9 @@ pub enum LiveCommand {
     /// A reply, under the message id the UI echoed it as (`prompt.id`), so the server's copy
     /// replaces the echo rather than doubling it. `text` is what the echo shows.
     /// `from_revert` when the session had a staged revert, which the send commits first.
-    Send { session: String, text: String, prompt: Box<Prompt>, from_revert: bool },
+    /// `briefing`: the session's folder when this is its first prompt, which goes after Junction's
+    /// briefing for it (`commit_tool::send_briefing`).
+    Send { session: String, text: String, prompt: Box<Prompt>, from_revert: bool, briefing: Option<std::path::PathBuf> },
     /// A Rewind or Fork write (`history.rs`), its outcome reported as `LiveEvent::Written`.
     Write(Box<Tracked>),
     Stop(String),
@@ -731,16 +733,19 @@ impl Runner {
                 (session, r)
             }
             LiveCommand::Write(w) => return self.tracked(&server, w.0),
-            LiveCommand::Send { session, text, prompt, from_revert } => {
+            LiveCommand::Send { session, text, prompt, from_revert, briefing } => {
                 // The server announces a prompt through its inbox (`session.inbox.*`), which the
                 // transcript doesn't take: echo it now, as OpenCode Desktop does, under the id
                 // the server's copy will carry.
                 let id = prompt.id.clone().unwrap_or_default();
                 self.echo(&session, &id, &text);
-                let r = if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) };
-                if let Err(e) = r {
+                let briefed = briefing.map_or(Ok(()), |dir| super::commit_tool::send_briefing(&server, &session, &id, &dir));
+                let r = briefed.and_then(|()| {
+                    if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) }.map_err(|e| e.to_string())
+                });
+                if let Err(error) = r {
                     self.unecho(&session, &id);
-                    return (self.emit)(LiveEvent::Unsent { session, id, error: e.to_string() });
+                    return (self.emit)(LiveEvent::Unsent { session, id, error });
                 }
                 (session, Ok(()))
             }
@@ -1279,7 +1284,7 @@ mod tests {
         };
         let send = |text: &str| {
             let prompt = Prompt { id: Some(opencode_kit::client::message_id()), text: text.to_owned(), ..Prompt::default() };
-            handle.send(LiveCommand::Send { session: id.clone(), text: text.to_owned(), prompt: Box::new(prompt), from_revert: false });
+            handle.send(LiveCommand::Send { session: id.clone(), text: text.to_owned(), prompt: Box::new(prompt), from_revert: false, briefing: None });
         };
         let mut seen = Seen::default();
 

@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "This server's `tell_master` tool sends a message
 use it when you're blocked, or finish something it should know about.";
 
 /// Told to every session Junction starts, after the commit and pull request lines
-/// (`commit_tool::briefed`).
+/// (`commit_tool::send_briefing`).
 pub const BRIEFING: &str = " \
 When you're blocked, or finish something Junction's master session should know about, tell it with the `junction` MCP's `tell_master` tool (in code mode: `tools.junction.tell_master`).";
 

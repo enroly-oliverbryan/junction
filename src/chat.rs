@@ -337,7 +337,7 @@ impl ComposerHost for State {
     fn composer_send(&mut self, tx: &mut Tx) {
         // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
         // as the command and its arguments (`composer.rs`).
-        let (mut wire, command) = self.menus_wire();
+        let (wire, command) = self.menus_wire();
         self.close_menus(tx);
         // Junction's own commands (`/compact`) run here and send nothing.
         if opencode_feature_composer_input::slash::run_slash(self, &wire.text, tx) {
@@ -387,18 +387,9 @@ impl ComposerHost for State {
         let focused = live.composer.focused;
         live.composer = TextEdit::new("");
         live.composer.focused = focused;
+        let briefing = first.then_some(dir);
         let body = match &command {
             Some((_, args)) => args.clone(),
-            None if first => {
-                // The briefing leads the text, so the mentions sit further on.
-                let by = crate::sources::commit_tool::briefing_len(&dir);
-                let mentions = wire.files.iter_mut().map(|f| &mut f.mention).chain(wire.agents.iter_mut().map(|a| &mut a.mention)).chain(wire.skills.iter_mut().map(|k| &mut k.mention));
-                for m in mentions.flatten() {
-                    m.start += by;
-                    m.end += by;
-                }
-                crate::sources::commit_tool::briefed(&attach::path_lines(&wire.text, &paths), &dir)
-            }
             None => attach::path_lines(&wire.text, &paths),
         };
         let prompt = Prompt {
@@ -417,7 +408,7 @@ impl ComposerHost for State {
         self.clear_agent_error(&session);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
-        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert });
+        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();
     }
     fn composer_has_extra_payload(&self) -> bool {

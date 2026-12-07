@@ -661,7 +661,7 @@ mod tests {
     fn a_transcript_is_compact_and_unbriefed() {
         use opencode_kit::model::{Assistant, ToolStatus};
         let dir = crate::sources::git::tests::Repo::new("master-transcript");
-        let first = crate::sources::commit_tool::briefed("Add a copy button", &dir.0);
+        let first = crate::sources::commit_tool::tests::briefed("Add a copy button", &dir.0);
         let tool = Part::Tool { id: "t".into(), name: "edit".into(), status: ToolStatus::Completed, title: String::new(), input: Value::Null, files: vec![], metadata: Value::Null };
         let reply = Assistant { id: "a".into(), parts: vec![Part::Text { text: "Done.".into() }, tool], ..Default::default() };
         let out = render_transcript(&session("ses_1", "LUM-1", "/x"), &[Message::User { id: "u".into(), text: first }, Message::Assistant(reply)]);

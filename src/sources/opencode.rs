@@ -461,19 +461,19 @@ pub(crate) fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, b
     (name, worktree)
 }
 
-/// Sends a session's first prompt, led by Junction's briefing (`commit_tool::briefed`, for the
-/// session's folder `dir`), which the chat doesn't show. Sending it again uses the same message
-/// id. Its files go as the chat's do: inline ones in the prompt, by-path ones as `Attached file:`
-/// lines the server reads.
+/// Sends a session's first prompt, after Junction's briefing (`commit_tool::send_briefing`, for
+/// the session's folder `dir`), which the chat doesn't show. Sending it again uses the same
+/// message ids. Its files go as the chat's do: inline ones in the prompt, by-path ones as
+/// `Attached file:` lines the server reads.
 pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
-    let dir = std::path::Path::new(dir);
+    super::commit_tool::send_briefing(server, session, &prompt.message_id, std::path::Path::new(dir))?;
     let p = Prompt {
         id: Some(prompt.message_id.clone()),
-        text: super::commit_tool::briefed(&opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths), dir),
+        text: opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths),
         display_text: Some(prompt.text.clone()),
         files: opencode_kit::prompt::attachment_inputs(&prompt.files),
         attachments: prompt.paths.clone(),
-        skills: ticket_skill_input(server, &prompt.text, super::commit_tool::briefing_len(dir)).into_iter().collect(),
+        skills: ticket_skill_input(server, &prompt.text).into_iter().collect(),
         ..Prompt::default()
     };
     server.send(session, &p).map(|_| ()).map_err(|e| e.to_string())
@@ -577,20 +577,19 @@ fn upgrade_ticket_skill(path: &std::path::Path) {
 /// The `ticket` skill, attached to a first prompt that runs it, so the agent gets its steps
 /// without looking for them. None when the service has no such skill: the server would refuse
 /// the prompt.
-fn ticket_skill_input(server: &Server, text: &str, offset: usize) -> Option<opencode_kit::prompt::SkillInput> {
-    let mention = ticket_mention(text, offset)?;
+fn ticket_skill_input(server: &Server, text: &str) -> Option<opencode_kit::prompt::SkillInput> {
+    let mention = ticket_mention(text)?;
     let skill = ticket_skill(server, None)?;
     Some(opencode_kit::prompt::SkillInput { id: skill.id, name: skill.name, mention })
 }
 
-/// Whether `text` runs the `ticket` skill, and its `@ticket` mention, `offset` UTF-16 units into
-/// the sent text (the briefing's length). A prompt recorded by an older Junction, led by
-/// `/ticket`, still runs it, with no mention.
-fn ticket_mention(text: &str, offset: usize) -> Option<Option<opencode_kit::prompt::Mention>> {
+/// Whether `text` runs the `ticket` skill, and its `@ticket` mention. A prompt recorded by an
+/// older Junction, led by `/ticket`, still runs it, with no mention.
+fn ticket_mention(text: &str) -> Option<Option<opencode_kit::prompt::Mention>> {
     let mention = format!("@{TICKET_SKILL_NAME}");
     match text.split_whitespace().next() {
         Some(first) if first == mention && text.starts_with(&mention) => {
-            Some(Some(opencode_kit::prompt::Mention { start: offset, end: offset + mention.encode_utf16().count(), text: mention }))
+            Some(Some(opencode_kit::prompt::Mention { start: 0, end: mention.encode_utf16().count(), text: mention }))
         }
         Some(first) if first == format!("/{TICKET_SKILL_NAME}") => Some(None),
         _ => None,
@@ -705,16 +704,12 @@ mod tests {
     }
 
     #[test]
-    fn the_ticket_prompts_mention_sits_after_the_briefing() {
-        let m = ticket_mention("@ticket ENROLY-7", 100).expect("runs the skill").expect("a mention");
-        assert_eq!((m.start, m.end, m.text.as_str()), (100, 107, "@ticket"));
-        assert_eq!(ticket_mention("/ticket ENROLY-7", 100), Some(None), "an older Junction's prompt runs it, unmentioned");
-        assert_eq!(ticket_mention("@tickets ENROLY-7", 0), None);
-        assert_eq!(ticket_mention("look at ENROLY-7", 0), None);
-        let dir = std::path::Path::new("/nowhere");
-        let sent = crate::sources::commit_tool::briefed("@ticket ENROLY-7", dir);
-        let at = crate::sources::commit_tool::briefing_len(dir);
-        assert_eq!(sent.encode_utf16().skip(at).take(7).collect::<Vec<_>>(), "@ticket".encode_utf16().collect::<Vec<_>>());
+    fn the_ticket_prompt_mentions_the_ticket_skill() {
+        let m = ticket_mention("@ticket ENROLY-7").expect("runs the skill").expect("a mention");
+        assert_eq!((m.start, m.end, m.text.as_str()), (0, 7, "@ticket"));
+        assert_eq!(ticket_mention("/ticket ENROLY-7"), Some(None), "an older Junction's prompt runs it, unmentioned");
+        assert_eq!(ticket_mention("@tickets ENROLY-7"), None);
+        assert_eq!(ticket_mention("look at ENROLY-7"), None);
     }
 
     #[test]

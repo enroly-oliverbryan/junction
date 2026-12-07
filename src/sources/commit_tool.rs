@@ -7,10 +7,12 @@
 //! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
-//! leads with `BRIEFING` (`briefed`), `pr_tool`'s line on `suggest_pr` and
-//! `tell_master_tool`'s on `tell_master`, in a Junction
-//! checkout followed by `BUILD_BRIEFING` on
-//! `self_update`'s `install_build`, which the live thread takes out of the transcripts it hands
+//! goes after `BRIEFING`, `pr_tool`'s line on `suggest_pr` and `tell_master_tool`'s on
+//! `tell_master`, in a Junction checkout followed by `BUILD_BRIEFING` on `self_update`'s
+//! `install_build` (`send_briefing`). It goes as a synthetic message of its own, not in the
+//! prompt's text: OpenCode titles a session from its first user message, which synthetic ones
+//! aren't, and the timeline doesn't show a synthetic without a description. Older sessions have
+//! it in their first prompt's text, which the live thread takes out of the transcripts it hands
 //! the chat (`unbriefed`).
 
 use std::path::Path;
@@ -59,24 +61,37 @@ call the `junction` MCP's `install_build` tool (in code mode: `tools.junction.in
 Junction builds this checkout as it is on disk and offers me a restart onto it. \
 Don't run `scripts/install-app`: it restarts Junction under me.";
 
-/// Between the briefing and the prompt, so the agent reads where the briefing ends.
+/// Between the briefing and the prompt in first prompts older Junctions sent.
 const BRIEFING_END: &str = "\n\n---\n\n";
 
-/// A session's first prompt as the agent gets it: `BRIEFING` (and `BUILD_BRIEFING` when the
-/// session's folder `dir` is a Junction checkout), then the text.
-pub fn briefed(text: &str, dir: &Path) -> String {
+/// The briefing for a session in `dir`: `BRIEFING`, the other tools' lines, and
+/// `BUILD_BRIEFING` when `dir` is a Junction checkout.
+fn briefing(dir: &Path) -> String {
     let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
-    format!("{BRIEFING}{PR_BRIEFING}{MASTER_BRIEFING}{build}{BRIEFING_END}{}", text.trim_end())
+    format!("{BRIEFING}{PR_BRIEFING}{MASTER_BRIEFING}{build}")
 }
 
-/// How far `briefed` moves the text along, in UTF-16 units as mentions count: a mention's
-/// offsets in the text are this much further on in the sent prompt.
-pub fn briefing_len(dir: &Path) -> usize {
-    briefed("", dir).encode_utf16().count()
+/// The briefing's synthetic message, sent ahead of the first prompt `prompt_id`. Its id comes
+/// from the prompt's, so sending the two again doesn't brief twice. No description, so the
+/// timeline doesn't show it; no resume, so it waits for the prompt, which is delivered with it
+/// (both steer, promoted in the order sent).
+fn briefing_body(prompt_id: &str, dir: &Path) -> Value {
+    json!({
+        "id": format!("{prompt_id}_briefing"),
+        "text": briefing(dir),
+        "metadata": { "source": "junction", "kind": "briefing" },
+        "delivery": "steer",
+        "resume": false,
+    })
 }
 
-/// A user message's text as the chat shows it: without the briefing, which leads a first prompt
-/// (or, from Junctions before it moved, ends one).
+/// Sends the briefing to `session`, in `dir`, for its first prompt `prompt_id`, which goes next.
+pub fn send_briefing(server: &opencode_kit::client::Server, session: &str, prompt_id: &str, dir: &Path) -> Result<(), String> {
+    server.write("POST", &format!("/api/session/{session}/synthetic"), Some(briefing_body(prompt_id, dir))).map(|_| ()).map_err(|e| format!("briefing {session}: {e}"))
+}
+
+/// A user message's text as the chat shows it: without the briefing, which older Junctions put
+/// ahead of a first prompt (or, before that, after it).
 pub fn unbriefed(text: &str) -> &str {
     for briefing in [BRIEFING, BRIEFING_BEFORE_ONE_LINE] {
         if let Some(rest) = text.strip_prefix(briefing) {
@@ -155,7 +170,7 @@ pub fn reply(c: &CommitSuggestion) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sources::git::tests::Repo;
 
@@ -170,12 +185,16 @@ mod tests {
         assert!(parse(&json!({"message": "x", "files": [1]})).is_err());
     }
 
+    /// A first prompt as Junctions before `send_briefing` sent it: the briefing leading its text.
+    pub fn briefed(text: &str, dir: &Path) -> String {
+        format!("{}{BRIEFING_END}{text}", briefing(dir))
+    }
+
     #[test]
-    fn a_first_prompt_is_briefed_on_suggesting_commits() {
+    fn a_session_is_briefed_on_suggesting_commits() {
         let elsewhere = Repo::new("briefed");
-        let p = briefed("Add a copy button\n\n", &elsewhere.0);
+        let p = briefing(&elsewhere.0);
         assert!(p.starts_with("## Committing in Junction"), "{p}");
-        assert!(p.ends_with("\n\n---\n\nAdd a copy button"), "{p}");
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
         assert!(p.contains("tools.junction.suggest_pr"), "{p}");
         assert!(p.contains("tools.junction.tell_master") && p.contains("blocked"), "{p}");
@@ -183,10 +202,20 @@ mod tests {
     }
 
     #[test]
-    fn a_first_prompt_in_a_junction_checkout_is_briefed_on_building_it() {
-        let p = briefed("Add a copy button", Path::new(env!("CARGO_MANIFEST_DIR")));
+    fn a_session_in_a_junction_checkout_is_briefed_on_building_it() {
+        let p = briefing(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("tools.junction.install_build"), "{p}");
-        assert!(p.ends_with("\n\n---\n\nAdd a copy button"), "{p}");
+    }
+
+    #[test]
+    fn the_briefing_is_a_hidden_synthetic_ahead_of_the_prompt() {
+        let b = briefing_body("msg_1", Path::new("/nowhere"));
+        assert_eq!(b["id"], "msg_1_briefing", "the same id each time the prompt is sent");
+        assert!(b.get("description").is_none(), "the timeline shows a synthetic only with one");
+        assert_eq!((b["resume"].as_bool(), b["delivery"].as_str()), (Some(false), Some("steer")), "it waits for the prompt and goes with it");
+        assert!(b["text"].as_str().unwrap().starts_with("## Committing in Junction"));
+        let shown = opencode_kit::model::parse_message(&json!({ "id": b["id"], "type": "synthetic", "text": b["text"], "metadata": b["metadata"] }));
+        assert!(shown.is_none(), "the chat doesn't show it: {shown:?}");
     }
 
     #[test]
