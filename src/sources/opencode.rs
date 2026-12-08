@@ -20,19 +20,7 @@ use crate::store::FirstPrompt;
 /// One probe's budget. The service is local: anything slower is as good as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Junction's `junction-ticket` skill, what a ticket's first prompt (`@junction-ticket <url>`)
-/// runs. Named apart from a `ticket` skill of the user's own, so both work. Installed in
-/// OpenCode's skills folder when the service doesn't list it (`ensure_ticket_skill`).
-const TICKET_SKILL: &str = include_str!("../../skills/junction-ticket/SKILL.md");
-const TICKET_SKILL_NAME: &str = "junction-ticket";
-/// Every `junction-ticket` skill an older Junction shipped, to bring a copy it wrote up to date
-/// (`upgrade_ticket_skill`). Add the shipped one to `skills/junction-ticket/past/` and here
-/// before changing `skills/junction-ticket/SKILL.md`.
-const PAST_TICKET_SKILLS: &[&str] = &[];
-/// The skill as older Junctions shipped it, named `ticket`: a copy one wrote, word for word, is
-/// removed (`remove_legacy_ticket_skill`), leaving the name to the user's own.
-const LEGACY_TICKET_SKILL_NAME: &str = "ticket";
-const LEGACY_TICKET_SKILLS: &[&str] = &[include_str!("../../skills/junction-ticket/legacy/1.md"), include_str!("../../skills/junction-ticket/legacy/2.md")];
+use super::skills::{LEGACY_TICKET as LEGACY_TICKET_SKILL_NAME, TICKET as TICKET_SKILL_NAME};
 
 /// What the last `/api/info` probe found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -545,57 +533,18 @@ fn ticket_skill(server: &Server, directory: Option<&str>) -> Option<opencode_kit
     }
 }
 
-/// Makes sure the service has the `junction-ticket` skill for `directory`, written to OpenCode's
-/// skills folder (never over a file there). The service watches that folder; this waits a few
-/// seconds for it to list the skill.
+/// Makes sure the service lists the `junction-ticket` skill for `directory`: writes Junction's
+/// skills (`skills::install`), then, as the service watches that folder, waits a few seconds
+/// for it to list the skill.
 fn ensure_ticket_skill(server: &Server, directory: &str) {
-    let skills = config_dir().join("skills");
-    remove_legacy_ticket_skill(&skills.join(LEGACY_TICKET_SKILL_NAME));
-    let path = skills.join(TICKET_SKILL_NAME).join("SKILL.md");
-    upgrade_ticket_skill(&path, PAST_TICKET_SKILLS);
-    if ticket_skill(server, Some(directory)).is_some() {
-        return;
-    }
-    if !path.exists() {
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, TICKET_SKILL));
-        if let Err(e) = written {
-            return crate::log::error(format_args!("installing the ticket skill at {}: {e}", path.display()));
-        }
-    }
+    super::skills::install();
     for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(500));
         if ticket_skill(server, Some(directory)).is_some() {
             return;
         }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", path.display()));
-}
-
-/// Brings the `junction-ticket` skill at `path` up to Junction's when it's one an older Junction
-/// wrote, word for word (`past`: `PAST_TICKET_SKILLS`). One the user edited stays as it is.
-fn upgrade_ticket_skill(path: &std::path::Path, past: &[&str]) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    if text != TICKET_SKILL && past.contains(&text.as_str())
-        && let Err(e) = std::fs::write(path, TICKET_SKILL)
-    {
-        crate::log::error(format_args!("updating the ticket skill at {}: {e}", path.display()));
-    }
-}
-
-/// Removes the skill folder `dir` (OpenCode's `skills/ticket`) when its `SKILL.md` is one an older
-/// Junction wrote there, word for word, and nothing else is in it. A `ticket` skill the user
-/// wrote or edited stays.
-fn remove_legacy_ticket_skill(dir: &std::path::Path) {
-    let path = dir.join("SKILL.md");
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    if !LEGACY_TICKET_SKILLS.contains(&text.as_str()) {
-        return;
-    }
-    let alone = std::fs::read_dir(dir).map(|entries| entries.count() == 1).unwrap_or(false);
-    let removed = if alone { std::fs::remove_dir_all(dir) } else { std::fs::remove_file(&path) };
-    if let Err(e) = removed {
-        crate::log::error(format_args!("removing the old ticket skill at {}: {e}", path.display()));
-    }
+    crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", super::skills::path(TICKET_SKILL_NAME).display()));
 }
 
 /// The `junction-ticket` skill, attached to a first prompt that runs it, so the agent gets its
@@ -618,15 +567,6 @@ fn ticket_mention(text: &str) -> Option<Option<opencode_kit::prompt::Mention>> {
         Some(first) if first.strip_prefix(['@', '/']) == Some(LEGACY_TICKET_SKILL_NAME) => Some(None),
         _ => None,
     }
-}
-
-/// OpenCode's config folder: `XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`.
-fn config_dir() -> std::path::PathBuf {
-    let base = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => dir.into(),
-        None => std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".config"),
-    };
-    base.join("opencode")
 }
 
 #[cfg(test)]
@@ -736,54 +676,6 @@ mod tests {
         assert_eq!(ticket_mention("@tickets ENROLY-7"), None);
         assert_eq!(ticket_mention("@junction-tickets ENROLY-7"), None);
         assert_eq!(ticket_mention("look at ENROLY-7"), None);
-    }
-
-    #[test]
-    fn junctions_ticket_skill_is_named_junction_ticket() {
-        assert!(TICKET_SKILL.starts_with(&format!("---\nname: {TICKET_SKILL_NAME}\n")), "{TICKET_SKILL}");
-        assert!(TICKET_SKILL.contains("session_context"), "it reads the ticket through Junction");
-        assert!(!PAST_TICKET_SKILLS.contains(&TICKET_SKILL), "a changed skill is a new one");
-        for legacy in LEGACY_TICKET_SKILLS {
-            assert!(legacy.starts_with(&format!("---\nname: {LEGACY_TICKET_SKILL_NAME}\n")), "{legacy}");
-        }
-    }
-
-    #[test]
-    fn a_ticket_skill_an_older_junction_wrote_is_brought_up_to_date() {
-        let dir = std::env::temp_dir().join(format!("junction-ticket-skill-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (old, mine) = (dir.join("old.md"), dir.join("mine.md"));
-        let past = "---\nname: junction-ticket\n---\n\nAn older one.\n";
-        std::fs::write(&old, past).unwrap();
-        std::fs::write(&mine, format!("{past}\nMy own step.\n")).unwrap();
-        // A made-up past one: `PAST_TICKET_SKILLS` is empty until a shipped one changes.
-        for path in [&old, &mine, &dir.join("missing.md")] {
-            upgrade_ticket_skill(path, &[past]);
-        }
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), TICKET_SKILL);
-        assert!(std::fs::read_to_string(&mine).unwrap().ends_with("My own step.\n"), "an edited one stays");
-        assert!(!dir.join("missing.md").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn the_ticket_skill_an_older_junction_wrote_is_removed() {
-        let root = std::env::temp_dir().join(format!("junction-legacy-ticket-skill-{}", std::process::id()));
-        let (old, extra, mine) = (root.join("old"), root.join("extra"), root.join("mine"));
-        for d in [&old, &extra, &mine] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        std::fs::write(old.join("SKILL.md"), LEGACY_TICKET_SKILLS[1]).unwrap();
-        std::fs::write(extra.join("SKILL.md"), LEGACY_TICKET_SKILLS[0]).unwrap();
-        std::fs::write(extra.join("notes.md"), "mine").unwrap();
-        std::fs::write(mine.join("SKILL.md"), format!("{}\nMy own step.\n", LEGACY_TICKET_SKILLS[1])).unwrap();
-        for d in [&old, &extra, &mine, &root.join("missing")] {
-            remove_legacy_ticket_skill(d);
-        }
-        assert!(!old.exists(), "Junction's copy goes with its folder");
-        assert!(!extra.join("SKILL.md").exists() && extra.join("notes.md").exists(), "the user's files stay");
-        assert!(std::fs::read_to_string(mine.join("SKILL.md")).unwrap().ends_with("My own step.\n"), "an edited one stays");
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod opencode_service;
 pub mod pr_tool;
 pub mod self_update;
 pub mod shell_env;
+pub mod skills;
 pub mod tell_master_tool;
 pub mod usage;
 

@@ -369,6 +369,7 @@ impl Worker {
         for t in [&mut round_tick, &mut calendar_tick, &mut opencode_tick, &mut usage_tick, &mut update_tick] {
             t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         }
+        tokio::task::spawn_blocking(crate::sources::skills::install);
         self.start_round();
         round_tick.reset();
         loop {
