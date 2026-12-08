@@ -75,7 +75,7 @@ impl Live {
                 match self.root(parent).map(str::to_owned) {
                     Some(root) if !child.is_empty() => {
                         self.root_of.insert(child.to_owned(), root);
-                        let mut info = if d["info"].is_object() { parse_session(&d["info"]) } else { SessionInfo::default() };
+                        let mut info = created_info(d);
                         info.parent = Some(parent.to_owned());
                         self.info.entry(child.to_owned()).or_insert(info);
                         (true, None)
@@ -283,6 +283,23 @@ impl Live {
             })
             .collect()
     }
+}
+
+/// A new session's info from its `session.created` event, as OpenCode Desktop's `apply_created`
+/// reads it: V2 sends the session's fields flat with no `time`, so its creation is the event's
+/// (`eventCreated`), else now. A run time counted from 0 reads as the years since 1970.
+fn created_info(d: &Value) -> SessionInfo {
+    let mut info = parse_session(if d["info"].is_object() { &d["info"] } else { d });
+    if info.id.is_empty() {
+        info.id = d["sessionID"].as_str().unwrap_or("").to_owned();
+    }
+    if info.created <= 0 {
+        info.created = d["eventCreated"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    }
+    if info.updated <= 0 {
+        info.updated = info.created;
+    }
+    info
 }
 
 /// A session's title, unless it's the default OpenCode gives one until it's named

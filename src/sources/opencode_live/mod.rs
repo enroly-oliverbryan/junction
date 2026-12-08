@@ -964,6 +964,19 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_created_flat_counts_its_run_from_the_event() {
+        let mut l = live();
+        let created = json!({"sessionID": "ses_child", "parentID": "ses_root", "title": "Find callers", "agent": "explore", "eventCreated": 1_765_000_000_000i64});
+        l.apply("session.created", &created);
+        let f = l.family_snapshot();
+        let child = f.sessions.iter().find(|i| i.id == "ses_child").expect("the subagent");
+        assert_eq!((child.created, child.agent.as_str(), child.title.as_str()), (1_765_000_000_000, "explore", "Find callers"));
+        l.apply("session.created", &json!({"sessionID": "ses_other", "parentID": "ses_root"}));
+        let other = l.family_snapshot().sessions.into_iter().find(|i| i.id == "ses_other").expect("the other");
+        assert!(other.created > 1_700_000_000_000, "no event time: now, not 1970");
+    }
+
+    #[test]
     fn forms_are_waiting_for_input_and_others_sessions_are_ignored() {
         let mut l = live();
         let form = json!({"form": {"id": "frm_1", "sessionID": "ses_root", "state": "pending", "title": "Which?", "fields": []}});
