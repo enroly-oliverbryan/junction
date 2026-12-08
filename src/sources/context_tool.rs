@@ -1,6 +1,6 @@
 //! The `junction` client MCP's `session_context` tool: what Junction knows about the calling
 //! session that an agent can't easily read itself. Its ticket from Jira (description, comments,
-//! parent, subtasks, links), read through Junction's own Atlassian sign-in so the `ticket` skill
+//! parent, subtasks, links), read through Junction's own Atlassian sign-in so the `junction-ticket` skill
 //! needs no Atlassian MCP of its own; its pull requests from the board's last sync, with CI,
 //! reviews and the cas-shield feature env they deploy; its branch, unpushed commits and pending
 //! commit suggestions. Read-only. The live thread serves it (`opencode_live`'s `mcp`); a call

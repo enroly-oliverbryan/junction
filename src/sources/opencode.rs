@@ -20,13 +20,19 @@ use crate::store::FirstPrompt;
 /// One probe's budget. The service is local: anything slower is as good as down.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Junction's `ticket` skill, what a ticket's first prompt (`@ticket <url>`) runs. Installed in
-/// OpenCode's skills folder when the service has no `ticket` skill of its own (`ensure_ticket_skill`).
-const TICKET_SKILL: &str = include_str!("../../skills/ticket/SKILL.md");
-const TICKET_SKILL_NAME: &str = "ticket";
-/// Every `ticket` skill an older Junction shipped, to bring a copy it wrote up to date
-/// (`upgrade_ticket_skill`). Add the shipped one here before changing `skills/ticket/SKILL.md`.
-const PAST_TICKET_SKILLS: &[&str] = &[include_str!("../../skills/ticket/past/1.md")];
+/// Junction's `junction-ticket` skill, what a ticket's first prompt (`@junction-ticket <url>`)
+/// runs. Named apart from a `ticket` skill of the user's own, so both work. Installed in
+/// OpenCode's skills folder when the service doesn't list it (`ensure_ticket_skill`).
+const TICKET_SKILL: &str = include_str!("../../skills/junction-ticket/SKILL.md");
+const TICKET_SKILL_NAME: &str = "junction-ticket";
+/// Every `junction-ticket` skill an older Junction shipped, to bring a copy it wrote up to date
+/// (`upgrade_ticket_skill`). Add the shipped one to `skills/junction-ticket/past/` and here
+/// before changing `skills/junction-ticket/SKILL.md`.
+const PAST_TICKET_SKILLS: &[&str] = &[];
+/// The skill as older Junctions shipped it, named `ticket`: a copy one wrote, word for word, is
+/// removed (`remove_legacy_ticket_skill`), leaving the name to the user's own.
+const LEGACY_TICKET_SKILL_NAME: &str = "ticket";
+const LEGACY_TICKET_SKILLS: &[&str] = &[include_str!("../../skills/junction-ticket/legacy/1.md"), include_str!("../../skills/junction-ticket/legacy/2.md")];
 
 /// What the last `/api/info` probe found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -517,9 +523,9 @@ pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
 /// A standalone session's title at most.
 const TITLE_CHARS: usize = 60;
 
-/// A ticket's first prompt: `@ticket <url>` (the key when the ticket has no URL), then the
-/// user's notes, which the skill takes as their own understanding. `@` mentions a skill in
-/// OpenCode; `/` would name a command, which `ticket` isn't.
+/// A ticket's first prompt: `@junction-ticket <url>` (the key when the ticket has no URL), then
+/// the user's notes, which the skill takes as their own understanding. `@` mentions a skill in
+/// OpenCode; `/` would name a command, which `junction-ticket` isn't.
 pub fn ticket_prompt(ticket: &Ticket, instructions: &str) -> String {
     let target = if ticket.url.is_empty() { &ticket.key } else { &ticket.url };
     let mut text = format!("@{TICKET_SKILL_NAME} {target}");
@@ -531,7 +537,7 @@ pub fn ticket_prompt(ticket: &Ticket, instructions: &str) -> String {
     text
 }
 
-/// The `ticket` skill the service has for `directory`, if any.
+/// The `junction-ticket` skill the service has for `directory`, if any.
 fn ticket_skill(server: &Server, directory: Option<&str>) -> Option<opencode_kit::model::SkillInfo> {
     match server.list_skills(directory) {
         Ok(opencode_kit::client::PluginEndpoint::Supported(list)) => list.into_iter().find(|s| s.name == TICKET_SKILL_NAME),
@@ -539,12 +545,14 @@ fn ticket_skill(server: &Server, directory: Option<&str>) -> Option<opencode_kit
     }
 }
 
-/// Makes sure the service has a `ticket` skill for `directory`: the user's own when they have
-/// one, else Junction's, written to OpenCode's skills folder (never over a file there). The
-/// service watches that folder; this waits a few seconds for it to list the skill.
+/// Makes sure the service has the `junction-ticket` skill for `directory`, written to OpenCode's
+/// skills folder (never over a file there). The service watches that folder; this waits a few
+/// seconds for it to list the skill.
 fn ensure_ticket_skill(server: &Server, directory: &str) {
-    let path = config_dir().join("skills").join(TICKET_SKILL_NAME).join("SKILL.md");
-    upgrade_ticket_skill(&path);
+    let skills = config_dir().join("skills");
+    remove_legacy_ticket_skill(&skills.join(LEGACY_TICKET_SKILL_NAME));
+    let path = skills.join(TICKET_SKILL_NAME).join("SKILL.md");
+    upgrade_ticket_skill(&path, PAST_TICKET_SKILLS);
     if ticket_skill(server, Some(directory)).is_some() {
         return;
     }
@@ -563,35 +571,51 @@ fn ensure_ticket_skill(server: &Server, directory: &str) {
     crate::log::error(format_args!("OpenCode doesn't list the ticket skill at {}", path.display()));
 }
 
-/// Brings the `ticket` skill at `path` up to Junction's when it's one an older Junction wrote,
-/// word for word (`PAST_TICKET_SKILLS`). One the user wrote or edited stays as it is.
-fn upgrade_ticket_skill(path: &std::path::Path) {
+/// Brings the `junction-ticket` skill at `path` up to Junction's when it's one an older Junction
+/// wrote, word for word (`past`: `PAST_TICKET_SKILLS`). One the user edited stays as it is.
+fn upgrade_ticket_skill(path: &std::path::Path, past: &[&str]) {
     let Ok(text) = std::fs::read_to_string(path) else { return };
-    if text != TICKET_SKILL && PAST_TICKET_SKILLS.contains(&text.as_str())
+    if text != TICKET_SKILL && past.contains(&text.as_str())
         && let Err(e) = std::fs::write(path, TICKET_SKILL)
     {
         crate::log::error(format_args!("updating the ticket skill at {}: {e}", path.display()));
     }
 }
 
-/// The `ticket` skill, attached to a first prompt that runs it, so the agent gets its steps
-/// without looking for them. None when the service has no such skill: the server would refuse
-/// the prompt.
+/// Removes the skill folder `dir` (OpenCode's `skills/ticket`) when its `SKILL.md` is one an older
+/// Junction wrote there, word for word, and nothing else is in it. A `ticket` skill the user
+/// wrote or edited stays.
+fn remove_legacy_ticket_skill(dir: &std::path::Path) {
+    let path = dir.join("SKILL.md");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    if !LEGACY_TICKET_SKILLS.contains(&text.as_str()) {
+        return;
+    }
+    let alone = std::fs::read_dir(dir).map(|entries| entries.count() == 1).unwrap_or(false);
+    let removed = if alone { std::fs::remove_dir_all(dir) } else { std::fs::remove_file(&path) };
+    if let Err(e) = removed {
+        crate::log::error(format_args!("removing the old ticket skill at {}: {e}", path.display()));
+    }
+}
+
+/// The `junction-ticket` skill, attached to a first prompt that runs it, so the agent gets its
+/// steps without looking for them. None when the service has no such skill: the server would
+/// refuse the prompt.
 fn ticket_skill_input(server: &Server, text: &str) -> Option<opencode_kit::prompt::SkillInput> {
     let mention = ticket_mention(text)?;
     let skill = ticket_skill(server, None)?;
     Some(opencode_kit::prompt::SkillInput { id: skill.id, name: skill.name, mention })
 }
 
-/// Whether `text` runs the `ticket` skill, and its `@ticket` mention. A prompt recorded by an
-/// older Junction, led by `/ticket`, still runs it, with no mention.
+/// Whether `text` runs the `junction-ticket` skill, and its `@junction-ticket` mention. A prompt
+/// recorded by an older Junction, led by `@ticket` or `/ticket`, still runs it, with no mention.
 fn ticket_mention(text: &str) -> Option<Option<opencode_kit::prompt::Mention>> {
     let mention = format!("@{TICKET_SKILL_NAME}");
     match text.split_whitespace().next() {
         Some(first) if first == mention && text.starts_with(&mention) => {
             Some(Some(opencode_kit::prompt::Mention { start: 0, end: mention.encode_utf16().count(), text: mention }))
         }
-        Some(first) if first == format!("/{TICKET_SKILL_NAME}") => Some(None),
+        Some(first) if first.strip_prefix(['@', '/']) == Some(LEGACY_TICKET_SKILL_NAME) => Some(None),
         _ => None,
     }
 }
@@ -697,26 +721,31 @@ mod tests {
         let mut t = crate::model::ticket("ENROLY-7", "In Progress", "In Progress");
         t.url = "https://enroly.atlassian.net/browse/ENROLY-7".into();
         let p = ticket_prompt(&t, "  start with the tag service  ");
-        assert_eq!(p, "@ticket https://enroly.atlassian.net/browse/ENROLY-7\n\nstart with the tag service");
-        assert_eq!(ticket_prompt(&t, " "), "@ticket https://enroly.atlassian.net/browse/ENROLY-7");
+        assert_eq!(p, "@junction-ticket https://enroly.atlassian.net/browse/ENROLY-7\n\nstart with the tag service");
+        assert_eq!(ticket_prompt(&t, " "), "@junction-ticket https://enroly.atlassian.net/browse/ENROLY-7");
         t.url = String::new();
-        assert_eq!(ticket_prompt(&t, ""), "@ticket ENROLY-7", "no URL: the key");
+        assert_eq!(ticket_prompt(&t, ""), "@junction-ticket ENROLY-7", "no URL: the key");
     }
 
     #[test]
     fn the_ticket_prompt_mentions_the_ticket_skill() {
-        let m = ticket_mention("@ticket ENROLY-7").expect("runs the skill").expect("a mention");
-        assert_eq!((m.start, m.end, m.text.as_str()), (0, 7, "@ticket"));
+        let m = ticket_mention("@junction-ticket ENROLY-7").expect("runs the skill").expect("a mention");
+        assert_eq!((m.start, m.end, m.text.as_str()), (0, 16, "@junction-ticket"));
+        assert_eq!(ticket_mention("@ticket ENROLY-7"), Some(None), "an older Junction's prompt runs it, unmentioned");
         assert_eq!(ticket_mention("/ticket ENROLY-7"), Some(None), "an older Junction's prompt runs it, unmentioned");
         assert_eq!(ticket_mention("@tickets ENROLY-7"), None);
+        assert_eq!(ticket_mention("@junction-tickets ENROLY-7"), None);
         assert_eq!(ticket_mention("look at ENROLY-7"), None);
     }
 
     #[test]
-    fn junctions_ticket_skill_is_named_ticket() {
+    fn junctions_ticket_skill_is_named_junction_ticket() {
         assert!(TICKET_SKILL.starts_with(&format!("---\nname: {TICKET_SKILL_NAME}\n")), "{TICKET_SKILL}");
         assert!(TICKET_SKILL.contains("session_context"), "it reads the ticket through Junction");
         assert!(!PAST_TICKET_SKILLS.contains(&TICKET_SKILL), "a changed skill is a new one");
+        for legacy in LEGACY_TICKET_SKILLS {
+            assert!(legacy.starts_with(&format!("---\nname: {LEGACY_TICKET_SKILL_NAME}\n")), "{legacy}");
+        }
     }
 
     #[test]
@@ -724,15 +753,37 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("junction-ticket-skill-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (old, mine) = (dir.join("old.md"), dir.join("mine.md"));
-        std::fs::write(&old, PAST_TICKET_SKILLS[0]).unwrap();
-        std::fs::write(&mine, format!("{}\nMy own step.\n", PAST_TICKET_SKILLS[0])).unwrap();
-        upgrade_ticket_skill(&old);
-        upgrade_ticket_skill(&mine);
-        upgrade_ticket_skill(&dir.join("missing.md"));
+        let past = "---\nname: junction-ticket\n---\n\nAn older one.\n";
+        std::fs::write(&old, past).unwrap();
+        std::fs::write(&mine, format!("{past}\nMy own step.\n")).unwrap();
+        // A made-up past one: `PAST_TICKET_SKILLS` is empty until a shipped one changes.
+        for path in [&old, &mine, &dir.join("missing.md")] {
+            upgrade_ticket_skill(path, &[past]);
+        }
         assert_eq!(std::fs::read_to_string(&old).unwrap(), TICKET_SKILL);
         assert!(std::fs::read_to_string(&mine).unwrap().ends_with("My own step.\n"), "an edited one stays");
         assert!(!dir.join("missing.md").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_ticket_skill_an_older_junction_wrote_is_removed() {
+        let root = std::env::temp_dir().join(format!("junction-legacy-ticket-skill-{}", std::process::id()));
+        let (old, extra, mine) = (root.join("old"), root.join("extra"), root.join("mine"));
+        for d in [&old, &extra, &mine] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(old.join("SKILL.md"), LEGACY_TICKET_SKILLS[1]).unwrap();
+        std::fs::write(extra.join("SKILL.md"), LEGACY_TICKET_SKILLS[0]).unwrap();
+        std::fs::write(extra.join("notes.md"), "mine").unwrap();
+        std::fs::write(mine.join("SKILL.md"), format!("{}\nMy own step.\n", LEGACY_TICKET_SKILLS[1])).unwrap();
+        for d in [&old, &extra, &mine, &root.join("missing")] {
+            remove_legacy_ticket_skill(d);
+        }
+        assert!(!old.exists(), "Junction's copy goes with its folder");
+        assert!(!extra.join("SKILL.md").exists() && extra.join("notes.md").exists(), "the user's files stay");
+        assert!(std::fs::read_to_string(mine.join("SKILL.md")).unwrap().ends_with("My own step.\n"), "an edited one stays");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

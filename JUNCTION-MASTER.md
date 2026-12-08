@@ -19,7 +19,7 @@ One long-running OpenCode session that watches everything Junction syncs, hears 
 
 `~/Library/Application Support/Junction/master/` holds:
 
-- `.opencode/opencode.json`: the `junction-master` agent (`mode: primary`, `hidden: true`, `system`: its instructions). The system prompt goes with every request, so compaction can't lose it. Junction writes this file and keeps it current, as it does the `ticket` skill.
+- `.opencode/opencode.json`: the `junction-master` agent (`mode: primary`, `hidden: true`, `system`: its instructions). The system prompt goes with every request, so compaction can't lose it. Junction writes this file and keeps it current, as it does the `junction-ticket` skill.
 - `timeline.jsonl`: written by Junction only.
 - `notes.md`: written by the master only.
 
