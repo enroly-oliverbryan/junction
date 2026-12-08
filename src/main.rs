@@ -705,18 +705,24 @@ mod tests {
             rt.pointer_up(x, y);
             settle(rt);
         };
+        let vis = |rt: &rune::Runtime<State>, key: &str| rt.state.settings.model_visibility.get(key).copied();
+        assert_eq!(vis(&rt, "opencode/kestrel-free"), None, "listed after the seeding: no switch");
+        let models = rt.state.agents.models.clone().unwrap().unwrap();
+        let shown = |rt: &rune::Runtime<State>, key: &str| models.list.iter().find(|m| m.key() == key).unwrap().shown(&rt.state.settings.model_visibility);
+        assert!(!shown(&rt, "opencode/kestrel-free"), "so it's hidden, though Desktop would show it");
+
         press(&mut rt, "model-claude-agent/opus");
-        assert_eq!(rt.state.settings.model_visibility.get("claude-agent/opus"), Some(&false), "hidden");
+        assert_eq!(vis(&rt, "claude-agent/opus"), Some(false), "hidden");
         press(&mut rt, "model-claude-agent/opus");
-        assert!(!rt.state.settings.model_visibility.contains_key("claude-agent/opus"), "shown again is its default: no switch kept");
+        assert_eq!(vis(&rt, "claude-agent/opus"), Some(true), "shown again");
 
         press(&mut rt, "models-all-openai");
-        let openai: Vec<bool> = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.6-luna"].iter().map(|id| rt.state.settings.model_visibility.get(&format!("openai/{id}")).copied().unwrap_or(true)).collect();
+        let openai: Vec<bool> = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.6-luna"].iter().map(|id| shown(&rt, &format!("openai/{id}"))).collect();
         assert_eq!(openai, [true, true, true], "Show all, as one was hidden");
-        assert_eq!(rt.state.settings.model_visibility.get("openai/gpt-5.6-luna"), Some(&true), "kept: it's hidden by default");
 
         press(&mut rt, "models-reset");
-        assert!(rt.state.settings.model_visibility.is_empty());
+        assert!(models.list.iter().all(|m| shown(&rt, &m.key()) == m.shown_by_default), "Desktop's default list");
+        assert!(rt.find("models-reset").is_none(), "nothing to reset");
 
         rt.state.form.model_filter = rune::TextEdit::new("opus");
         rt.invalidate();

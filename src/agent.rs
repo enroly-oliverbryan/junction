@@ -222,9 +222,10 @@ impl State {
     }
 
     /// The service listed its models: an open dialog keeps its pick if still offered, else
-    /// takes the default.
+    /// takes the default. The first listing seeds Settings › Models' switches.
     pub fn got_models(&mut self, models: Result<Models, String>) {
         if let Ok(m) = &models {
+            self.update_settings(|x| x.seed_models(&m.list));
             crate::pickers::load_catalog(self, &m.catalog);
         }
         self.agents.models = Some(models);

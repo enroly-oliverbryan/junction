@@ -94,8 +94,9 @@ pub struct ModelOption {
     pub name: String,
     /// Its provider's name (`/api/provider`), else the provider's id.
     pub group: String,
-    /// Shown unless Settings › Models says otherwise: OpenCode Desktop's default list, each
-    /// provider's newest models, OpenCode's free ones and ones with no release date.
+    /// In OpenCode Desktop's default list: each provider's newest models, OpenCode's free ones
+    /// and ones with no release date. What Settings › Models first switches it to, and resets it
+    /// to (`Settings::seed_models`); a model listed after that starts hidden.
     pub shown_by_default: bool,
 }
 
@@ -105,9 +106,9 @@ impl ModelOption {
         format!("{}/{}", self.choice.provider, self.choice.id)
     }
 
-    /// Whether the Start agent dialog offers it: as Settings › Models switched it, else by default.
+    /// Whether the Start agent dialog offers it: as Settings › Models switched it, else not.
     pub fn shown(&self, visibility: &std::collections::BTreeMap<String, bool>) -> bool {
-        visibility.get(&self.key()).copied().unwrap_or(self.shown_by_default)
+        visibility.get(&self.key()).copied().unwrap_or(false)
     }
 }
 
@@ -634,7 +635,7 @@ mod tests {
         visibility.insert("openai/gpt-4".to_owned(), true);
         visibility.insert("opencode/big-pickle".to_owned(), false);
         let shown: Vec<&str> = list.iter().filter(|m| m.shown(&visibility)).map(|m| m.choice.id.as_str()).collect();
-        assert_eq!(shown, ["gpt-6.2-sol", "gpt-4"], "Settings › Models' switches win");
+        assert_eq!(shown, ["gpt-4"], "Settings › Models' switches win, and a model never switched is hidden");
     }
 
     #[test]

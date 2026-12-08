@@ -46,8 +46,12 @@ pub struct Settings {
     /// Appearance › Code font). None: OpenMono, which Junction bundles.
     pub mono_font: Option<String>,
     /// Settings › Models' switches, by `provider/id`: shown (true) or hidden in the Start agent
-    /// dialog. A model not here follows OpenCode Desktop's default list (`ModelOption::shown`).
+    /// dialog and the chat's model picker. A model not here is hidden (`ModelOption::shown`), so
+    /// models OpenCode adds later (its free tier changes often) stay off until switched on.
     pub model_visibility: BTreeMap<String, bool>,
+    /// `model_visibility` was filled in from OpenCode Desktop's default list, once, from the
+    /// first listing of the service's models (`seed_models`).
+    pub models_seeded: bool,
     /// Suggest each OpenCode session's next prompt as its run finishes, as the composer's
     /// placeholder (Tab or → takes it). Costs a short generation on the session's model.
     pub prompt_suggestions: bool,
@@ -164,6 +168,7 @@ impl Default for Settings {
             editor: None,
             mono_font: None,
             model_visibility: BTreeMap::new(),
+            models_seeded: false,
             wrap_code: true,
             prompt_suggestions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
@@ -191,6 +196,20 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The first listing of the service's models switches each one not switched yet as OpenCode
+    /// Desktop's default list has it (before this, an unswitched model followed that list, so
+    /// what was shown stays shown). Only once: models listed later start hidden. An empty
+    /// listing (a service still loading its catalogue) waits for the next.
+    pub fn seed_models(&mut self, list: &[crate::sources::opencode::ModelOption]) {
+        if self.models_seeded || list.is_empty() {
+            return;
+        }
+        for m in list {
+            self.model_visibility.entry(m.key()).or_insert(m.shown_by_default);
+        }
+        self.models_seeded = true;
+    }
+
     pub fn from_json(s: &str) -> Settings {
         Self::parse(s).0
     }
@@ -294,6 +313,25 @@ pub fn valid_project_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_listing_seeds_the_model_switches_and_later_models_start_hidden() {
+        let mut models = crate::model_fixtures();
+        let mut s = Settings::from_json(r#"{"model_visibility": {"openai/gpt-6.2-astra": false}}"#);
+        assert!(!s.models_seeded, "stored before seeding");
+        s.seed_models(&[]);
+        assert!(!s.models_seeded, "an empty listing waits");
+        s.seed_models(&models.list);
+        assert!(s.models_seeded);
+        let shown = |s: &Settings, list: &[crate::sources::opencode::ModelOption]| list.iter().filter(|m| m.shown(&s.model_visibility)).map(|m| m.choice.id.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&s, &models.list), ["gpt-6.2-sol", "opus", "sonnet", "big-pickle"], "Desktop's list, the switch made kept");
+
+        let mut added = models.list[5].clone();
+        added.choice.id = "kestrel-free".into();
+        models.list.push(added);
+        s.seed_models(&models.list);
+        assert!(!shown(&s, &models.list).contains(&"kestrel-free".to_owned()), "a model listed later starts hidden");
+    }
 
     #[test]
     fn a_custom_theme_in_use_becomes_its_appearance_and_accent() {

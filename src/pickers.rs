@@ -76,9 +76,11 @@ pub fn load_catalog(s: &mut State, catalog: &Catalog) {
 }
 
 /// Settings › Models' switches as the list's visibility (keys `provider/id` there,
-/// `provider:id` here); a model it never switched follows Desktop's default list, as there.
+/// `provider:id` here). Every listed model gets one, as session-view would otherwise follow
+/// Desktop's default list for a model never switched: here it's hidden, as there.
 fn sync_visibility(s: &mut State) {
-    let user = s.settings.model_visibility.iter().filter_map(|(k, shown)| k.split_once('/').map(|(p, id)| (format!("{p}:{id}"), *shown))).collect();
+    let vis = &s.settings.model_visibility;
+    let user = s.agents.live.pickers.models.iter().map(|m| (format!("{}:{}", m.provider, m.id), vis.get(&format!("{}/{}", m.provider, m.id)).copied().unwrap_or(false))).collect();
     s.agents.live.pickers.prefs.user = user;
 }
 

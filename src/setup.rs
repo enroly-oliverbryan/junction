@@ -1350,7 +1350,7 @@ fn chat_section(s: &State, k: &Kit) -> El {
 /// to filter them and reset the switches, then one per provider, each model with its switch.
 fn models_sections(s: &State, k: &Kit) -> Vec<El> {
     use crate::sources::opencode::ModelOption;
-    const ABOUT: &str = "Which of OpenCode's models the Start agent dialog offers. A model you haven't switched follows OpenCode Desktop's default: each provider's newest models, and OpenCode's free ones.";
+    const ABOUT: &str = "Which of OpenCode's models the Start agent dialog and the chat offer. Models OpenCode adds later start off. Reset to defaults switches them as OpenCode Desktop does: each provider's newest models, and OpenCode's free ones.";
     let vis = &s.settings.model_visibility;
     let intro = section("setup-models", "Models", None, k).child(note(ABOUT, k));
     let models = match (&s.settings.opencode, &s.agents.models) {
@@ -1368,8 +1368,9 @@ fn models_sections(s: &State, k: &Kit) -> Vec<El> {
         .build(k)
         .key("model-filter");
     let mut tools = row().w_full().gap(10.0).center_y().child(filter);
-    if !vis.is_empty() {
-        tools = tools.child(button("Reset to defaults").on_press(|s: &mut State| s.update_settings(|x| x.model_visibility.clear())).build(k).key("models-reset"));
+    if models.iter().any(|m| m.shown(vis) != m.shown_by_default) {
+        let defaults: Vec<(String, bool)> = models.iter().map(|m| (m.key(), m.shown_by_default)).collect();
+        tools = tools.child(button("Reset to defaults").on_press(move |s: &mut State| s.update_settings(|x| x.model_visibility = defaults.iter().cloned().collect())).build(k).key("models-reset"));
     }
     let intro = section("setup-models", "Models", Some((format!("{shown} of {} shown", models.len()), k.c.text_muted)), k)
         .child(note(ABOUT, k))
@@ -1405,7 +1406,7 @@ fn models_sections(s: &State, k: &Kit) -> Vec<El> {
         let mut sec = section(&format!("setup-models-{provider}"), group, Some((format!("{on} of {} shown", list.len()), k.c.text_muted)), k).child(left(bulk));
         for m in list {
             let on = m.shown(vis);
-            let changed = vis.contains_key(&m.key());
+            let changed = on != m.shown_by_default;
             let model = m.clone();
             let switch = Switch::new(on)
                 .label(format!("Offer {}", m.name))
@@ -1425,14 +1426,9 @@ fn models_sections(s: &State, k: &Kit) -> Vec<El> {
     out
 }
 
-/// Shows or hides `m` in the Start agent dialog, keeping a switch only where it differs from
-/// the default (so the default can still change under it).
+/// Shows or hides `m` in the Start agent dialog and the chat.
 fn set_model_shown(x: &mut crate::settings::Settings, m: &crate::sources::opencode::ModelOption, shown: bool) {
-    if shown == m.shown_by_default {
-        x.model_visibility.remove(&m.key());
-    } else {
-        x.model_visibility.insert(m.key(), shown);
-    }
+    x.model_visibility.insert(m.key(), shown);
 }
 
 /// Which OpenCode events post a system notification (`notifications.rs`).

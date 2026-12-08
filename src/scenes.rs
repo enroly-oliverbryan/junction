@@ -170,7 +170,7 @@ pub(crate) fn scene_settings_master(s: &mut State) {
     scene_connections(s);
     s.form.page = setup::SettingsPage::Master;
     master_fixture(s);
-    s.agents.models = Some(Ok(model_fixtures()));
+    list_models(s);
     s.settings.master_model = Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() });
 }
 
@@ -402,11 +402,16 @@ pub(crate) fn scene_update_done(s: &mut State) {
     s.updates.installed = Some(installed);
 }
 
-/// Settings › Models with the service's models listed and two switched from their default.
+/// Settings › Models with the service's models listed, two switched from their default and one
+/// listed since the switches were seeded (so off).
 pub(crate) fn scene_settings_models(s: &mut State) {
     scene_settings(s);
     s.settings.opencode = true;
-    s.agents.models = Some(Ok(model_fixtures()));
+    list_models(s);
+    if let Some(Ok(m)) = &mut s.agents.models {
+        let choice = settings::ModelChoice { provider: "opencode".into(), id: "kestrel-free".into() };
+        m.list.push(sources::opencode::ModelOption { choice, name: "Kestrel Free".into(), group: "OpenCode".into(), shown_by_default: true });
+    }
     s.settings.model_visibility.insert("openai/gpt-6.2-astra".into(), false);
     s.settings.model_visibility.insert("openai/gpt-5.6-luna".into(), true);
     s.form.page = setup::SettingsPage::Models;
@@ -441,6 +446,13 @@ pub(crate) fn scene_connections(s: &mut State) {
 /// Checkouts for scenes.
 pub(crate) fn checkout_fixtures() -> Vec<settings::Checkout> {
     vec![settings::Checkout::at("/Users/sam/work/lumen"), settings::Checkout { name: "junction".into(), path: "/Users/sam/work/junction".into() }]
+}
+
+/// The service listed `model_fixtures`, Settings › Models' switches seeded from them.
+fn list_models(s: &mut State) {
+    let models = model_fixtures();
+    s.settings.seed_models(&models.list);
+    s.agents.models = Some(Ok(models));
 }
 
 /// Models as the service lists them, for scenes; OpenCode last used GPT-6.2 Sol.
@@ -497,7 +509,7 @@ fn catalog_fixture() -> sources::opencode::Catalog {
 pub(crate) fn scene_opencode_detail(s: &mut State) {
     scene_detail(s);
     s.settings.opencode = true;
-    s.agents.models = Some(Ok(model_fixtures()));
+    list_models(s);
     s.settings.checkouts = checkout_fixtures();
     s.form = Form::new(&s.settings);
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
