@@ -95,7 +95,7 @@ impl SettingsPage {
         match self {
             SettingsPage::Appearance => "theme light dark accent colour color code font monospace typeface",
             SettingsPage::Board => "columns status statuses jira todo doing waiting release",
-            SettingsPage::Chat => "editor open files in links wrap code blocks lines suggest next prompt suggestions",
+            SettingsPage::Chat => "editor open files in links wrap code blocks lines suggest next prompt suggestions emoji reactions react",
             SettingsPage::Notifications => "sounds volume permission question run finishes fails events actions errors bell",
             SettingsPage::Jira => "atlassian site project key board type scrum kanban sprints tickets sign in",
             SettingsPage::GitHub => "gh account pull requests cli login",
@@ -1318,7 +1318,8 @@ fn code_font_section(s: &State, k: &Kit) -> El {
     section("setup-code-font", "Code", None, k).child(mono.build(k)).child(preview)
 }
 
-/// Settings › Chat: the editor file links open in, code wrapping and next-prompt suggestions.
+/// Settings › Chat: the editor file links open in, code wrapping, next-prompt suggestions and
+/// agents' emoji reactions.
 fn chat_section(s: &State, k: &Kit) -> El {
     let picker = editor_picker(s, k);
     let mut field = Field::new().label("Open files in").control(picker);
@@ -1343,6 +1344,15 @@ fn chat_section(s: &State, k: &Kit) -> El {
                 .build(k),
         )
         .key("prompt-suggestions"),
+    )
+    .child(
+        switch_row(
+            Switch::new(s.settings.reactions)
+                .label("Let agents react to my messages with emoji")
+                .on_toggle(|s: &mut State| s.update_settings(|st| st.reactions = !st.reactions))
+                .build(k),
+        )
+        .key("reactions"),
     )
 }
 

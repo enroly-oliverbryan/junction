@@ -45,6 +45,7 @@ pub const ALL: &[Scene] = &[
     ("agents", scene_agents),
     ("agent-live", scene_agent_live),
     ("agent-chat", scene_agent_chat),
+    ("agent-reactions", scene_agent_reactions),
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
     ("agent-disconnect", scene_agent_disconnect),
@@ -721,6 +722,12 @@ pub(crate) fn scene_agent_chat(s: &mut State) {
         mime: "text/plain".into(),
         path: "/Users/sam/work/lumen/packages/tags/src/bulk-apply-menu.ts".into(),
     });
+}
+
+/// The agent reacted to the second prompt with emoji (`reactions.rs`).
+pub(crate) fn scene_agent_reactions(s: &mut State) {
+    scene_agent_two_prompts(s);
+    s.agents.reactions.set("msg_3".into(), vec!["🧹".into(), "🕵️‍♀️".into(), "🧪".into()]);
 }
 
 /// The agent's run handed its plan's research to two subagents: an explorer still reading the

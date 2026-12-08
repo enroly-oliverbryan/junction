@@ -55,6 +55,9 @@ pub struct Settings {
     /// Suggest each OpenCode session's next prompt as its run finishes, as the composer's
     /// placeholder (Tab or → takes it). Costs a short generation on the session's model.
     pub prompt_suggestions: bool,
+    /// Agents react to my prompts with emoji (`react_tool`, shown by `reactions.rs`). Off, the
+    /// `react` tool isn't served, briefings don't mention it and reactions aren't shown.
+    pub reactions: bool,
     /// Which OpenCode events post a system notification while Junction isn't focused.
     pub notify: opencode_feature_notifications::Kinds,
     /// Which groups of sound effects play, and how loud (`sounds.rs`).
@@ -171,6 +174,7 @@ impl Default for Settings {
             models_seeded: false,
             wrap_code: true,
             prompt_suggestions: true,
+            reactions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             sounds: crate::sounds::Sounds::default(),
@@ -196,6 +200,12 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The settings as `store` has them, defaults where it has none: for threads away from the
+    /// UI's copy (the `junction` MCP's calls, a session's first prompt).
+    pub fn stored(store: &crate::store::Store) -> Settings {
+        store.setting(STORE_KEY).ok().flatten().map(|j| Settings::from_json(&j)).unwrap_or_default()
+    }
+
     /// The first listing of the service's models switches each one not switched yet as OpenCode
     /// Desktop's default list has it (before this, an unswitched model followed that list, so
     /// what was shown stays shown). Only once: models listed later start hidden. An empty

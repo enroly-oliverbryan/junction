@@ -287,6 +287,13 @@ impl TimelineHost for State {
     fn tool_row_action_version(&self, _id: &str) -> u64 {
         crate::commits::row_action_version(self) ^ crate::pr_suggest::row_action_version(self).rotate_left(1)
     }
+    /// The emoji agents reacted to the prompt with (`reactions.rs`).
+    fn user_status(&self, p: &Pal, id: &str) -> Option<El> {
+        crate::reactions::view(self, p, id)
+    }
+    fn user_status_version(&self, id: &str) -> u64 {
+        crate::reactions::version(self, id)
+    }
 }
 
 impl ComposerHost for State {

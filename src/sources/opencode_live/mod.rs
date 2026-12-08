@@ -111,6 +111,8 @@ pub enum LiveCommand {
     Viewed { session: String, idle: i64 },
     /// Suggest each session's next prompt as its run finishes (`Settings::prompt_suggestions`).
     Suggest(bool),
+    /// Serve the `react` tool and brief sessions on it (`Settings::reactions`).
+    Reactions(bool),
     /// The recorded sessions' folders, each served the `junction` MCP (`commit_tool`).
     Folders(Vec<String>),
     /// A read or Stop for the chat's running list (`opencode-feature-subagents`), answered as
@@ -184,6 +186,9 @@ pub enum LiveEvent {
     /// The recorded sessions after the master started one (`start_session`), numbered as the
     /// worker's `sync::Event::AgentSessions` are.
     AgentSessions { seq: u64, sessions: Vec<crate::model::AgentSession> },
+    /// An agent reacted to one of my prompts (`react`, already in the store): the message's
+    /// reactions now.
+    Reacted { message: String, emoji: Vec<String> },
 }
 
 enum Msg {
@@ -265,6 +270,8 @@ struct Runner {
     /// last was asked for, by the time it went idle.
     suggest: bool,
     suggested: HashMap<String, i64>,
+    /// Serve `react` and brief sessions on it (`LiveCommand::Reactions`).
+    reactions: bool,
     /// The focused session's prompts the server admitted but hasn't delivered
     /// (`session.inbox.*`): one goes into the transcript as it's delivered.
     inbox: Inbox,
@@ -311,6 +318,7 @@ impl Runner {
             inbox: Inbox::default(),
             suggest: false,
             suggested: HashMap::new(),
+            reactions: false,
             dirty: false,
             transcript_dirty: false,
             last_emit: Instant::now(),
@@ -581,6 +589,14 @@ impl Runner {
     fn command(&mut self, cmd: LiveCommand) {
         match cmd {
             LiveCommand::Suggest(on) => self.suggest = on,
+            LiveCommand::Reactions(on) => {
+                if on != self.reactions {
+                    self.reactions = on;
+                    // Each connection lists its tools once: connect again for `react` to come or go.
+                    mcp::close_later(self.mcp.drain().map(|(_, c)| c).collect());
+                    self.serve_folders();
+                }
+            }
             LiveCommand::Folders(dirs) => {
                 self.folders = dirs;
                 self.serve_folders();
@@ -716,7 +732,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -739,7 +755,7 @@ impl Runner {
                 // the server's copy will carry.
                 let id = prompt.id.clone().unwrap_or_default();
                 self.echo(&session, &id, &text);
-                let briefed = briefing.map_or(Ok(()), |dir| super::commit_tool::send_briefing(&server, &session, &id, &dir));
+                let briefed = briefing.map_or(Ok(()), |dir| super::commit_tool::send_briefing(&server, &session, &id, &dir, self.reactions));
                 let r = briefed.and_then(|()| {
                     if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) }.map_err(|e| e.to_string())
                 });
@@ -778,7 +794,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1277,7 +1293,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::AgentSessions { .. }) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
                 }
             }
         };
@@ -1304,7 +1320,7 @@ mod tests {
         // 1. The first prompt, as Start agent sends it (here a short one, not the ticket's).
         println!("1. first prompt");
         let first = crate::store::FirstPrompt { text: "Reply with exactly the word PONG and nothing else. Don't use any tools.".into(), message_id: created.prompt.message_id.clone(), ..Default::default() };
-        opencode::send_first(&created.server, &id, &created.session.directory, &first).expect("the first prompt sends");
+        opencode::send_first(&created.server, &id, &created.session.directory, &first, false).expect("the first prompt sends");
         follow(&mut seen, &|s| running_then_idle(s, 0) && replies(s).contains("PONG"));
         assert!(replies(&seen).contains("PONG"), "the transcript has the reply: {:?}", replies(&seen));
         assert!(seen.transcript.as_ref().unwrap().messages.iter().any(|m| matches!(m, Message::User { text, .. } if text.contains("PONG"))), "and the prompt");

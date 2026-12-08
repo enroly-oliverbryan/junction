@@ -1,7 +1,8 @@
 //! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
 //! taken from the watched families only: `suggest_commit` (`commit_tool`), `suggest_pr`
-//! (`pr_tool`), `session_context` (`context_tool`) and `tell_master` (`tell_master_tool`)
-//! everywhere but the master's folder, and `install_build` (`self_update`) in a Junction
+//! (`pr_tool`), `session_context` (`context_tool`), `tell_master` (`tell_master_tool`) and,
+//! while reactions are on, `react` (`react_tool`) everywhere but the master's folder, and
+//! `install_build` (`self_update`) in a Junction
 //! checkout. The master's folder has the master's tools (`master_tool`) and nothing else.
 //! Calls come with the calling session's id from the OpenCode server, which Junction trusts as
 //! it trusts the server itself (local, found through its own registration).
@@ -16,16 +17,16 @@ use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, 
 use super::{LiveCommand, LiveEvent, Msg, Runner};
 use crate::master::busy;
 use crate::settings::Settings;
-use crate::sources::{commit_tool, context_tool, master_tool, pr_tool, self_update, tell_master_tool};
+use crate::sources::{commit_tool, context_tool, master_tool, pr_tool, react_tool, self_update, tell_master_tool};
 use crate::store::Store;
 
-/// The tools served on `dir`, and the MCP's instructions there.
-fn tools(dir: &str) -> (Vec<McpTool>, String) {
-    tools_in(dir, &crate::master::folder::dir())
+/// The tools served on `dir`, and the MCP's instructions there; `react` while `reactions` are on.
+fn tools(dir: &str, reactions: bool) -> (Vec<McpTool>, String) {
+    tools_in(dir, &crate::master::folder::dir(), reactions)
 }
 
 /// `tools`, with the master's folder at `master`.
-fn tools_in(dir: &str, master: &Path) -> (Vec<McpTool>, String) {
+fn tools_in(dir: &str, master: &Path, reactions: bool) -> (Vec<McpTool>, String) {
     if is_master_folder(dir, master) {
         return (master_tool::tools(), master_tool::INSTRUCTIONS.to_owned());
     }
@@ -35,6 +36,10 @@ fn tools_in(dir: &str, master: &Path) -> (Vec<McpTool>, String) {
     tools.push(tell_master_tool::tool());
     let mut instructions =
         format!("{}\n\n{}\n\n{}\n\n{}", commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS, tell_master_tool::INSTRUCTIONS);
+    if reactions {
+        tools.push(react_tool::tool());
+        instructions = format!("{instructions}\n\n{}", react_tool::INSTRUCTIONS);
+    }
     if self_update::is_checkout(Path::new(dir)) {
         tools.push(self_update::tool());
         instructions = format!("{instructions}\n\n{}", self_update::INSTRUCTIONS);
@@ -46,13 +51,35 @@ fn is_master_folder(dir: &str, master: &Path) -> bool {
     busy::normalise(dir) == busy::normalise(&master.to_string_lossy())
 }
 
+/// Junction's store, opened on a call's thread.
+fn store(reads: &context_tool::Reads) -> Result<Store, String> {
+    let path = reads.store.as_deref().ok_or("Junction's cache isn't on disk.")?;
+    Store::open(path).map_err(|e| format!("Junction's cache: {e}"))
+}
+
 /// The recorded sessions and the settings, read on a call's thread for `tell_master`.
 fn recorded(reads: &context_tool::Reads) -> Result<(Vec<crate::model::AgentSession>, Settings), String> {
-    let path = reads.store.as_deref().ok_or("Junction's cache isn't on disk.")?;
-    let store = Store::open(path).map_err(|e| format!("Junction's cache: {e}"))?;
+    let store = store(reads)?;
     let sessions = store.agent_sessions().map_err(|e| format!("Junction's cache: {e}"))?;
-    let settings = store.setting(crate::settings::STORE_KEY).ok().flatten().map(|j| Settings::from_json(&j)).unwrap_or_default();
-    Ok((sessions, settings))
+    Ok((sessions, Settings::stored(&store)))
+}
+
+/// A `react` call from `root`: its emoji go on the newest of the user's prompts in the session,
+/// in the store. That message's id and its reactions now.
+fn react(reads: &context_tool::Reads, server: Option<&Server>, root: &str, args: &serde_json::Value) -> Result<(String, Vec<String>), String> {
+    let store = store(reads)?;
+    let settings = Settings::stored(&store);
+    if !settings.reactions {
+        return Err(react_tool::NOT_ON.into());
+    }
+    let server = server.ok_or("OpenCode isn't connected.")?;
+    // The newest 200 messages: a long run's steps come after the prompt that started it.
+    let messages = server.get_timeout(&format!("/api/session/{root}/message?limit=200&order=desc"), Duration::from_secs(5)).map_err(|e| format!("reading the session's messages: {e}"))?;
+    let message = react_tool::latest_prompt(&messages).ok_or(react_tool::NO_PROMPT)?;
+    let on = store.reactions_on(&message).map_err(|e| format!("Junction's cache: {e}"))?;
+    let all = react_tool::check(args, &settings, &on)?;
+    store.set_reactions(root, &message, &all, chrono::Utc::now().timestamp()).map_err(|e| format!("Junction's cache: {e}"))?;
+    Ok((message, all))
 }
 
 impl Runner {
@@ -63,7 +90,7 @@ impl Runner {
         let Some(server) = self.server.clone() else { return };
         for dir in &self.folders {
             if !self.mcp.contains_key(dir) {
-                let (tools, instructions) = tools(dir);
+                let (tools, instructions) = tools(dir, self.reactions);
                 let opts = ClientMcpOptions::new(commit_tool::MCP_NAME, dir.clone(), tools).with_instructions(instructions);
                 // Calls go through `calls`, whose thread blocks on them: nothing to wake.
                 let conn = server.connect_client_mcp_with(opts, self.calls.clone(), Arc::new(|| {}));
@@ -80,7 +107,7 @@ impl Runner {
     /// recorded master only, wherever they're called from.
     pub(super) fn call(&mut self, call: McpCall) {
         let master = master_tool::NAMES.contains(&call.name.as_str());
-        if !master && ![commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, self_update::TOOL, tell_master_tool::TOOL].contains(&call.name.as_str()) {
+        if !master && ![commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, self_update::TOOL, tell_master_tool::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
@@ -115,6 +142,16 @@ impl Runner {
                     }
                     (Err(e), _) => call.respond(McpResult::error(e)),
                     (Ok(_), None) => call.respond(McpResult::error(tell_master_tool::NOT_JUNCTION)),
+                };
+            }
+            if call.name == react_tool::TOOL {
+                let Some(root) = root else { return call.respond(McpResult::error(react_tool::NOT_JUNCTION)) };
+                return match react(&reads, server.as_ref(), &root, &call.arguments) {
+                    Ok((message, emoji)) => {
+                        call.respond(McpResult::text(react_tool::reply(&emoji)));
+                        let _ = tx.send(Msg::Emit(LiveEvent::Reacted { message, emoji }));
+                    }
+                    Err(e) => call.respond(McpResult::error(e)),
                 };
             }
             let not_junction = match call.name.as_str() {
@@ -190,24 +227,32 @@ mod tests {
     const MASTER: &str = "/Users/sam/Library/Application Support/Junction/master";
 
     fn names(dir: &str) -> Vec<String> {
-        tools_in(dir, Path::new(MASTER)).0.iter().map(|t| t.name.clone()).collect()
+        tools_in(dir, Path::new(MASTER), false).0.iter().map(|t| t.name.clone()).collect()
     }
 
     #[test]
     fn install_build_is_served_in_a_junction_checkout_only() {
         let here = env!("CARGO_MANIFEST_DIR");
         assert_eq!(names(here), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL, self_update::TOOL]);
-        assert!(tools_in(here, Path::new(MASTER)).1.contains("install_build"));
+        assert!(tools_in(here, Path::new(MASTER), false).1.contains("install_build"));
         assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL]);
-        let instructions = tools_in("/Users/sam/work/lumen", Path::new(MASTER)).1;
+        let instructions = tools_in("/Users/sam/work/lumen", Path::new(MASTER), false).1;
         assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("tell_master"));
+    }
+
+    #[test]
+    fn react_is_served_while_reactions_are_on_but_not_to_the_master() {
+        let (tools, instructions) = tools_in("/Users/sam/work/lumen", Path::new(MASTER), true);
+        assert!(tools.iter().any(|t| t.name == react_tool::TOOL) && instructions.contains("`react`"));
+        assert!(!names("/Users/sam/work/lumen").contains(&react_tool::TOOL.to_owned()), "off");
+        assert!(tools_in(MASTER, Path::new(MASTER), true).0.iter().all(|t| t.name != react_tool::TOOL));
     }
 
     #[test]
     fn the_master_folder_has_the_master_tools_and_only_there() {
         assert_eq!(names(MASTER), master_tool::NAMES);
         assert_eq!(names(&format!("{MASTER}/")), master_tool::NAMES, "however the path is written");
-        assert!(tools_in(MASTER, Path::new(MASTER)).1.contains("start_session"));
+        assert!(tools_in(MASTER, Path::new(MASTER), false).1.contains("start_session"));
         for dir in ["/Users/sam/work/lumen", env!("CARGO_MANIFEST_DIR")] {
             let names = names(dir);
             assert!(names.iter().all(|n| !master_tool::NAMES.contains(&n.as_str())), "no master tools in {dir}: {names:?}");

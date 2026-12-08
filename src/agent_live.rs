@@ -467,6 +467,7 @@ impl State {
             }
             LiveEvent::SyntheticSent { id, result } => self.master_sent(&id, result),
             LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
+            LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
             LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
             LiveEvent::MasterTokens { session, tokens } => self.master_tokens(&session, tokens),
             LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),

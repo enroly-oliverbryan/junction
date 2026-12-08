@@ -46,6 +46,8 @@ pub struct Agents {
     pub commits: crate::commits::Commits,
     /// Pull requests they suggested (`pr_suggest.rs`).
     pub prs: crate::pr_suggest::Prs,
+    /// Emoji the agents reacted to my prompts with (`reactions.rs`).
+    pub reactions: crate::reactions::Reactions,
 }
 
 /// What a session recorded before its first prompt went shows when Junction didn't see the

@@ -459,9 +459,9 @@ pub(crate) fn checkout_of(directory: &str, checkouts: &[Checkout]) -> (String, b
 /// Sends a session's first prompt, after Junction's briefing (`commit_tool::send_briefing`, for
 /// the session's folder `dir`), which the chat doesn't show. Sending it again uses the same
 /// message ids. Its files go as the chat's do: inline ones in the prompt, by-path ones as
-/// `Attached file:` lines the server reads.
-pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
-    super::commit_tool::send_briefing(server, session, &prompt.message_id, std::path::Path::new(dir))?;
+/// `Attached file:` lines the server reads. `reactions`: the briefing tells it about `react`.
+pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPrompt, reactions: bool) -> Result<(), String> {
+    super::commit_tool::send_briefing(server, session, &prompt.message_id, std::path::Path::new(dir), reactions)?;
     let p = Prompt {
         id: Some(prompt.message_id.clone()),
         text: opencode_kit::prompt::path_lines(&prompt.text, &prompt.paths),
@@ -475,9 +475,9 @@ pub fn send_first(server: &Server, session: &str, dir: &str, prompt: &FirstPromp
 }
 
 /// `send_first` to a recorded session, connecting first.
-pub fn resend_first(session: &str, dir: &str, prompt: &FirstPrompt) -> Result<(), String> {
+pub fn resend_first(session: &str, dir: &str, prompt: &FirstPrompt, reactions: bool) -> Result<(), String> {
     let (server, _) = connect()?;
-    send_first(&server, session, dir, prompt)
+    send_first(&server, session, dir, prompt, reactions)
 }
 
 /// Renames a session on the service, connecting first. Blocking.

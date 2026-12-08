@@ -527,6 +527,11 @@ impl Worker {
                         {
                             live.send(opencode_live::LiveCommand::Suggest(self.settings.prompt_suggestions));
                         }
+                        if prev.reactions != self.settings.reactions
+                            && let Some(live) = &self.live
+                        {
+                            live.send(opencode_live::LiveCommand::Reactions(self.settings.reactions));
+                        }
                         if !self.settings.opencode && self.live.take().is_some() {
                             self.send(Event::Live(opencode_live::LiveEvent::Sessions(Vec::new())));
                         }
@@ -770,12 +775,13 @@ impl Worker {
         if !self.settings.opencode {
             return;
         }
-        let suggest = self.settings.prompt_suggestions;
+        let (suggest, reactions) = (self.settings.prompt_suggestions, self.settings.reactions);
         let reads = context_tool::Reads { store: self.store.path(), jira: self.jira_reader.clone(), rt: tokio::runtime::Handle::current() };
         let live = self.live.get_or_insert_with(|| {
             let emit = self.emit.clone();
             let live = opencode_live::spawn(reads, move |e| emit.send(Event::Live(e)));
             live.send(opencode_live::LiveCommand::Suggest(suggest));
+            live.send(opencode_live::LiveCommand::Reactions(reactions));
             live
         });
         live.send(cmd);
@@ -936,7 +942,7 @@ pub(crate) fn start_recorded(store: &Store, req: &opencode::StartRequest, record
         Ok(())
     } else {
         recorded(store);
-        opencode::send_first(&created.server, &created.session.id, &created.session.directory, &created.prompt)
+        opencode::send_first(&created.server, &created.session.id, &created.session.directory, &created.prompt, Settings::stored(store).reactions)
     };
     if let Err(e) = store.first_prompt_result(&created.session.id, sent.as_ref().err().map(String::as_str), chrono::Utc::now().timestamp()) {
         crate::log::error(format_args!("store write failed: {e}"));
@@ -955,7 +961,7 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
     }
     let dir = store.agent_sessions().ok().and_then(|all| all.into_iter().find(|a| a.id == session)).map(|a| a.directory).unwrap_or_default();
     let sent = match store.first_prompt(session) {
-        Ok(Some(prompt)) => opencode::resend_first(session, &dir, &prompt),
+        Ok(Some(prompt)) => opencode::resend_first(session, &dir, &prompt, Settings::stored(&store).reactions),
         Ok(None) => Err("Junction has no record of this session".into()),
         Err(e) => Err(format!("cache: {e}")),
     };

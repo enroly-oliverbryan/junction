@@ -176,6 +176,16 @@ const MIGRATIONS: &[&str] = &[
     // What a session is to Junction (`model::Role`): '' an ordinary one, 'master' the master's,
     // 'master-archived' one a fresh start replaced.
     "ALTER TABLE agent_sessions ADD COLUMN role TEXT NOT NULL DEFAULT '';",
+    // Emoji agents reacted to my prompts with (`react_tool`, `reactions.rs`), by message id, in
+    // the order they came.
+    "CREATE TABLE IF NOT EXISTS message_reactions (
+         message_id TEXT NOT NULL,
+         session_id TEXT NOT NULL,
+         emoji      TEXT NOT NULL,
+         position   INTEGER NOT NULL,
+         created_at INTEGER NOT NULL,
+         PRIMARY KEY (message_id, emoji)
+     );",
 ];
 
 impl Store {
@@ -372,6 +382,40 @@ impl Store {
         // Sent, its files are the server's now.
         if error.is_none() {
             self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;
+        }
+        Ok(())
+    }
+
+    /// Every message's reactions, each message's in the order they came.
+    pub fn reactions(&self) -> rusqlite::Result<Vec<(String, Vec<String>)>> {
+        let mut stmt = self.conn.prepare("SELECT message_id, emoji FROM message_reactions ORDER BY message_id, position")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let (message, emoji) = row?;
+            match out.last_mut() {
+                Some((m, list)) if *m == message => list.push(emoji),
+                _ => out.push((message, vec![emoji])),
+            }
+        }
+        Ok(out)
+    }
+
+    /// One message's reactions, in the order they came.
+    pub fn reactions_on(&self, message: &str) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT emoji FROM message_reactions WHERE message_id = ?1 ORDER BY position")?;
+        let rows = stmt.query_map([message], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    /// Sets a message's reactions to `all` (what it had, then the new ones: `react_tool::check`),
+    /// keeping the ones it had where they were.
+    pub fn set_reactions(&self, session: &str, message: &str, all: &[String], now: i64) -> rusqlite::Result<()> {
+        for (i, emoji) in all.iter().enumerate() {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO message_reactions (message_id, session_id, emoji, position, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![message, session, emoji, i as i64, now],
+            )?;
         }
         Ok(())
     }
@@ -597,6 +641,16 @@ mod tests {
     fn record_sent_for_test(s: &Store, a: &AgentSession) {
         s.add_agent_session(a, &FirstPrompt::default()).unwrap();
         s.first_prompt_result(&a.id, None, a.created_at).unwrap();
+    }
+
+    #[test]
+    fn reactions_keep_their_order_per_message() {
+        let s = Store::in_memory().unwrap();
+        s.set_reactions("ses_1", "msg_a", &["🔭".into()], 1).unwrap();
+        s.set_reactions("ses_1", "msg_b", &["🪓".into()], 2).unwrap();
+        s.set_reactions("ses_1", "msg_a", &["🔭".into(), "🧠".into(), "🎉".into()], 3).unwrap();
+        assert_eq!(s.reactions_on("msg_a").unwrap(), ["🔭", "🧠", "🎉"]);
+        assert_eq!(s.reactions().unwrap(), [("msg_a".to_owned(), vec!["🔭".to_owned(), "🧠".into(), "🎉".into()]), ("msg_b".to_owned(), vec!["🪓".to_owned()])]);
     }
 
     #[test]

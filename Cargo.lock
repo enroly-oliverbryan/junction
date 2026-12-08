@@ -2200,6 +2200,7 @@ dependencies = [
  "serde_json",
  "session-view",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]

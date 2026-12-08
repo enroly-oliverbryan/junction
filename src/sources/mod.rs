@@ -14,6 +14,7 @@ pub mod opencode_install;
 pub mod opencode_live;
 pub mod opencode_service;
 pub mod pr_tool;
+pub mod react_tool;
 pub mod self_update;
 pub mod shell_env;
 pub mod skills;
