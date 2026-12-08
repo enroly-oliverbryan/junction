@@ -346,7 +346,7 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     let trigger = trigger.build(k).key("open-update");
     let wide = crate::theme::popover_kit(k, 200.0, 460.0);
-    let button = Popover::new("update")
+    let pop = Popover::new("update")
         .trigger(trigger)
         .title("Junction updates")
         .label("Junction updates")
@@ -354,8 +354,8 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .padding(12.0)
         .child(popover_body(s, k))
         .open(u.open)
-        .on_close(|s: &mut State| s.updates.open = false)
-        .build(&wide, layer);
+        .on_close(|s: &mut State| s.updates.open = false);
+    let button = crate::view::popover(pop, &wide, layer);
     if !quiet || u.open {
         return button;
     }

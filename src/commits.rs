@@ -492,7 +492,7 @@ fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El
 fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El>) -> El {
     let form = s.agents.commits.form.as_ref().filter(|f| f.id == sug.id);
     let pop = Popover::new(format!("commit-pop-{}", sug.id)).trigger(trigger).title("Commit").label("Commit").placement(Placement::TopEnd).open(form.is_some()).on_close(|s: &mut State| s.close_commit());
-    let Some(f) = form else { return pop.build(k, layer) };
+    let Some(f) = form else { return crate::view::popover(pop, k, layer) };
     let c = &k.c;
     let message = TextArea::new(&f.message)
         .label("Commit message")
@@ -531,7 +531,7 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
     body = body.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
     // Wider than a popover's default 320 points, for the message.
     let wide = crate::theme::popover_kit(k, 420.0, 420.0);
-    pop.child(body).build(&wide, layer)
+    crate::view::popover(pop.child(body), &wide, layer)
 }
 
 #[cfg(test)]

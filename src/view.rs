@@ -6,7 +6,7 @@
 use chrono::{Local, TimeZone};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Placement, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
@@ -129,6 +129,21 @@ const CARD_SESSIONS: usize = 2;
 /// Every text button in the app starts here: Outline is the house style.
 pub fn button(label: impl Into<String>) -> Button {
     Button::new(label).variant(ButtonVariant::Outline)
+}
+
+/// Every popover is built here: rune-kit's surface has no press handler of its own, so a press
+/// on its blank space reaches the outside-press scrim under it and closes it. The surface, the
+/// last element `build` pushes, takes those presses and does nothing with them.
+pub fn popover(pop: Popover, k: &Kit, layer: &mut Vec<El>) -> El {
+    let before = layer.len();
+    let trigger = pop.build(k, layer);
+    if layer.len() > before
+        && let Some(surface) = layer.last_mut()
+    {
+        let built = std::mem::replace(surface, el());
+        *surface = built.on_background_press(|_: &mut State| {});
+    }
+    trigger
 }
 
 /// A status colour as `dark` (OKLCH) on dark themes and `light` on light ones, so it reads on

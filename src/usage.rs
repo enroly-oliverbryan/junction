@@ -115,15 +115,15 @@ pub fn popover(s: &State, k: &Kit, layer: &mut Vec<El>) {
     // Wider than a popover's default 320 points: a window's row is T3's three columns.
     let wide = crate::theme::popover_kit(k, 200.0, 480.0);
     // Its trigger is the indicator, drawn in the composer's toolbar under `ANCHOR`.
-    Popover::new("usage")
+    let pop = Popover::new("usage")
         .title("Context")
         .label("Context")
         .placement(Placement::TopEnd)
         .padding(12.0)
         .child(body)
         .open(true)
-        .on_close(|s: &mut State| s.usage.open = false)
-        .build(&wide, layer);
+        .on_close(|s: &mut State| s.usage.open = false);
+    crate::view::popover(pop, &wide, layer);
 }
 
 /// The session's context used, and Compact (`State::compact_session`), off with why while it

@@ -126,3 +126,4 @@ Rune doesn't accept pull requests. Report bugs or missing features as issues on 
 - Keep this file current as the stack and structure change.
 - Reuse existing logic before writing new code.
 - Text buttons use `ButtonVariant::Outline`. Build them with `view::button(..)`, not `Button::new` directly.
+- Build popovers with `view::popover(pop, k, layer)`, not `Popover::build`: it keeps a press on the surface's blank space from closing it.

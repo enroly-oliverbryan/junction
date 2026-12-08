@@ -358,7 +358,7 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
         None => "Open pull request".to_owned(),
     };
     let pop = Popover::new(format!("pr-pop-{}", p.id)).trigger(trigger).title(heading.clone()).label(heading).placement(Placement::TopEnd).open(form.is_some()).on_close(|s: &mut State| s.close_pr_form());
-    let Some(f) = form else { return pop.build(k, layer) };
+    let Some(f) = form else { return crate::view::popover(pop, k, layer) };
     let c = &k.c;
     let title = TextInput::new(&f.title)
         .label("Title")
@@ -427,7 +427,7 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
     let cancel = button("Cancel").disabled(f.opening).on_press(|s: &mut State| s.close_pr_form()).build(k).key("pr-cancel");
     col_ = col_.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
     let wide = crate::theme::popover_kit(k, 480.0, 480.0);
-    pop.child(col_).build(&wide, layer)
+    crate::view::popover(pop.child(col_), &wide, layer)
 }
 
 #[cfg(test)]
