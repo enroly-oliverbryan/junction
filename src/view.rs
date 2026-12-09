@@ -9,7 +9,7 @@ use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
-    CalEvent, Card, Ci, Column, Need, PullRequest, Review, Session, SessionState, Ticket, board, countdown,
+    CalEvent, Card, Ci, Column, Need, PullRequest, Reason, Review, Session, SessionState, Ticket, board, countdown,
     feature_env, feature_env_url, feature_envs, is_done, next_event, on_board, widget_sessions,
 };
 use std::collections::HashSet;
@@ -891,11 +891,11 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     }
 
     let mut meta = row().w_full().center_y().gap(12.0).clip_soft(0.0);
-    if let Some(why) = needs_summary(card) {
+    let prs = card.prs_shown();
+    if let Some(why) = needs_summary(card, &prs[..prs.len().min(ROW_PRS)]) {
         meta = meta.child(text(why).font(k.ty.small_medium).color(red(k)).truncate().shrink().min_w(0.0));
     }
     meta = meta.child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
-    let prs = card.prs_shown();
     for pr in prs.iter().take(ROW_PRS) {
         meta = meta.child(
             row().center_y().gap(6.0).child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(c.text_muted)).child(pr_state(pr, k)),
@@ -992,13 +992,13 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     }
     let outline = (show_others && t.mine).then(|| mine_outline(k));
     let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
-    if let Some(why) = needs_summary(card) {
+    let prs = card.prs_shown();
+    if let Some(why) = needs_summary(card, &prs[..prs.len().min(CARD_PRS)]) {
         body = body.child(text(why).font(k.ty.small_medium).color(red(k)).wrap());
     }
     body = body
         .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(3))
         .child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate());
-    let prs = card.prs_shown();
     if !prs.is_empty() {
         let mut list = col().w_full().gap(4.0).pt(2.0);
         for pr in prs.iter().take(CARD_PRS) {
@@ -1024,12 +1024,17 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
 }
 
 /// "#8994 CI failing, changes requested · #9002 review requested", or None when nothing needs me.
-fn needs_summary(card: &Card) -> Option<String> {
+/// Leaves out what a pull request's line below (`shown`) already says in words (`pr_state`).
+fn needs_summary(card: &Card, shown: &[&PullRequest]) -> Option<String> {
     // Pull request reasons grouped per PR, sessions one each, in the order they came.
     let mut parts: Vec<(String, Vec<String>)> = Vec::new();
     for need in &card.needs {
         match need {
             Need::Pr(pr, reason) => {
+                let stated = matches!(reason, Reason::ChangesRequested | Reason::Conflicts);
+                if stated && shown.iter().any(|s| s.number == pr.number && s.repo == pr.repo) {
+                    continue;
+                }
                 let head = format!("#{}", pr.number);
                 match parts.iter_mut().find(|(h, _)| *h == head) {
                     Some((_, rs)) => rs.push(reason.label().to_lowercase()),
