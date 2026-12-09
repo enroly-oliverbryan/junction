@@ -57,7 +57,7 @@ pub fn view(s: &State, p: &Pal, id: &str) -> Option<El> {
             .child(text(e.clone()).font(EMOJI))
             .role("img")
             .label(format!("Agent reacted {e}"))
-            .transition(pop.clone())
+            .transition(pop)
     });
     // session-view puts the status row `STATUS_GAP` under the bubble; shifted up (paint only,
     // layout keeps its place), the pills straddle the bubble's bottom edge, in from its corner.
