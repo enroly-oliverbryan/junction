@@ -129,9 +129,11 @@ impl State {
         self.agents.commits.list.iter().filter(move |c| c.session == session)
     }
 
-    /// An agent suggested a commit: record it.
+    /// An agent suggested a commit: record it, unless the MCP call already did.
     pub fn got_commit(&mut self, mut c: CommitSuggestion) {
-        if let Some(db) = &self.db {
+        if c.id == 0
+            && let Some(db) = &self.db
+        {
             match db.add_commit(&c) {
                 Ok(id) => c.id = id,
                 Err(e) => crate::log::error(format_args!("saving a commit suggestion: {e}")),
@@ -199,8 +201,20 @@ impl State {
         self.settle_commit(id, CommitState::Dismissed);
     }
 
+    /// The agent retracted `id` (already so in the store): it leaves the tray, unless it's being
+    /// committed, whose outcome settles it.
+    pub fn retracted_commit(&mut self, id: i64) {
+        if !self.agents.commits.form.as_ref().is_some_and(|f| f.id == id && f.committing) {
+            self.forget_commit(id);
+        }
+    }
+
     fn settle_commit(&mut self, id: i64, state: CommitState) {
         self.persist(|db| db.settle_commit(id, &state));
+        self.forget_commit(id);
+    }
+
+    fn forget_commit(&mut self, id: i64) {
         let c = &mut self.agents.commits;
         c.list.retain(|x| x.id != id);
         c.fresh.remove(&id);

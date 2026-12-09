@@ -422,23 +422,19 @@ impl Store {
 
     /// Every pending commit suggestion, oldest first.
     pub fn pending_commits(&self) -> rusqlite::Result<Vec<CommitSuggestion>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, directory, message, files, fingerprint, created_at
-             FROM commit_suggestions WHERE state = 'pending' ORDER BY created_at, id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(CommitSuggestion {
-                id: r.get(0)?,
-                session: r.get(1)?,
-                directory: r.get(2)?,
-                message: r.get(3)?,
-                files: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
-                fingerprint: r.get(5)?,
-                created_at: r.get(6)?,
-                state: CommitState::Pending,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {COMMIT_COLUMNS} FROM commit_suggestions WHERE state = 'pending' ORDER BY created_at, id"))?;
+        let rows = stmt.query_map([], commit_row)?;
         rows.collect()
+    }
+
+    /// Commit suggestion `id`, in whatever state it's in.
+    pub fn commit_suggestion(&self, id: i64) -> rusqlite::Result<Option<CommitSuggestion>> {
+        self.conn.query_row(&format!("SELECT {COMMIT_COLUMNS} FROM commit_suggestions WHERE id = ?1"), [id], commit_row).optional()
+    }
+
+    /// The agent took pending suggestion `id` back; whether it was still pending.
+    pub fn retract_commit(&self, id: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE commit_suggestions SET state = 'retracted' WHERE id = ?1 AND state = 'pending'", [id])? > 0)
     }
 
     /// Records a suggestion; returns its id.
@@ -457,6 +453,7 @@ impl Store {
             CommitState::Pending => ("pending", None),
             CommitState::Committed(sha) => ("committed", Some(sha.as_str())),
             CommitState::Dismissed => ("dismissed", None),
+            CommitState::Retracted => ("retracted", None),
         };
         self.conn.execute("UPDATE commit_suggestions SET state = ?2, sha = ?3 WHERE id = ?1", params![id, name, sha])?;
         Ok(())
@@ -464,24 +461,19 @@ impl Store {
 
     /// Every pending pull request suggestion, oldest first.
     pub fn pending_prs(&self) -> rusqlite::Result<Vec<PrSuggestion>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, directory, title, body, base, number, created_at
-             FROM pr_suggestions WHERE state = 'pending' ORDER BY created_at, id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(PrSuggestion {
-                id: r.get(0)?,
-                session: r.get(1)?,
-                directory: r.get(2)?,
-                title: r.get(3)?,
-                body: r.get(4)?,
-                base: r.get(5)?,
-                number: r.get(6)?,
-                created_at: r.get(7)?,
-                state: PrState::Pending,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {PR_COLUMNS} FROM pr_suggestions WHERE state = 'pending' ORDER BY created_at, id"))?;
+        let rows = stmt.query_map([], pr_row)?;
         rows.collect()
+    }
+
+    /// The session's newest pull request suggestion, in whatever state it's in.
+    pub fn last_pr(&self, session: &str) -> rusqlite::Result<Option<PrSuggestion>> {
+        self.conn.query_row(&format!("SELECT {PR_COLUMNS} FROM pr_suggestions WHERE session_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1"), [session], pr_row).optional()
+    }
+
+    /// The agent took pending suggestion `id` back; whether it was still pending.
+    pub fn retract_pr(&self, id: i64) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("UPDATE pr_suggestions SET state = 'retracted' WHERE id = ?1 AND state = 'pending'", [id])? > 0)
     }
 
     /// Records a suggestion, replacing the session's pending one; returns its id.
@@ -504,6 +496,7 @@ impl Store {
             PrState::Opened(url) => ("opened", Some(url.as_str())),
             PrState::Dismissed => ("dismissed", None),
             PrState::Replaced => ("replaced", None),
+            PrState::Retracted => ("retracted", None),
         };
         self.conn.execute("UPDATE pr_suggestions SET state = ?2, url = ?3 WHERE id = ?1", params![id, name, url])?;
         Ok(())
@@ -518,6 +511,50 @@ impl Store {
             .optional()?
             .unwrap_or_default())
     }
+}
+
+const COMMIT_COLUMNS: &str = "id, session_id, directory, message, files, fingerprint, created_at, state, sha";
+
+fn commit_row(r: &rusqlite::Row) -> rusqlite::Result<CommitSuggestion> {
+    let state = match r.get::<_, String>(7)?.as_str() {
+        "committed" => CommitState::Committed(r.get::<_, Option<String>>(8)?.unwrap_or_default()),
+        "dismissed" => CommitState::Dismissed,
+        "retracted" => CommitState::Retracted,
+        _ => CommitState::Pending,
+    };
+    Ok(CommitSuggestion {
+        id: r.get(0)?,
+        session: r.get(1)?,
+        directory: r.get(2)?,
+        message: r.get(3)?,
+        files: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+        fingerprint: r.get(5)?,
+        created_at: r.get(6)?,
+        state,
+    })
+}
+
+const PR_COLUMNS: &str = "id, session_id, directory, title, body, base, number, created_at, state, url";
+
+fn pr_row(r: &rusqlite::Row) -> rusqlite::Result<PrSuggestion> {
+    let state = match r.get::<_, String>(8)?.as_str() {
+        "opened" => PrState::Opened(r.get::<_, Option<String>>(9)?.unwrap_or_default()),
+        "dismissed" => PrState::Dismissed,
+        "replaced" => PrState::Replaced,
+        "retracted" => PrState::Retracted,
+        _ => PrState::Pending,
+    };
+    Ok(PrSuggestion {
+        id: r.get(0)?,
+        session: r.get(1)?,
+        directory: r.get(2)?,
+        title: r.get(3)?,
+        body: r.get(4)?,
+        base: r.get(5)?,
+        number: r.get(6)?,
+        created_at: r.get(7)?,
+        state,
+    })
 }
 
 #[cfg(test)]
@@ -673,6 +710,11 @@ mod tests {
         s.settle_commit(b, &CommitState::Committed("1a2b3c4".into())).unwrap();
         s.settle_commit(d, &CommitState::Dismissed).unwrap();
         assert_eq!(s.pending_commits().unwrap().iter().map(|x| x.id).collect::<Vec<_>>(), [c.id]);
+        assert_eq!(s.commit_suggestion(b).unwrap().unwrap().state, CommitState::Committed("1a2b3c4".into()));
+        assert!(s.retract_commit(c.id).unwrap());
+        assert!(!s.retract_commit(c.id).unwrap() && !s.retract_commit(b).unwrap(), "only a pending one");
+        assert!(s.pending_commits().unwrap().is_empty());
+        assert_eq!(s.commit_suggestion(999).unwrap(), None);
     }
 
     #[test]

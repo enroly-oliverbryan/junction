@@ -1,6 +1,6 @@
 //! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
 //! taken from the watched families only: `suggest_commit` (`commit_tool`), `suggest_pr`
-//! (`pr_tool`), `session_context` (`context_tool`), `tell_master` (`tell_master_tool`) and,
+//! (`pr_tool`), `retract_suggestion` (`retract_tool`), `session_context` (`context_tool`), `tell_master` (`tell_master_tool`) and,
 //! while reactions are on, `react` (`react_tool`) everywhere but the master's folder, and
 //! `install_build` (`self_update`) in a Junction
 //! checkout. The master's folder has the master's tools (`master_tool`) and nothing else.
@@ -17,7 +17,7 @@ use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, 
 use super::{LiveCommand, LiveEvent, Msg, Runner};
 use crate::master::busy;
 use crate::settings::Settings;
-use crate::sources::{commit_tool, context_tool, master_tool, pr_tool, react_tool, self_update, tell_master_tool};
+use crate::sources::{commit_tool, context_tool, master_tool, pr_tool, react_tool, retract_tool, self_update, tell_master_tool};
 use crate::store::Store;
 
 /// The tools served on `dir`, and the MCP's instructions there; `react` while `reactions` are on.
@@ -32,10 +32,10 @@ fn tools_in(dir: &str, master: &Path, reactions: bool) -> (Vec<McpTool>, String)
     }
     let mut tools = commit_tool::tools();
     tools.push(pr_tool::tool());
+    tools.push(retract_tool::tool());
     tools.push(context_tool::tool());
     tools.push(tell_master_tool::tool());
-    let mut instructions =
-        format!("{}\n\n{}\n\n{}\n\n{}", commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS, tell_master_tool::INSTRUCTIONS);
+    let mut instructions = [commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, retract_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS, tell_master_tool::INSTRUCTIONS].join("\n\n");
     if reactions {
         tools.push(react_tool::tool());
         instructions = format!("{instructions}\n\n{}", react_tool::INSTRUCTIONS);
@@ -101,13 +101,14 @@ impl Runner {
 
     /// A `junction` MCP call from a watched family (a subagent's counts as its root's), answered
     /// on its own thread: `suggest_commit` is checked against git there, `suggest_pr` against
-    /// git and the session's pull requests, `session_context` reads the store, git and Jira
+    /// git and the session's pull requests, both stored there, `retract_suggestion` settles
+    /// them in the store and tells the UI, `session_context` reads the store, git and Jira
     /// there, `install_build` asks the UI for a build, `tell_master` passes the message to the UI
     /// for the next digest, and the master's tools are answered by `master_tool`, for the
     /// recorded master only, wherever they're called from.
     pub(super) fn call(&mut self, call: McpCall) {
         let master = master_tool::NAMES.contains(&call.name.as_str());
-        if !master && ![commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, self_update::TOOL, tell_master_tool::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
+        if !master && ![commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, self_update::TOOL, tell_master_tool::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
@@ -158,6 +159,7 @@ impl Runner {
                 self_update::TOOL => self_update::NOT_JUNCTION,
                 context_tool::TOOL => context_tool::NOT_JUNCTION,
                 pr_tool::TOOL => pr_tool::NOT_JUNCTION,
+                retract_tool::TOOL => retract_tool::NOT_JUNCTION,
                 _ => commit_tool::NOT_JUNCTION,
             };
             let Some(root) = root else { return call.respond(McpResult::error(not_junction)) };
@@ -176,10 +178,29 @@ impl Runner {
                 let _ = tx.send(Msg::Build { session: root, directory });
                 return;
             }
+            if call.name == retract_tool::TOOL {
+                return match store(&reads).and_then(|s| retract_tool::retract(&s, &root, &call.arguments)) {
+                    Ok(r) => {
+                        call.respond(McpResult::text(r.reply));
+                        if !r.commits.is_empty() || r.pr.is_some() {
+                            let _ = tx.send(Msg::Emit(LiveEvent::Retracted { commits: r.commits, pr: r.pr }));
+                        }
+                    }
+                    Err(e) => call.respond(McpResult::error(e)),
+                };
+            }
+            // Suggestions are stored here, so the reply has the id `retract_suggestion` takes;
+            // without the store on disk, the UI records them.
             if call.name == pr_tool::TOOL {
                 let prs = context_tool::open_prs(&reads, &root, &call.directory);
                 return match pr_tool::suggest(&call.directory, &root, &call.arguments, &prs, chrono::Utc::now().timestamp()) {
-                    Ok(p) => {
+                    Ok(mut p) => {
+                        if let Ok(s) = store(&reads) {
+                            p.id = s.add_pr(&p).unwrap_or_else(|e| {
+                                crate::log::error(format_args!("saving a pull request suggestion: {e}"));
+                                0
+                            });
+                        }
                         call.respond(McpResult::text(pr_tool::reply(&p)));
                         let _ = tx.send(Msg::Pr(p));
                     }
@@ -187,7 +208,13 @@ impl Runner {
                 };
             }
             match commit_tool::suggest(&call.directory, &root, &call.arguments, chrono::Utc::now().timestamp()) {
-                Ok(c) => {
+                Ok(mut c) => {
+                    if let Ok(s) = store(&reads) {
+                        c.id = s.add_commit(&c).unwrap_or_else(|e| {
+                            crate::log::error(format_args!("saving a commit suggestion: {e}"));
+                            0
+                        });
+                    }
                     call.respond(McpResult::text(commit_tool::reply(&c)));
                     let _ = tx.send(Msg::Commit(c));
                 }
@@ -233,11 +260,11 @@ mod tests {
     #[test]
     fn install_build_is_served_in_a_junction_checkout_only() {
         let here = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(names(here), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL, self_update::TOOL]);
+        assert_eq!(names(here), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL, self_update::TOOL]);
         assert!(tools_in(here, Path::new(MASTER), false).1.contains("install_build"));
-        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL]);
+        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, tell_master_tool::TOOL]);
         let instructions = tools_in("/Users/sam/work/lumen", Path::new(MASTER), false).1;
-        assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("tell_master"));
+        assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("retract_suggestion") && instructions.contains("tell_master"));
     }
 
     #[test]

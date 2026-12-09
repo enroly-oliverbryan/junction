@@ -465,6 +465,14 @@ impl State {
                 self.master_heard(&p.session, crate::master::digest::Happened::Pr(p.title.clone()));
                 self.got_pr(p);
             }
+            LiveEvent::Retracted { commits, pr } => {
+                for id in commits {
+                    self.retracted_commit(id);
+                }
+                if let Some(id) = pr {
+                    self.retracted_pr(id);
+                }
+            }
             LiveEvent::SyntheticSent { id, result } => self.master_sent(&id, result),
             LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),

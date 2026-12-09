@@ -154,7 +154,7 @@ pub fn render(c: &Context) -> String {
         let _ = writeln!(o, "- Commit suggestions waiting on the user:");
         for cs in &c.commits {
             let subject = cs.message.lines().next().unwrap_or_default();
-            let _ = writeln!(o, "  - \"{subject}\": {}", cs.files.join(", "));
+            let _ = writeln!(o, "  - id {}, \"{subject}\": {}", cs.id, cs.files.join(", "));
         }
     }
     if let Some(p) = &c.pr_suggestion {
@@ -380,7 +380,7 @@ mod tests {
             "- Ticket: LUM-1",
             "- Branch: lum-1",
             "- Unpushed commits: 2",
-            "\"Add the button\": src/a.rs",
+            "id 1, \"Add the button\": src/a.rs",
             "- Pull request suggestion waiting on the user: \"Copy button\" (an update to #7)",
             "# Ticket LUM-1: Copy button",
             "- Parent: LUM-0: Polish",

@@ -200,6 +200,8 @@ pub enum CommitState {
     /// Committed from Junction, as this short hash.
     Committed(String),
     Dismissed,
+    /// The agent took it back (`retract_suggestion`).
+    Retracted,
 }
 
 /// A pull request an agent in one of Junction's sessions suggested (`pr_suggest.rs`): one to
@@ -231,6 +233,8 @@ pub enum PrState {
     Dismissed,
     /// A newer suggestion from the same session took its place.
     Replaced,
+    /// The agent took it back (`retract_suggestion`).
+    Retracted,
 }
 
 /// Something on a ticket waiting for me.

@@ -166,6 +166,9 @@ pub enum LiveEvent {
     CommitSuggested(CommitSuggestion),
     /// An agent suggested a pull request (`suggest_pr`), for the UI to record.
     PrSuggested(PrSuggestion),
+    /// An agent took back suggestions (`retract_suggestion`, already settled in the store):
+    /// commit suggestions by id, and a pull request suggestion's id.
+    Retracted { commits: Vec<i64>, pr: Option<i64> },
     /// An agent in a Junction checkout asked for it to be built as an update (`install_build`).
     /// `session` is the watched root it belongs to.
     BuildRequested { session: String, directory: String },
@@ -1291,7 +1294,7 @@ mod tests {
                     }
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
-                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::BuildRequested { .. }) | Err(_) => {}
+                    Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
                     Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
                 }

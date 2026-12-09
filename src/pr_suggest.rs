@@ -69,9 +69,12 @@ impl State {
         self.agents.prs.list.iter().find(|p| p.session == session)
     }
 
-    /// An agent suggested a pull request: record it in place of the session's pending one.
+    /// An agent suggested a pull request: record it in place of the session's pending one,
+    /// unless the MCP call already did.
     pub fn got_pr(&mut self, mut p: PrSuggestion) {
-        if let Some(db) = &self.db {
+        if p.id == 0
+            && let Some(db) = &self.db
+        {
             match db.add_pr(&p) {
                 Ok(id) => p.id = id,
                 Err(e) => crate::log::error(format_args!("saving a pull request suggestion: {e}")),
@@ -96,8 +99,20 @@ impl State {
         self.settle_pr(id, PrState::Dismissed);
     }
 
+    /// The agent retracted `id` (already so in the store): it leaves the tray, unless it's being
+    /// opened, whose outcome settles it.
+    pub fn retracted_pr(&mut self, id: i64) {
+        if !self.agents.prs.form.as_ref().is_some_and(|f| f.id == id && f.opening) {
+            self.forget_pr(id);
+        }
+    }
+
     fn settle_pr(&mut self, id: i64, state: PrState) {
         self.persist(|db| db.settle_pr(id, &state));
+        self.forget_pr(id);
+    }
+
+    fn forget_pr(&mut self, id: i64) {
         let prs = &mut self.agents.prs;
         prs.list.retain(|x| x.id != id);
         if prs.form.as_ref().is_some_and(|f| f.id == id) {

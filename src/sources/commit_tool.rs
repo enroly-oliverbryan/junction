@@ -7,7 +7,8 @@
 //! `tools.junction.suggest_commit`). `live_commit_tool` checks a model can quote it unprompted.
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
-//! goes after `BRIEFING`, `pr_tool`'s line on `suggest_pr`, `tell_master_tool`'s on
+//! goes after `BRIEFING`, `pr_tool`'s line on `suggest_pr`, `retract_tool`'s on
+//! `retract_suggestion`, `tell_master_tool`'s on
 //! `tell_master` and, while reactions are on, `react_tool`'s on `react`, in a Junction checkout followed by `BUILD_BRIEFING` on `self_update`'s
 //! `install_build` (`send_briefing`). It goes as a synthetic message of its own, not in the
 //! prompt's text: OpenCode titles a session from its first user message, which synthetic ones
@@ -22,6 +23,7 @@ use serde_json::{Value, json};
 
 use super::pr_tool::BRIEFING as PR_BRIEFING;
 use super::react_tool::BRIEFING as REACT_BRIEFING;
+use super::retract_tool::BRIEFING as RETRACT_BRIEFING;
 use super::tell_master_tool::BRIEFING as MASTER_BRIEFING;
 use super::{git, self_update};
 use crate::model::{CommitState, CommitSuggestion};
@@ -70,7 +72,7 @@ const BRIEFING_END: &str = "\n\n---\n\n";
 fn briefing(dir: &Path, reactions: bool) -> String {
     let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
     let react = if reactions { REACT_BRIEFING } else { "" };
-    format!("{BRIEFING}{PR_BRIEFING}{MASTER_BRIEFING}{react}{build}")
+    format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{MASTER_BRIEFING}{react}{build}")
 }
 
 /// The briefing's synthetic message, sent ahead of the first prompt `prompt_id`. Its id comes
@@ -99,6 +101,7 @@ pub fn unbriefed(text: &str) -> &str {
         if let Some(rest) = text.strip_prefix(briefing) {
             // Briefings from before `suggest_pr` or `tell_master` lack their lines.
             let rest = rest.strip_prefix(PR_BRIEFING).unwrap_or(rest);
+            let rest = rest.strip_prefix(RETRACT_BRIEFING).unwrap_or(rest);
             let rest = rest.strip_prefix(MASTER_BRIEFING).unwrap_or(rest);
             let rest = rest.strip_prefix(BUILD_BRIEFING).unwrap_or(rest);
             return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
@@ -161,11 +164,13 @@ pub fn suggest(directory: &str, session: &str, args: &Value, now: i64) -> Result
     Ok(CommitSuggestion { id: 0, session: session.to_owned(), directory: directory.to_owned(), message, files: changed, fingerprint: git::fingerprint(&diff), created_at: now, state: CommitState::Pending })
 }
 
-/// What the agent is told once it's suggested.
+/// What the agent is told once it's suggested: with its id once stored, for
+/// `retract_suggestion`.
 pub fn reply(c: &CommitSuggestion) -> String {
     let n = c.files.len();
+    let id = if c.id > 0 { format!(" (suggestion id {}, for `retract_suggestion` if these files change before the user commits)", c.id) } else { String::new() };
     format!(
-        "Suggested to the user: a commit of {n} file{} ({}). They review it in Junction and commit it themselves. Don't commit these changes; suggest the next group or carry on.",
+        "Suggested to the user{id}: a commit of {n} file{} ({}). They review it in Junction and commit it themselves. Don't commit these changes; suggest the next group or carry on.",
         if n == 1 { "" } else { "s" },
         c.files.join(", ")
     )
@@ -206,6 +211,7 @@ pub(crate) mod tests {
         assert!(p.starts_with("## Committing in Junction"), "{p}");
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
         assert!(p.contains("tools.junction.suggest_pr"), "{p}");
+        assert!(p.contains("tools.junction.retract_suggestion"), "{p}");
         assert!(p.contains("tools.junction.tell_master") && p.contains("blocked"), "{p}");
         assert!(!p.contains("install_build"), "only a Junction checkout builds: {p}");
     }
@@ -251,6 +257,8 @@ pub(crate) mod tests {
         assert_eq!((c.session.as_str(), c.created_at, c.state.clone()), ("ses_1", 5, CommitState::Pending));
         assert_eq!(git::freshness(&r.0, &c.files, &c.fingerprint), Ok(git::Freshness::Same));
         assert!(reply(&c).contains("2 files (a.txt, src/new.rs)"));
+        assert!(!reply(&c).contains("suggestion id"), "unstored: no id");
+        assert!(reply(&CommitSuggestion { id: 12, ..c.clone() }).contains("suggestion id 12"));
 
         let e = suggest(dir, "ses_1", &json!({"message": "Change b", "files": ["a.txt", "b.txt", "nope.txt"]}), 5).unwrap_err();
         assert!(e.contains("b.txt, nope.txt"), "{e}");
