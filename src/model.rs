@@ -419,10 +419,11 @@ pub fn needs_me(pr: &PullRequest) -> Vec<Reason> {
 /// The repo whose `feature/<name>` branches deploy feature envs.
 pub(crate) const FEATURE_ENV_REPO: &str = "enroly/cas-shield";
 
-/// The feature env an open pull request's branch deploys to: cas-shield's
-/// `.github/scripts/feature-env-name.js` for `feature/` branches. Merged ones are torn down.
+/// The feature env a pull request's branch deploys to: cas-shield's
+/// `.github/scripts/feature-env-name.js` for `feature/` branches. Kept once merged, so the
+/// ticket still says where it was tested.
 pub fn feature_env(pr: &PullRequest) -> Option<String> {
-    if pr.merged || pr.repo != FEATURE_ENV_REPO {
+    if pr.repo != FEATURE_ENV_REPO {
         return None;
     }
     let rest = pr.branch.strip_prefix("feature/")?;
@@ -820,7 +821,7 @@ mod tests {
         assert_eq!(feature_env(&with("feature/")), None);
         let mut merged = with("feature/oliver4");
         merged.merged = true;
-        assert_eq!(feature_env(&merged), None, "merged envs are torn down");
+        assert_eq!(feature_env(&merged).as_deref(), Some("oliver4"), "merged pull requests keep their env");
         let mut other_repo = with("feature/oliver4");
         other_repo.repo = "enroly/email-generator".into();
         assert_eq!(feature_env(&other_repo), None);
