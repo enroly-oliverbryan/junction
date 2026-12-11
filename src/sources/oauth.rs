@@ -106,7 +106,8 @@ mod keychain {
 
     pub fn delete(service: &str) -> Result<(), Error> {
         if !crate::live() {
-            return Ok(memory().delete(service).map_err(|e| e.to_string())?);
+            memory().delete(service).map_err(|e| e.to_string())?;
+            return Ok(());
         }
         delete_item(service)
     }

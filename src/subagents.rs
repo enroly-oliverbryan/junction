@@ -52,16 +52,16 @@ impl SubagentsHost for State {
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let live = &self.agents.live;
         let info = live.info(id)?;
-        let m = if info.model.id.is_empty() {
-            live.transcript_of(id)?.messages.iter().rev().find_map(|m| match m {
+        let m = match info.model.clone().filter(|m| !m.id.is_empty()) {
+            Some(m) => m,
+            None => live.transcript_of(id)?.messages.iter().rev().find_map(|m| match m {
                 Message::Assistant(a) => a.model.as_ref().filter(|m| !m.id.is_empty()).cloned(),
                 _ => None,
-            })?
-        } else {
-            info.model.clone()
+            })?,
         };
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
-        Some(SubagentModel { provider: live.pickers.provider_label(&m), name: live.pickers.model_name(&m), variant })
+        let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
+        Some(SubagentModel { provider: live.pickers.provider_label(&m), provider_icon, name: live.pickers.model_name(&m), variant })
     }
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.agents.live.knobs
@@ -98,12 +98,12 @@ impl SubagentsHost for State {
 pub fn open(s: &mut State, parent: &str, child: &str, title: &str, agent: &str) {
     let live = &mut s.agents.live;
     if live.info(child).is_none() {
-        let directory = live.info(parent).map(|i| i.directory.clone()).unwrap_or_default();
+        let directory = live.info(parent).map(|i| i.directory.share()).unwrap_or_default();
         live.family.push(SessionInfo {
-            id: child.to_owned(),
-            parent: Some(parent.to_owned()),
-            title: title.to_owned(),
-            agent: agent.to_owned(),
+            id: child.into(),
+            parent: parent.into(),
+            title: title.into(),
+            agent: opencode_kit::model::intern_agent_opt(agent),
             directory,
             ..Default::default()
         });
@@ -219,7 +219,7 @@ pub fn overlays(s: &State, p: &Pal) -> Vec<El> {
         .w_full()
         .h_full()
         .transition(rune::Transition::none())
-        .on_background_press_tx(|s: &mut State, tx: &mut Tx| {
+        .on_background_press(|s: &mut State, tx: &mut Tx| {
             tx.instant();
             shells::set_open(s, false);
         });
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(s.agents.live.shown(), Some("ses_c1"));
         assert_eq!(TimelineHost::active_session_id(&s), Some("ses_c1"));
         assert!(s.agents.live.transcript.is_none(), "the subagent's transcript is read in place of its parent's");
-        assert!(reply::status_line(&s, session_view::palette::pal(true), "ses_c1").is_some(), "its status bar shows");
+        assert!(reply::status_line(&s, &session_view::palette::pal(true), "ses_c1").is_some(), "its status bar shows");
         assert!(crate::chat::on_key(&mut s, &esc(), &mut tx));
         assert_eq!(s.agents.live.shown(), Some("ses_2"), "Escape is Main session");
         assert!(!crate::chat::on_key(&mut s, &esc(), &mut tx), "on the parent's page Escape goes on");
@@ -310,7 +310,7 @@ mod tests {
         let s = state();
         assert_eq!(subagents::counts(&s, "ses_2"), (1, 0, 0), "the explorer runs, the reviewer is done");
         assert_eq!(awaited(&s, "ses_2"), 1);
-        assert!(capsule(&s, session_view::palette::pal(true), "ses_2").is_some());
+        assert!(capsule(&s, &session_view::palette::pal(true), "ses_2").is_some());
     }
 
     #[test]

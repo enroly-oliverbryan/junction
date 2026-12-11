@@ -38,7 +38,7 @@ pub struct Fresh {
 pub fn context_tokens(messages: &[Message]) -> Option<u64> {
     messages.iter().rev().find_map(|m| match m {
         Message::Compaction(_) => Some(0),
-        Message::Assistant(a) => a.tokens.as_ref().map(|t| t.context()),
+        Message::Assistant(a) => a.tokens().map(|t| t.context()),
         _ => None,
     })
 }
@@ -268,7 +268,11 @@ mod tests {
     use crate::sources::opencode_live::LiveEvent;
 
     fn step_tokens(context: u64) -> Message {
-        Message::Assistant(Assistant { id: "msg_a".into(), tokens: Some(Tokens { input: context - 10, output: 4, reasoning: 2, cache_read: 3, cache_write: 1 }), ..Default::default() })
+        {
+        let mut a = Assistant { id: "msg_a".into(), ..Default::default() };
+        a.set_tokens(Some(Tokens { input: context - 10, output: 4, reasoning: 2, cache_read: 3, cache_write: 1 }));
+        Message::Assistant(a)
+    }
     }
 
     #[test]

@@ -6,6 +6,31 @@ use crate::settings::{self, Settings};
 use crate::setup::Form;
 use crate::*;
 
+/// A tool call for fixtures.
+fn tool_part(id: &str, name: &str, status: opencode_kit::model::ToolStatus, input: serde_json::Value, metadata: serde_json::Value) -> opencode_kit::model::Part {
+    let payload = opencode_kit::model::ToolPayload::new(name, input, metadata);
+    opencode_kit::model::Part::tool(id, name, status, Vec::new(), payload)
+}
+
+/// A tool call whose row's title reads `title`: OpenCode titles a call from its input.
+fn titled_tool(id: &str, name: &str, status: opencode_kit::model::ToolStatus, title: &str) -> opencode_kit::model::Part {
+    let input = match name {
+        "bash" | "shell" | "task" => serde_json::json!({"description": title}),
+        "read" | "write" | "edit" => serde_json::json!({"filePath": title}),
+        "grep" | "glob" => serde_json::json!({"pattern": title}),
+        _ if title.is_empty() => serde_json::json!({}),
+        _ => serde_json::json!({"key": title}),
+    };
+    tool_part(id, name, status, input, serde_json::Value::Null)
+}
+
+/// Drops a reply's last part.
+fn pop_part(a: &mut opencode_kit::model::Assistant) {
+    let mut parts = a.parts.to_vec();
+    parts.pop();
+    a.parts = parts.into();
+}
+
 /// A scene: the name `--scene` takes, and what it sets up.
 type Scene = (&'static str, fn(&mut State));
 
@@ -131,20 +156,12 @@ pub(crate) fn scene_master_chat(s: &mut State) {
     s.open_master();
     let notice = |id: &str, text: &str| Message::Notice(Notice { id: id.into(), kind: NoticeKind::Text(text.into()) });
     let done = Some(view::FIXTURE_NOW * 1000);
-    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts, completed: done, ..Assistant::default() });
-    let tool = |id: &str, name: &str, title: &str| Part::Tool {
-        id: id.into(),
-        name: name.into(),
-        status: ToolStatus::Completed,
-        title: title.into(),
-        input: serde_json::Value::Null,
-        files: vec![],
-        metadata: serde_json::Value::Null,
-    };
+    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts: parts.into(), completed: done.into(), ..Assistant::default() });
+    let tool = |id: &str, name: &str, title: &str| titled_tool(id, name, ToolStatus::Completed, title);
     let text = |t: &str| Part::Text { text: t.into() };
-    s.agents.live.transcript = Some(opencode_kit::model::Transcript {
-        session: "ses_master".into(),
-        messages: vec![
+    s.agents.live.transcript = Some(sources::opencode_live::transcript(
+        "ses_master",
+        vec![
             notice("msg_d1", "While you were away: LUM-880 CI failing, LUM-268 approved, and 2 more"),
             reply(
                 "msg_r1",
@@ -156,11 +173,11 @@ pub(crate) fn scene_master_chat(s: &mut State) {
             ),
             notice("msg_d2", "LUM-101 merged, LUM-101 session finished"),
             // A quiet turn (`master::quiet`): hidden.
-            reply("msg_r2", vec![Part::Reasoning { text: "Routine.".into(), started: 0, completed: Some(1) }, text(crate::master::quiet::MARKER)]),
+            reply("msg_r2", vec![Part::Reasoning { text: "Routine.".into(), started: 0, completed: Some(1).into() }, text(crate::master::quiet::MARKER)]),
             Message::User { id: "msg_u1".into(), text: "Anything still open from this morning?".into() },
             reply("msg_r3", vec![text("One thing: LUM-880's CI. Its session has the failure queued and picks it up once you answer its question about multi-room totals.")]),
         ],
-    });
+    ));
     if let Some(t) = s.agents.live.transcript.as_mut() {
         crate::master::quiet::hide(t);
     }
@@ -533,7 +550,7 @@ pub(crate) fn scene_new_session(s: &mut State) {
     if let Some(d) = &mut s.agents.dialog {
         d.notes = rune::TextEdit::new("Add a copy-link button beside each feature env's Open button.");
         d.files.push(opencode_kit::model::Attachment { mime: "image/png".into(), name: "pasted-image-1.png".into(), bytes: vec![0x89, b'P', b'N', b'G'].into(), media: None });
-        d.paths.push(opencode_kit::client::PathAttachment { name: "envs.md".into(), mime: "text/plain".into(), path: "/Users/sam/work/lumen/docs/envs.md".into() });
+        d.paths.push(opencode_kit::client::PathAttachment { name: "envs.md".into(), mime: "text/plain".into(), path: "/Users/sam/work/lumen/docs/envs.md".into(), mentions: Vec::new() });
     }
 }
 
@@ -644,19 +661,11 @@ pub(crate) fn scene_agents(s: &mut State) {
 /// A transcript part way through planning, for scenes.
 pub(crate) fn transcript_fixture(session: &str) -> opencode_kit::model::Transcript {
     use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
-    let tool = |id: &str, name: &str, status: ToolStatus, title: &str| Part::Tool {
-        id: id.into(),
-        name: name.into(),
-        status,
-        title: title.into(),
-        input: serde_json::Value::Null,
-        files: vec![],
-        metadata: serde_json::Value::Null,
-    };
-    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts, ..Assistant::default() });
-    opencode_kit::model::Transcript {
-        session: session.into(),
-        messages: vec![
+    let tool = titled_tool;
+    let reply = |id: &str, parts: Vec<Part>| Message::Assistant(Assistant { id: id.into(), parts: parts.into(), ..Assistant::default() });
+    sources::opencode_live::transcript(
+        session,
+        vec![
             Message::User { id: "msg_1".into(), text: "Read the Jira ticket LUM-268 and this codebase, and come up with a plan.".into() },
             reply(
                 "msg_2",
@@ -672,7 +681,7 @@ pub(crate) fn transcript_fixture(session: &str) -> opencode_kit::model::Transcri
                 ],
             ),
         ],
-    }
+    )
 }
 
 /// LUM-268's agent waiting on approval to run tests, its transcript in focus; another
@@ -704,8 +713,8 @@ pub(crate) fn scene_agent_live(s: &mut State) {
     let mut t = transcript_fixture("ses_2");
     // Its last step's usage, for the composer's context indicator: 61.4K of GPT-6.2 Sol's 400K.
     if let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get_mut(1) {
-        a.tokens = Some(opencode_kit::model::Tokens { input: 1_204, cache_read: 58_880, output: 1_310, ..Default::default() });
-        a.model = s.agents.live.sessions[0].model.clone();
+        a.set_tokens(Some(opencode_kit::model::Tokens { input: 1_204, cache_read: 58_880, output: 1_310, ..Default::default() }));
+        a.model = s.agents.live.sessions[0].model.clone().map(opencode_kit::model::intern_model);
     }
     s.agents.live.transcript = Some(t);
 }
@@ -721,6 +730,7 @@ pub(crate) fn scene_agent_chat(s: &mut State) {
         name: "bulk-apply-menu.ts".into(),
         mime: "text/plain".into(),
         path: "/Users/sam/work/lumen/packages/tags/src/bulk-apply-menu.ts".into(),
+        mentions: Vec::new(),
     });
 }
 
@@ -737,18 +747,13 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
     scene_agent_chat(s);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
-    let task = |id: &str, child: &str, agent: &str, about: &str, status: ToolStatus| Part::Tool {
-        id: id.into(),
-        name: "task".into(),
-        metadata: serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }}),
-        status,
-        title: about.into(),
-        input: serde_json::json!({"description": about, "subagent_type": agent, "prompt": about}),
-        files: vec![],
+    let task = |id: &str, child: &str, agent: &str, about: &str, status: ToolStatus| {
+        let metadata = serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }});
+        tool_part(id, "task", status, serde_json::json!({"description": about, "subagent_type": agent, "prompt": about}), metadata)
     };
     let t = s.agents.live.transcript.as_mut().expect("the chat's transcript");
     if let Some(Message::Assistant(a)) = t.messages.get_mut(1) {
-        a.parts.pop();
+        pop_part(a);
         a.parts.push(Part::Text { text: "Two things to check before changing the query: who else calls it, and how archiving is tested.".into() });
         a.parts.push(task("t5", "ses_c1", "explore", "Find every caller of TagService.list", ToolStatus::Running));
         a.parts.push(task("t6", "ses_c2", "reviewer", "Review the archived-tag tests", ToolStatus::Completed));
@@ -758,14 +763,14 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
     let dir = "/Users/sam/.local/share/opencode/worktree/brave-otter";
     let info = |id: &str, parent: Option<&str>, agent: &str, title: &str, created: i64, outcome: Option<&str>| SessionInfo {
         id: id.into(),
-        parent: parent.map(String::from),
+        parent: parent.into(),
         directory: dir.into(),
-        agent: agent.into(),
+        agent: opencode_kit::model::intern_agent_opt(agent),
         title: title.into(),
         created,
-        idle: outcome.map(|_| created + 48_000),
-        outcome: outcome.map(String::from),
-        model: opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() },
+        idle: outcome.map(|_| created + 48_000).into(),
+        outcome: opencode_kit::model::SessionOutcome::parse(outcome).0,
+        model: Some(opencode_kit::model::intern_model(opencode_kit::model::ModelRef { provider: "openai".into(), id: "gpt-6.2-sol".into(), variant: String::new() })),
         ..Default::default()
     };
     s.agents.live.family = vec![
@@ -788,18 +793,10 @@ pub(crate) fn scene_agent_subagent(s: &mut State) {
     use opencode_kit::model::{Assistant, Message, Part, ToolStatus};
     scene_agent_subagents(s);
     crate::subagents::show(s, "ses_c1");
-    let tool = |id: &str, name: &str, status: ToolStatus, title: &str| Part::Tool {
-        id: id.into(),
-        name: name.into(),
-        status,
-        title: title.into(),
-        input: serde_json::Value::Null,
-        files: vec![],
-        metadata: serde_json::Value::Null,
-    };
-    s.agents.live.transcript = Some(opencode_kit::model::Transcript {
-        session: "ses_c1".into(),
-        messages: vec![
+    let tool = titled_tool;
+    s.agents.live.transcript = Some(sources::opencode_live::transcript(
+        "ses_c1",
+        vec![
             Message::User { id: "msg_c1".into(), text: "Find every caller of TagService.list and say which pass includeArchived.".into() },
             Message::Assistant(Assistant {
                 id: "msg_c2".into(),
@@ -808,11 +805,12 @@ pub(crate) fn scene_agent_subagent(s: &mut State) {
                     Part::Text { text: "Four callers. The catalog page and the export job want archived tags; the bulk-apply menu and the tag picker don't.".into() },
                     tool("c2", "read", ToolStatus::Completed, "packages/tags/src/tag-picker.ts"),
                     tool("c3", "read", ToolStatus::Running, "packages/exports/src/tag-export.ts"),
-                ],
+                ]
+                .into(),
                 ..Assistant::default()
             }),
         ],
-    });
+    ));
 }
 
 /// The agent's run finished with three suggested commits: one as suggested, one whose files
@@ -845,18 +843,16 @@ pub(crate) fn scene_agent_commits(s: &mut State) {
         .iter()
         .map(|c| serde_json::json!({"tool": "junction.suggest_commit", "status": "completed", "input": {"message": c.message, "files": c.files}}))
         .collect();
-    let execute = opencode_kit::model::Part::Tool {
-        id: "t9".into(),
-        name: "execute".into(),
-        status: opencode_kit::model::ToolStatus::Completed,
-        title: String::new(),
-        input: serde_json::json!({"code": "await tools.junction.suggest_commit({ ... })"}),
-        files: vec![],
-        metadata: serde_json::json!({"toolCalls": calls}),
-    };
+    let execute = tool_part(
+        "t9",
+        "execute",
+        opencode_kit::model::ToolStatus::Completed,
+        serde_json::json!({"code": "await tools.junction.suggest_commit({ ... })"}),
+        serde_json::json!({"toolCalls": calls}),
+    );
     let summary = opencode_kit::model::Part::Text { text: "The change is in. I've suggested it as three commits for you to review.".into() };
     if let Some(t) = &mut s.agents.live.transcript {
-        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary], ..Default::default() }));
+        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
     use sources::git::Freshness;
     s.agents.commits.fresh.insert(2, Ok(Freshness::Changed));
@@ -892,18 +888,16 @@ pub(crate) fn scene_agent_pr(s: &mut State) {
         state: model::PrState::Pending,
     });
     let call = serde_json::json!({"tool": "junction.suggest_pr", "status": "completed", "input": {"title": "LUM-268: Hide archived tags from the bulk-apply menu", "body": body, "base": "main"}});
-    let execute = opencode_kit::model::Part::Tool {
-        id: "t9".into(),
-        name: "execute".into(),
-        status: opencode_kit::model::ToolStatus::Completed,
-        title: String::new(),
-        input: serde_json::json!({"code": "await tools.junction.suggest_pr({ ... })"}),
-        files: vec![],
-        metadata: serde_json::json!({"toolCalls": [call]}),
-    };
+    let execute = tool_part(
+        "t9",
+        "execute",
+        opencode_kit::model::ToolStatus::Completed,
+        serde_json::json!({"code": "await tools.junction.suggest_pr({ ... })"}),
+        serde_json::json!({"toolCalls": [call]}),
+    );
     let summary = opencode_kit::model::Part::Text { text: "Both commits are in. I've suggested the pull request for you to open.".into() };
     if let Some(t) = &mut s.agents.live.transcript {
-        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary], ..Default::default() }));
+        t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
     s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Test that archived tags stay out of the bulk-apply menu".into(), std::time::Instant::now()));
 }
@@ -944,7 +938,7 @@ pub(crate) fn scene_agent_suggestion(s: &mut State) {
 
 /// The running agent's plan: its pill over the composer, its list open.
 pub(crate) fn scene_agent_todos(s: &mut State) {
-    use opencode_kit::model::{Message, Part, ToolStatus};
+    use opencode_kit::model::{Message, ToolStatus};
     scene_agent_chat(s);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
@@ -958,7 +952,9 @@ pub(crate) fn scene_agent_todos(s: &mut State) {
     if let Some(t) = s.agents.live.transcript.as_mut()
         && let Some(Message::Assistant(a)) = t.messages.last_mut()
     {
-        a.parts.insert(0, Part::Tool { id: "todo1".into(), name: "todowrite".into(), status: ToolStatus::Completed, title: String::new(), input: plan, files: vec![], metadata: serde_json::Value::Null });
+        let mut parts = a.parts.to_vec();
+        parts.insert(0, tool_part("todo1", "todowrite", ToolStatus::Completed, plan, serde_json::Value::Null));
+        a.parts = parts.into();
     }
     s.agents.live.transcript_version += 1;
     s.agents.live.todo_open = true;
@@ -975,14 +971,14 @@ pub(crate) fn scene_agent_two_prompts(s: &mut State) {
     s.agents.live.paths.clear();
     if let Some(t) = s.agents.live.transcript.as_mut() {
         if let Some(Message::Assistant(a)) = t.messages.last_mut() {
-            a.parts.pop();
-            a.completed = Some(view::FIXTURE_NOW * 1000);
+            pop_part(a);
+            a.completed = Some(view::FIXTURE_NOW * 1000).into();
         }
         t.messages.push(Message::User { id: "msg_3".into(), text: "Filter in the menu's query, and add a test for archived tags.".into() });
         t.messages.push(Message::Assistant(Assistant {
             id: "msg_4".into(),
-            parts: vec![Part::Text { text: "Done: the menu's query filters archived tags, and `bulk-apply-menu.test.ts` covers it.".into() }],
-            completed: Some(view::FIXTURE_NOW * 1000),
+            parts: vec![Part::Text { text: "Done: the menu's query filters archived tags, and `bulk-apply-menu.test.ts` covers it.".into() }].into(),
+            completed: Some(view::FIXTURE_NOW * 1000).into(),
             ..Assistant::default()
         }));
     }

@@ -18,8 +18,10 @@ pub fn hide(t: &mut Transcript) {
         if start < end && quiet(&t.messages[start..end]) {
             for m in &mut t.messages[start..end] {
                 if let Message::Assistant(a) = m {
-                    a.parts.clear();
-                    a.text_phases.clear();
+                    a.parts.retain(|_| false);
+                    if let Some(c) = a.cold.as_deref_mut() {
+                        c.text_phases.clear();
+                    }
                 }
             }
         }
@@ -34,12 +36,12 @@ pub fn hide(t: &mut Transcript) {
 fn quiet(steps: &[Message]) -> bool {
     let last = steps.iter().rev().find_map(|m| match m {
         Message::Assistant(a) => a.parts.iter().rev().find_map(|p| match p {
-            Part::Text { text } if !text.trim().is_empty() => Some((text.trim(), a.completed.is_some())),
+            Part::Text { text } if !text.is_blank() => Some((text.as_cow(), a.completed.is_some())),
             _ => None,
         }),
         _ => None,
     });
-    match last {
+    match last.as_ref().map(|(text, done)| (text.trim(), *done)) {
         Some((text, _)) if text.trim_matches(|c: char| c == '`' || c == '.' || c == '*') == MARKER => true,
         Some((text, false)) => MARKER.starts_with(text),
         _ => false,
@@ -49,19 +51,20 @@ fn quiet(steps: &[Message]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sources::opencode_live::transcript;
     use opencode_kit::model::{Assistant, Notice, NoticeKind};
 
     fn notice(id: &str) -> Message {
         Message::Notice(Notice { id: id.into(), kind: NoticeKind::Text("digest".into()) })
     }
     fn reply(id: &str, done: bool, parts: Vec<Part>) -> Message {
-        Message::Assistant(Assistant { id: id.into(), parts, completed: done.then_some(1), ..Assistant::default() })
+        Message::Assistant(Assistant { id: id.into(), parts: parts.into(), completed: done.then_some(1).into(), ..Assistant::default() })
     }
     fn text(t: &str) -> Part {
         Part::Text { text: t.into() }
     }
     fn reasoning() -> Part {
-        Part::Reasoning { text: "hm".into(), started: 0, completed: Some(1) }
+        Part::Reasoning { text: "hm".into(), started: 0, completed: Some(1).into() }
     }
     fn parts(t: &Transcript, i: usize) -> usize {
         match &t.messages[i] {
@@ -72,9 +75,7 @@ mod tests {
 
     #[test]
     fn hides_quiet_turns_only() {
-        let mut t = Transcript {
-            session: "s".into(),
-            messages: vec![
+        let mut t = transcript("s", vec![
                 notice("d1"),
                 reply("r1", true, vec![reasoning(), text("Queued the failure into LUM-1's session.")]),
                 notice("d2"),
@@ -82,8 +83,7 @@ mod tests {
                 reply("r3", true, vec![text(" NO_REPLY\n")]),
                 notice("d3"),
                 reply("r4", true, vec![text("`NO_REPLY`")]),
-            ],
-        };
+            ]);
         hide(&mut t);
         assert_eq!(parts(&t, 1), 2);
         assert_eq!(parts(&t, 3), 0);
@@ -94,14 +94,14 @@ mod tests {
 
     #[test]
     fn streaming_prefix_hides_until_it_differs() {
-        let mut t = Transcript { session: "s".into(), messages: vec![notice("d1"), reply("r1", false, vec![text("NO_")])] };
+        let mut t = transcript("s", vec![notice("d1"), reply("r1", false, vec![text("NO_")])]);
         hide(&mut t);
         assert_eq!(parts(&t, 1), 0);
-        let mut t = Transcript { session: "s".into(), messages: vec![notice("d1"), reply("r1", false, vec![text("NOTE: ")])] };
+        let mut t = transcript("s", vec![notice("d1"), reply("r1", false, vec![text("NOTE: ")])]);
         hide(&mut t);
         assert_eq!(parts(&t, 1), 1);
         // A finished reply that only starts like the marker shows.
-        let mut t = Transcript { session: "s".into(), messages: vec![notice("d1"), reply("r1", true, vec![text("NO")])] };
+        let mut t = transcript("s", vec![notice("d1"), reply("r1", true, vec![text("NO")])]);
         hide(&mut t);
         assert_eq!(parts(&t, 1), 1);
     }

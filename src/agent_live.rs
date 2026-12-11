@@ -94,7 +94,7 @@ pub struct AgentLive {
     pub menus: crate::composer::Menus,
     pub dismissed: HashSet<(String, i64)>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
-    pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashSet<String>>>>,
+    pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashMap<String, Option<String>>>>>,
     /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
     /// session-view's `"{row}:{block}"` key. Kept while Junction runs.
     pub code_wrap: HashMap<String, bool>,
@@ -286,7 +286,7 @@ impl State {
         self.inspector.set_open(true);
         self.sync_agent_focus();
         // The composer's model picker lists the service's models.
-        if self.agents.live.pickers.models.is_empty() {
+        if self.agents.live.pickers.catalog.models.is_empty() {
             self.send(crate::sync::Command::ListModels);
         }
     }

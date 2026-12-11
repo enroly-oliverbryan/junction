@@ -65,8 +65,8 @@ pub fn sessions(s: &mut State, sessions: &[LiveSession]) {
         if s.agents.live.history.rewind.busy(&l.id) {
             continue;
         }
-        let info = s.agents.live.history.infos.entry(l.id.clone()).or_insert_with(|| SessionInfo { id: l.id.clone(), ..SessionInfo::default() });
-        info.revert = l.revert.clone();
+        let info = s.agents.live.history.infos.entry(l.id.clone()).or_insert_with(|| SessionInfo { id: l.id.as_str().into(), ..SessionInfo::default() });
+        info.set_revert(l.revert.clone());
     }
 }
 
@@ -163,7 +163,7 @@ pub fn overlays(s: &State, p: &Pal, cx: &Cx<State>) -> Vec<El> {
 pub fn revert_bar(s: &State, k: &Kit, id: &str) -> Option<El> {
     session_revert(s, id)?;
     let busy = s.agents.live.history.rewind.busy(id);
-    let undo = crate::view::button("Undo").disabled(busy).on_press_tx(|s: &mut State, tx: &mut Tx| undo(s, tx)).build(k).key("revert-undo");
+    let undo = crate::view::button("Undo").disabled(busy).on_press(|s: &mut State, tx: &mut Tx| undo(s, tx)).build(k).key("revert-undo");
     Some(
         row()
             .key("revert-bar")
@@ -191,7 +191,7 @@ fn undo(s: &mut State, tx: &mut Tx) {
 
 /// The session's staged revert boundary.
 pub fn session_revert<'a>(s: &'a State, session: &str) -> Option<&'a str> {
-    s.agents.live.history.infos.get(session).and_then(|i| i.revert.as_deref())
+    s.agents.live.history.infos.get(session).and_then(|i| i.revert())
 }
 
 /// The prompt chevron's menu, while its session is Junction's.
@@ -206,7 +206,7 @@ pub fn user_menu_open_on(s: &State, id: &str) -> bool {
 fn capture(s: &State, session: &str) -> SavedDraft {
     let live = &s.agents.live;
     if live.focused.as_deref() == Some(session) {
-        return SavedDraft { entry: Entry::of(&live.composer), caret: live.composer.range().1.min(live.composer.text.len()), files: live.files.clone(), paths: live.paths.clone(), quotes: Vec::new() };
+        return SavedDraft { entry: Entry::of(&live.composer), caret: live.composer.range().1.min(live.composer.text.len()), files: live.files.clone(), paths: live.paths.clone(), ..SavedDraft::default() };
     }
     live.history.drafts.get(session).cloned().unwrap_or_default()
 }
@@ -267,8 +267,8 @@ impl RewindHost for State {
         self.agents.live.history.infos.get(session)
     }
     fn set_session_revert(&mut self, session: &str, revert: Option<String>) {
-        let info = self.agents.live.history.infos.entry(session.to_owned()).or_insert_with(|| SessionInfo { id: session.to_owned(), ..SessionInfo::default() });
-        info.revert = revert;
+        let info = self.agents.live.history.infos.entry(session.to_owned()).or_insert_with(|| SessionInfo { id: session.into(), ..SessionInfo::default() });
+        info.set_revert(revert);
         self.agents.live.transcript_version += 1;
     }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
@@ -356,12 +356,12 @@ impl ForkHost for State {
         }
         let parent = self.agents.live.history.fork_parent.take().or_else(|| self.agents.live.focused.clone());
         let Some(parent) = parent.and_then(|p| self.agents.sessions.iter().find(|a| a.id == p).cloned()) else { return };
-        let title = if session.title.is_empty() { fork::fork_title(&parent.title) } else { session.title.clone() };
+        let title = if session.title.is_empty() { fork::fork_title(&parent.title) } else { session.title.to_string() };
         // A fork of the master is an ordinary session: there's one master.
         let role = crate::model::Role::Session;
-        let forked = crate::model::AgentSession { id: session.id.clone(), title, created_at: chrono::Utc::now().timestamp(), sent: true, error: None, role, ..parent };
+        let forked = crate::model::AgentSession { id: session.id.to_string(), title, created_at: chrono::Utc::now().timestamp(), sent: true, error: None, role, ..parent };
         self.agents.sessions.insert(0, forked.clone());
-        self.agents.live.history.infos.insert(session.id.clone(), session);
+        self.agents.live.history.infos.insert(session.id.to_string(), session);
         self.send(crate::sync::Command::RecordFork(forked));
         self.watch_agents();
     }

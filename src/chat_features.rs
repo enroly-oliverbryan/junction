@@ -58,7 +58,7 @@ pub fn overlays(s: &State, p: &Pal) -> Vec<El> {
         .w_full()
         .h_full()
         .transition(rune::Transition::none())
-        .on_background_press_tx(|s: &mut State, tx: &mut Tx| {
+        .on_background_press(|s: &mut State, tx: &mut Tx| {
             tx.instant();
             s.agents.live.todo_open = false;
         });
@@ -145,10 +145,10 @@ pub fn context_usage(s: &State) -> Option<ContextUsage> {
     let step = live.transcript_of(session).and_then(|t| session_view::usage::last_with_usage(t, crate::history::session_revert(s, session), |_| true));
     let (tokens, model) = match step {
         // The step's own model, as its tokens filled that model's window.
-        Some((step, t)) => (t.input + t.output + t.reasoning + t.cache_read + t.cache_write, step.model.clone().or(running)),
+        Some((step, t)) => (t.input + t.output + t.reasoning + t.cache_read + t.cache_write, step.model.as_deref().cloned().or(running)),
         None => (0, running),
     };
-    let limit = model.and_then(|m| live.pickers.limits.get(&m.key()).copied());
+    let limit = model.and_then(|m| live.pickers.catalog.limits.get(&m.key()).copied());
     Some(ContextUsage { tokens, limit })
 }
 

@@ -396,10 +396,11 @@ pub fn render_transcript(s: &AgentSession, messages: &[Message]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for m in messages {
         let line = match m {
-            Message::User { text, .. } => format!("**User:** {}", clip(super::commit_tool::unbriefed(text).trim(), MESSAGE_CHARS)),
+            Message::User { text, .. } => format!("**User:** {}", clip(super::commit_tool::unbriefed(&text.as_cow()).trim(), MESSAGE_CHARS)),
             Message::Assistant(a) => {
-                let text: Vec<&str> = a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.trim()) } else { None }).filter(|t| !t.is_empty()).collect();
-                let tools: Vec<&str> = a.parts.iter().filter_map(|p| if let Part::Tool { name, .. } = p { Some(name.as_str()) } else { None }).collect();
+                let texts: Vec<std::borrow::Cow<str>> = a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_cow()) } else { None }).collect();
+                let text: Vec<&str> = texts.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+                let tools: Vec<&str> = a.parts.iter().filter_map(|p| if let Part::Tool(t) = p { Some(t.name.as_str()) } else { None }).collect();
                 let mut l = String::from("**Agent:**");
                 if !text.is_empty() {
                     let _ = write!(l, " {}", clip(&text.join("\n\n"), MESSAGE_CHARS));
@@ -407,10 +408,10 @@ pub fn render_transcript(s: &AgentSession, messages: &[Message]) -> String {
                 if !tools.is_empty() {
                     let _ = write!(l, " [tools: {}]", tools.join(", "));
                 }
-                if let Some(e) = &a.error {
+                if let Some(e) = a.error() {
                     let _ = write!(l, " [error: {}]", clip(e, 300));
                 }
-                if text.is_empty() && tools.is_empty() && a.error.is_none() {
+                if text.is_empty() && tools.is_empty() && !a.has_error() {
                     continue;
                 }
                 l
@@ -662,11 +663,11 @@ mod tests {
         use opencode_kit::model::{Assistant, ToolStatus};
         let dir = crate::sources::git::tests::Repo::new("master-transcript");
         let first = crate::sources::commit_tool::tests::briefed("Add a copy button", &dir.0);
-        let tool = Part::Tool { id: "t".into(), name: "edit".into(), status: ToolStatus::Completed, title: String::new(), input: Value::Null, files: vec![], metadata: Value::Null };
-        let reply = Assistant { id: "a".into(), parts: vec![Part::Text { text: "Done.".into() }, tool], ..Default::default() };
-        let out = render_transcript(&session("ses_1", "LUM-1", "/x"), &[Message::User { id: "u".into(), text: first }, Message::Assistant(reply)]);
+        let tool = Part::tool("t", "edit", ToolStatus::Completed, Vec::new(), opencode_kit::model::ToolPayload::new("edit", Value::Null, Value::Null));
+        let reply = Assistant { id: "a".into(), parts: vec![Part::Text { text: "Done.".into() }, tool].into(), ..Default::default() };
+        let out = render_transcript(&session("ses_1", "LUM-1", "/x"), &[Message::User { id: "u".into(), text: first.into() }, Message::Assistant(reply)]);
         assert_eq!(out, "# LUM-1: work (ses_1), 2 messages\n\n**User:** Add a copy button\n\n**Agent:** Done. [tools: edit]");
-        let many: Vec<Message> = (0..40).map(|i| Message::User { id: format!("u{i}"), text: format!("{i} {}", "y".repeat(1_500)) }).collect();
+        let many: Vec<Message> = (0..40).map(|i| Message::User { id: format!("u{i}"), text: format!("{i} {}", "y".repeat(1_500)).into() }).collect();
         let out = render_transcript(&session("ses_1", "LUM-1", "/x"), &many);
         assert!(out.len() < TRANSCRIPT_CHARS + 500 && out.contains("older messages left out") && out.ends_with(&"y".repeat(10)), "the newest kept");
         assert!(out.contains("**User:** 39 "));

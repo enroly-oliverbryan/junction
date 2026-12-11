@@ -648,7 +648,7 @@ mod tests {
         let t = s.agents.live.transcript.as_ref().expect("a transcript");
         let shown = t.visible_len(history::session_revert(s, "ses_2"));
         t.messages[..shown].iter().filter_map(|m| match m {
-            opencode_kit::model::Message::User { text, .. } => Some(text.clone()),
+            opencode_kit::model::Message::User { text, .. } => Some(text.to_string()),
             _ => None,
         }).collect()
     }

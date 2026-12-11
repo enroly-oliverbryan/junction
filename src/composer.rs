@@ -218,6 +218,7 @@ impl SlashHost for State {
             description: "Summarise the session to reduce its context".into(),
             keys: Vec::new(),
             args: false,
+            complete: None,
         }]
     }
     fn run_builtin_command(&mut self, id: &str, tx: &mut Tx) {
@@ -253,6 +254,10 @@ impl MentionsHost for State {
     }
     fn active_directory(&self) -> String {
         self.focused_directory()
+    }
+    /// The service runs on this Mac, so its home is ours.
+    fn directory_home(&self, directory: &str) -> String {
+        std::env::var("HOME").ok().filter(|h| !h.is_empty()).unwrap_or_else(|| opencode_kit::path::infer_home(directory))
     }
     fn session_info(&self, _id: &str) -> Option<&SessionInfo> {
         None

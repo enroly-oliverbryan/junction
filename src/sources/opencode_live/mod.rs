@@ -38,12 +38,23 @@ fn unbriefed(mut t: Transcript) -> Transcript {
     crate::master::quiet::hide(&mut t);
     for m in &mut t.messages {
         if let Message::User { text, .. } = m {
-            let shown = super::commit_tool::unbriefed(text);
-            if shown.len() != text.len() {
-                *text = shown.to_owned();
+            let full = text.as_cow();
+            let shown = super::commit_tool::unbriefed(&full);
+            if shown.len() != full.len() {
+                let shown = opencode_kit::model::ProseText::settled(shown);
+                drop(full);
+                *text = shown;
             }
         }
     }
+    t
+}
+
+/// A transcript of `session` holding `messages` (its other fields are opencode-kit's own).
+pub fn transcript(session: impl Into<String>, messages: Vec<Message>) -> Transcript {
+    let mut t = Transcript::default();
+    t.session = session.into();
+    t.messages = messages;
     t
 }
 
@@ -389,12 +400,28 @@ impl Runner {
                 let (http, _) = endpoint();
                 self.endpoint = Some((http.url, http.password));
                 let hub = EventHub::start(server.clone(), STREAM_IDLE);
-                let rx = hub.subscribe(std::sync::Arc::new(|| {}));
+                // The receiver doesn't block: the hub's wake (once per batch) says there's more.
+                let (wake_tx, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
+                let rx = hub.subscribe(std::sync::Arc::new(move || {
+                    let _ = wake_tx.try_send(());
+                }));
                 let tx = self.stream_tx.clone();
-                // Ends when the hub drops its subscriber (the hub dropped) or the thread is gone.
+                // Ends when the hub closes the receiver (the hub dropped) or the thread is gone.
                 let _ = std::thread::Builder::new().name("junction-opencode-stream".into()).spawn(move || {
-                    for m in rx {
-                        if tx.send(Msg::Stream(Box::new(m))).is_err() {
+                    loop {
+                        loop {
+                            match rx.try_recv() {
+                                Ok(m) => {
+                                    if tx.send(Msg::Stream(Box::new(m))).is_err() {
+                                        return;
+                                    }
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                            }
+                        }
+                        // A dropped hub drops its wake, and with it the sender.
+                        if wake_rx.recv_timeout(Duration::from_secs(1)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) {
                             return;
                         }
                     }
@@ -444,7 +471,7 @@ impl Runner {
         if ty.starts_with("session.revert.") && self.live.roots.iter().any(|r| r == sid) {
             // A committed revert drops the messages it hid, here as on the server.
             if ty == "session.revert.committed"
-                && let Some(boundary) = self.live.info.get(sid).and_then(|i| i.revert.clone())
+                && let Some(boundary) = self.live.info.get(sid).and_then(|i| i.revert()).map(str::to_owned)
                 && let Some(t) = self.transcript.as_mut().filter(|t| t.session == sid)
             {
                 let keep = t.visible_len(Some(&boundary));
@@ -581,7 +608,7 @@ impl Runner {
                 let fresh = parse_messages(&v);
                 match &mut self.transcript {
                     Some(t) if t.session == *id => t.merge(fresh),
-                    _ => self.transcript = Some(Transcript { session: id.clone(), messages: fresh }),
+                    _ => self.transcript = Some(transcript(id.clone(), fresh)),
                 }
                 self.transcript_dirty = true;
             }
@@ -658,7 +685,7 @@ impl Runner {
         if let Some(t) = self.transcript.as_mut().filter(|t| t.session == session)
             && !t.messages.iter().any(|m| m.id() == id)
         {
-            t.messages.push(Message::User { id: id.to_owned(), text: text.to_owned() });
+            t.messages.push(Message::User { id: id.to_owned(), text: text.into() });
             self.transcript_dirty = true;
         }
     }
@@ -744,11 +771,11 @@ impl Runner {
                 (session, r)
             }
             LiveCommand::Answer { session, form, answer } => {
-                let r = server.reply_form(&session, &form, answer);
+                let r = server.reply_form_in(&session, &form, answer, None);
                 (session, r)
             }
             LiveCommand::CancelForm { session, form } => {
-                let r = server.cancel_form(&session, &form);
+                let r = server.cancel_form_in(&session, &form, None);
                 (session, r)
             }
             LiveCommand::Write(w) => return self.tracked(&server, w.0),
@@ -792,7 +819,7 @@ impl Runner {
                 if r.is_ok()
                     && let Some(info) = self.live.info.get_mut(&session)
                 {
-                    info.viewed = Some(idle);
+                    info.viewed = Some(idle).into();
                     self.dirty = true;
                 }
                 (session, r)
@@ -837,11 +864,11 @@ fn read_root(server: &Server, root: &str) -> RootRead {
         if next.is_empty() {
             break;
         }
-        level = next.iter().map(|s| s.id.clone()).collect();
+        level = next.iter().map(|s| s.id.to_string()).collect();
         family.extend(next);
     }
     let mut pending = Vec::new();
-    for session in std::iter::once(root.to_owned()).chain(family.iter().map(|s| s.id.clone())) {
+    for session in std::iter::once(root.to_owned()).chain(family.iter().map(|s| s.id.to_string())) {
         // Either read failing keeps what the session had: never prune on an error.
         match (server.pending_permissions(&session), server.pending_forms(&session)) {
             (Ok(mut permissions), Ok(forms)) => {
@@ -871,11 +898,11 @@ mod tests {
     }
 
     fn kids(ids: &[&str]) -> Vec<SessionInfo> {
-        ids.iter().map(|id| SessionInfo { id: (*id).into(), parent: Some("ses_root".into()), ..SessionInfo::default() }).collect()
+        ids.iter().map(|id| SessionInfo { id: (*id).into(), parent: "ses_root".into(), ..SessionInfo::default() }).collect()
     }
 
     fn info(outcome: &str, idle: i64, viewed: Option<i64>) -> SessionInfo {
-        SessionInfo { outcome: Some(outcome.into()), idle: Some(idle), viewed, ..SessionInfo::default() }
+        SessionInfo { outcome: opencode_kit::model::SessionOutcome::parse(Some(outcome)).0, idle: Some(idle).into(), viewed: viewed.into(), ..SessionInfo::default() }
     }
 
     #[test]
@@ -970,11 +997,11 @@ mod tests {
         l.apply("session.execution.started", &json!({"sessionID": "ses_child"}));
         let f = l.family_snapshot();
         let child = f.sessions.iter().find(|i| i.id == "ses_child").expect("the subagent");
-        assert_eq!((child.parent.as_deref(), child.agent.as_str(), child.title.as_str()), (Some("ses_root"), "explore", "Find callers"));
+        assert_eq!((child.parent.as_deref(), child.agent.as_str(), &*child.title), (Some("ses_root"), "explore", "Find callers"));
         assert_eq!(f.running, ["ses_child"]);
         l.apply("session.execution.succeeded", &json!({"sessionID": "ses_child"}));
         let f = l.family_snapshot();
-        assert_eq!(f.sessions.iter().find(|i| i.id == "ses_child").and_then(|i| i.outcome.as_deref()), Some("succeeded"));
+        assert_eq!(f.sessions.iter().find(|i| i.id == "ses_child").and_then(|i| i.outcome_str()), Some("succeeded"));
         assert!(f.running.is_empty());
         l.apply("session.created", &json!({"sessionID": "ses_x", "info": {"id": "ses_x", "parentID": "ses_other"}}));
         assert!(!l.family_snapshot().sessions.iter().any(|i| i.id == "ses_x"), "another family's isn't");
@@ -989,7 +1016,7 @@ mod tests {
         l.apply("session.created", &created);
         let f = l.family_snapshot();
         let child = f.sessions.iter().find(|i| i.id == "ses_child").expect("the subagent");
-        assert_eq!((child.created, child.agent.as_str(), child.title.as_str()), (1_765_000_000_000, "explore", "Find callers"));
+        assert_eq!((child.created, child.agent.as_str(), &*child.title), (1_765_000_000_000, "explore", "Find callers"));
         l.apply("session.created", &json!({"sessionID": "ses_other", "parentID": "ses_root"}));
         let other = l.family_snapshot().sessions.into_iter().find(|i| i.id == "ses_other").expect("the other");
         assert!(other.created > 1_700_000_000_000, "no event time: now, not 1970");
@@ -1119,7 +1146,7 @@ mod tests {
             match rx.recv_timeout(Duration::from_millis(250)) {
                 Ok(LiveEvent::CommitSuggested(c)) => suggested = Some(c),
                 Ok(LiveEvent::Transcript(Some(t))) => {
-                    tools = t.messages.iter().flat_map(|m| if let Message::Assistant(a) = m { a.parts.clone() } else { vec![] }).filter_map(|p| if let Part::Tool { name, .. } = p { Some(name) } else { None }).collect();
+                    tools = t.messages.iter().flat_map(|m| if let Message::Assistant(a) = m { a.parts.to_vec() } else { vec![] }).filter_map(|p| if let Part::Tool(t) = p { Some(t.name.to_string()) } else { None }).collect();
                 }
                 _ => {}
             }
@@ -1140,7 +1167,7 @@ mod tests {
         }
         let said = server.read(&format!("/api/session/{mine}/message?limit=4&order=desc")).unwrap();
         let reply = parse_messages(&said).into_iter().rev().find_map(|m| match m {
-            Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.clone()) } else { None }).collect::<String>()),
+            Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.to_string()) } else { None }).collect::<String>()),
             _ => None,
         });
         println!("what it was told: {reply:?}");
@@ -1304,7 +1331,7 @@ mod tests {
             let t = seen.transcript.as_ref().map_or(&[][..], |t| &t.messages[..]);
             t.iter()
                 .filter_map(|m| match m {
-                    Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("")),
+                    Message::Assistant(a) => Some(a.parts.iter().filter_map(|p| if let Part::Text { text } = p { Some(text.to_string()) } else { None }).collect::<Vec<_>>().join("")),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1326,7 +1353,7 @@ mod tests {
         opencode::send_first(&created.server, &id, &created.session.directory, &first, false).expect("the first prompt sends");
         follow(&mut seen, &|s| running_then_idle(s, 0) && replies(s).contains("PONG"));
         assert!(replies(&seen).contains("PONG"), "the transcript has the reply: {:?}", replies(&seen));
-        assert!(seen.transcript.as_ref().unwrap().messages.iter().any(|m| matches!(m, Message::User { text, .. } if text.contains("PONG"))), "and the prompt");
+        assert!(seen.transcript.as_ref().unwrap().messages.iter().any(|m| matches!(m, Message::User { text, .. } if text.as_cow().contains("PONG"))), "and the prompt");
 
         // 2. A reply from the composer, running a command (a permission, if OpenCode asks).
         println!("2. reply with a command");
@@ -1419,7 +1446,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
         r.focus = Some("ses_root".into());
-        r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
+        r.transcript = Some(transcript("ses_root", vec![]));
         let enqueued = |session: &str, id: &str| json!({"sessionID": session, "inboxID": id, "item": {"type": "user", "delivery": "steer", "payload": {"text": "Plan ENROLY-1"}}});
         let delivered = |session: &str, id: &str| json!({"sessionID": session, "inboxID": id});
         r.event("session.inbox.enqueued", &enqueued("ses_other", "msg_0"));
@@ -1438,7 +1465,7 @@ mod tests {
     fn a_sent_prompt_is_echoed_once_into_its_sessions_transcript_and_taken_back_on_failure() {
         let (tx, _rx) = mpsc::channel();
         let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
-        r.transcript = Some(Transcript { session: "ses_root".into(), messages: vec![] });
+        r.transcript = Some(transcript("ses_root", vec![]));
         r.echo("ses_other", "msg_1", "not this one");
         assert!(r.transcript.as_ref().unwrap().messages.is_empty(), "another session's transcript");
         r.echo("ses_root", "msg_1", "Add a test");

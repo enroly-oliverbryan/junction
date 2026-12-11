@@ -56,7 +56,7 @@ impl Live {
             .info
             .iter()
             .filter(|(id, _)| self.known(id))
-            .map(|(id, i)| SessionInfo { id: id.clone(), ..i.clone() })
+            .map(|(id, i)| SessionInfo { id: id.as_str().into(), ..i.clone() })
             .collect();
         sessions.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         let mut running: Vec<String> = self.running.iter().cloned().collect();
@@ -76,7 +76,7 @@ impl Live {
                     Some(root) if !child.is_empty() => {
                         self.root_of.insert(child.to_owned(), root);
                         let mut info = created_info(d);
-                        info.parent = Some(parent.to_owned());
+                        info.parent = parent.into();
                         self.info.entry(child.to_owned()).or_insert(info);
                         (true, None)
                     }
@@ -86,7 +86,7 @@ impl Live {
             "session.execution.started" if self.root(sid).is_some() => {
                 // A subagent's run since its last ended counts from now (its status line's time).
                 if let Some(info) = self.info.get_mut(sid).filter(|i| i.parent.is_some()) {
-                    info.outcome = None;
+                    info.set_outcome(None);
                 }
                 (self.running.insert(sid.to_owned()), None)
             }
@@ -99,7 +99,7 @@ impl Live {
                     // A subagent the family read hasn't brought in yet comes with the root's read.
                     let info = if sid == root { Some(self.info.entry(root.clone()).or_default()) } else { self.info.get_mut(sid) };
                     if let Some(info) = info {
-                        info.outcome = Some(outcome);
+                        info.set_outcome(Some(&outcome));
                     }
                     (true, Some(root))
                 }
@@ -108,8 +108,8 @@ impl Live {
             "session.revert.staged" | "session.revert.cleared" | "session.revert.committed" if self.roots.iter().any(|r| r == sid) => {
                 let revert = opencode_feature_history::rewind::reported(ty, d).flatten();
                 let info = self.info.entry(sid.to_owned()).or_default();
-                let changed = info.revert != revert;
-                info.revert = revert;
+                let changed = info.revert() != revert.as_deref();
+                info.set_revert(revert);
                 (changed, None)
             }
             // A prompt switched the session's model or agent (the chat's picker sends them with it).
@@ -118,6 +118,7 @@ impl Live {
                 let s = |v: &Value| v.as_str().unwrap_or("").to_owned();
                 let model = ModelRef { id: s(&m["id"]), provider: s(&m["providerID"]), variant: s(&m["variant"]) };
                 let info = self.info.entry(sid.to_owned()).or_default();
+                let model = opencode_kit::model::intern_model_opt(model);
                 let changed = info.model != model;
                 info.model = model;
                 (changed, None)
@@ -126,15 +127,15 @@ impl Live {
             "session.renamed" if self.known(sid) => {
                 let title = d["title"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
-                let changed = info.title != title;
-                info.title = title;
+                let changed = *info.title != *title;
+                info.title = title.into();
                 (changed, None)
             }
             "session.agent.selected" if self.known(sid) => {
                 let agent = d["agent"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
-                let changed = info.agent != agent;
-                info.agent = agent;
+                let changed = info.agent.as_str() != agent;
+                info.agent = opencode_kit::model::intern_agent_opt(&agent);
                 (changed, None)
             }
             _ if is_job_event(ty) => match parse_job_updated(d) {
@@ -221,8 +222,8 @@ impl Live {
             self.info.insert(root.to_owned(), info);
         }
         for c in children {
-            self.root_of.insert(c.id.clone(), root.to_owned());
-            self.info.insert(c.id.clone(), c);
+            self.root_of.insert(c.id.to_string(), root.to_owned());
+            self.info.insert(c.id.to_string(), c);
         }
         if complete {
             let (root_of, read) = (&self.root_of, &pending);
@@ -256,7 +257,7 @@ impl Live {
             return SessionState::Running;
         }
         let Some(info) = self.info.get(root) else { return SessionState::Idle };
-        match info.outcome.as_deref() {
+        match info.outcome_str() {
             Some("failed") if info.unread() => SessionState::Failed,
             Some("succeeded") if info.unread() => SessionState::Finished,
             _ => SessionState::Idle,
@@ -274,11 +275,11 @@ impl Live {
                     title: info.map(|i| own_title(&i.title)).unwrap_or_default().to_owned(),
                     state: self.state(root),
                     pending: self.pending.iter().filter(|p| family.contains(&p.session())).cloned().collect(),
-                    model: info.filter(|i| !i.model.id.is_empty()).map(|i| i.model.clone()),
-                    agent: info.map(|i| i.agent.clone()).unwrap_or_default(),
+                    model: info.and_then(|i| i.model_ref()).filter(|m| !m.id.is_empty()).cloned(),
+                    agent: info.map(|i| i.agent.to_string()).unwrap_or_default(),
                     updated: info.map(|i| i.updated).unwrap_or(0),
-                    idle: info.and_then(|i| i.idle),
-                    revert: info.and_then(|i| i.revert.clone()),
+                    idle: info.and_then(|i| i.idle.get()),
+                    revert: info.and_then(|i| i.revert()).map(str::to_owned),
                 }
             })
             .collect()
@@ -291,7 +292,7 @@ impl Live {
 fn created_info(d: &Value) -> SessionInfo {
     let mut info = parse_session(if d["info"].is_object() { &d["info"] } else { d });
     if info.id.is_empty() {
-        info.id = d["sessionID"].as_str().unwrap_or("").to_owned();
+        info.id = d["sessionID"].as_str().unwrap_or("").into();
     }
     if info.created <= 0 {
         info.created = d["eventCreated"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());

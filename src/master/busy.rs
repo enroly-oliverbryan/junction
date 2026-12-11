@@ -155,12 +155,12 @@ pub fn unrecorded(list: &[SessionInfo], recorded: &HashSet<String>, busy: &HashS
         }
     }
     list.iter()
-        .filter(|s| s.parent.is_none() && s.archived.is_none() && !recorded.contains(&s.id))
+        .filter(|s| s.parent.is_none() && !s.is_archived() && !recorded.contains(s.id.as_str()))
         .map(|s| Seen {
-            id: s.id.clone(),
-            title: s.title.clone(),
+            id: s.id.to_string(),
+            title: s.title.to_string(),
             directory: s.directory.clone(),
-            activity: activity.get(&s.id).copied().unwrap_or(Activity::Quiet),
+            activity: activity.get(s.id.as_str()).copied().unwrap_or(Activity::Quiet),
             recorded: false,
         })
         .collect()
@@ -220,16 +220,16 @@ fn others(server: &Server, recorded: &[Seen], dirs: &[PathBuf]) -> Vec<Seen> {
     }
     let recorded_ids: HashSet<String> = recorded.iter().map(|s| s.id.clone()).collect();
     // Requests: only of the sessions in the folders asked about, newest first.
-    let mut near: Vec<&SessionInfo> = list.iter().filter(|s| !recorded_ids.contains(&s.id) && dirs.iter().any(|d| overlaps(&normalise(&s.directory), d))).collect();
+    let mut near: Vec<&SessionInfo> = list.iter().filter(|s| !recorded_ids.contains(s.id.as_str()) && dirs.iter().any(|d| overlaps(&normalise(&s.directory), d))).collect();
     near.sort_by_key(|s| std::cmp::Reverse(s.updated));
     let mut waiting: HashMap<String, Activity> = HashMap::new();
     for s in near.into_iter().take(PENDING_READS) {
         let mut pending: Vec<Pending> = server.pending_permissions(&s.id).unwrap_or_default();
         pending.extend(server.pending_forms(&s.id).unwrap_or_default());
         if pending.iter().any(|p| matches!(p, Pending::Permission { .. })) {
-            waiting.insert(s.id.clone(), Activity::WaitingApproval);
+            waiting.insert(s.id.to_string(), Activity::WaitingApproval);
         } else if !pending.is_empty() {
-            waiting.insert(s.id.clone(), Activity::WaitingInput);
+            waiting.insert(s.id.to_string(), Activity::WaitingInput);
         }
     }
     unrecorded(&list, &recorded_ids, &busy, &waiting)
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn opencodes_other_sessions_take_their_familys_activity() {
-        let s = |id: &str, parent: Option<&str>| SessionInfo { id: id.into(), parent: parent.map(Into::into), directory: "/x".into(), title: id.into(), ..SessionInfo::default() };
+        let s = |id: &str, parent: Option<&str>| SessionInfo { id: id.into(), parent: parent.into(), directory: "/x".into(), title: id.into(), ..SessionInfo::default() };
         let list = vec![s("ses_a", None), s("ses_a1", Some("ses_a")), s("ses_b", None), s("ses_c", None), s("ses_mine", None)];
         let busy: HashSet<String> = ["ses_a1".to_owned()].into();
         let waiting: HashMap<String, Activity> = [("ses_b".to_owned(), Activity::WaitingApproval)].into();

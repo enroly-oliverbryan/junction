@@ -340,7 +340,7 @@ impl Store {
         while let Some(r) = rows.next()? {
             let (name, mime): (String, String) = (r.get(0)?, r.get(1)?);
             match r.get::<_, Option<String>>(2)? {
-                Some(path) => prompt.paths.push(opencode_kit::client::PathAttachment { name, mime, path }),
+                Some(path) => prompt.paths.push(opencode_kit::client::PathAttachment { name, mime, path, mentions: Vec::new() }),
                 None => {
                     let bytes: Vec<u8> = r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default();
                     prompt.files.push(opencode_kit::model::Attachment { name, mime, bytes: bytes.into(), media: None });
@@ -619,7 +619,7 @@ mod tests {
             text: "plan ENROLY-1".into(),
             message_id: "msg_1".into(),
             files: vec![opencode_kit::model::Attachment { mime: "image/png".into(), name: "pasted-image-1.png".into(), bytes: vec![1, 2, 3].into(), media: None }],
-            paths: vec![opencode_kit::client::PathAttachment { name: "notes.md".into(), mime: "text/plain".into(), path: "/w/notes.md".into() }],
+            paths: vec![opencode_kit::client::PathAttachment { name: "notes.md".into(), mime: "text/plain".into(), path: "/w/notes.md".into(), mentions: Vec::new() }],
         };
         s.add_agent_session(&session, &prompt).unwrap();
         assert_eq!(s.agent_sessions().unwrap(), std::slice::from_ref(&session));

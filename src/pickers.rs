@@ -51,8 +51,8 @@ impl PickerHost for State {
         sync_visibility(self);
         let model = PickerHost::selection(self).model;
         let pk = &self.agents.live.pickers;
-        let missing = !model.id.is_empty() && !pk.models.iter().any(|m| m.id == model.id && m.provider == model.provider);
-        if pk.models.is_empty() || missing {
+        let missing = !model.id.is_empty() && !pk.catalog.models.iter().any(|m| m.id() == model.id && m.provider() == model.provider);
+        if pk.catalog.models.is_empty() || missing {
             self.send(Command::ListModels);
         }
     }
@@ -80,7 +80,7 @@ pub fn load_catalog(s: &mut State, catalog: &Catalog) {
 /// Desktop's default list for a model never switched: here it's hidden, as there.
 fn sync_visibility(s: &mut State) {
     let vis = &s.settings.model_visibility;
-    let user = s.agents.live.pickers.models.iter().map(|m| (format!("{}:{}", m.provider, m.id), vis.get(&format!("{}/{}", m.provider, m.id)).copied().unwrap_or(false))).collect();
+    let user = s.agents.live.pickers.catalog.models.iter().map(|m| (format!("{}:{}", m.provider(), m.id()), vis.get(&format!("{}/{}", m.provider(), m.id())).copied().unwrap_or(false))).collect();
     s.agents.live.pickers.prefs.user = user;
 }
 
@@ -89,7 +89,7 @@ fn sync_visibility(s: &mut State) {
 /// end, left of the send button.
 pub fn toolbar(s: &State, p: &Pal) -> Vec<El> {
     let mut items = vec![session_view::composer::attach_button::<State>(p)];
-    if !s.agents.live.pickers.models.is_empty() {
+    if !s.agents.live.pickers.catalog.models.is_empty() {
         items.extend(session_view::pickers::view::triggers(s, p));
     }
     items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
@@ -181,10 +181,10 @@ mod tests {
         assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 61_394, limit: Some(400_000) }));
         assert_eq!(context_usage(&s).and_then(|u| u.percent()), Some(15));
         let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) else { panic!() };
-        a.model = Some(ModelRef { provider: "elsewhere".into(), id: "unknown".into(), variant: String::new() });
+        a.model = Some(opencode_kit::model::intern_model(ModelRef { provider: "elsewhere".into(), id: "unknown".into(), variant: String::new() }));
         assert_eq!(context_usage(&s).map(|u| (u.limit, u.percent())), Some((None, None)), "a model the catalog doesn't know has no window");
         if let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) {
-            a.tokens = None;
+            a.set_tokens(None);
         }
         assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 0, limit: Some(400_000) }), "none yet: the session's model's window, empty");
         s.agents.live.focused = None;

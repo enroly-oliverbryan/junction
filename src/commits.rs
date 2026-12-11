@@ -383,8 +383,9 @@ pub fn for_call<'a>(s: &'a State, session: &str, call: &session_view::tools::Cal
     if !is_suggest_call(call.name) || *call.status != opencode_kit::model::ToolStatus::Completed {
         return None;
     }
-    let message = crate::sources::commit_tool::subject(call.input["message"].as_str()?);
-    let files: Vec<&str> = call.input["files"].as_array().map(|l| l.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
+    let input = call.payload.input();
+    let message = crate::sources::commit_tool::subject(input["message"].as_str()?);
+    let files: Vec<&str> = input["files"].as_array().map(|l| l.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
     // A subagent's call shows in its own session; its suggestion is its root's (the chat's).
     let focused = s.agents.live.focused.as_deref();
     let mut same = s.agents.commits.list.iter().filter(|c| (c.session == session || Some(c.session.as_str()) == focused) && crate::sources::commit_tool::subject(&c.message) == message);
@@ -659,8 +660,8 @@ mod tests {
         s.got_commit(suggestion("/w"));
         let ids: Vec<i64> = s.agents.commits.list.iter().map(|c| c.id).collect();
         let found = |s: &State, name: &str, status: ToolStatus, input: serde_json::Value| {
-            let metadata = serde_json::Value::Null;
-            let call = session_view::tools::Call { id: "t1", name, status: &status, input: &input, metadata: &metadata };
+            let payload = opencode_kit::model::ToolPayload::new(name, input, serde_json::Value::Null);
+            let call = session_view::tools::Call::from_payload("t1", name, &status, &payload);
             for_call(s, "ses_2", &call).map(|c| c.id)
         };
         let hide = serde_json::json!({"message": "Hide archived tags in the bulk-apply menu\n\nThe menu's query filters them.", "files": ["a.txt"]});
@@ -672,7 +673,8 @@ mod tests {
         assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, same(&["b.txt"])), Some(ids[1]), "the same message: by files");
         assert_eq!(found(&s, "junction.suggest_commit", ToolStatus::Completed, same(&["/w/a.txt"])), Some(ids[0]), "else the oldest");
 
-        assert!(row_action(&s, "ses_2", &session_view::tools::Call { id: "t1", name: "junction.suggest_commit", status: &ToolStatus::Completed, input: &hide, metadata: &serde_json::Value::Null }).is_some());
+        let payload = opencode_kit::model::ToolPayload::new("junction.suggest_commit", hide.clone(), serde_json::Value::Null);
+        assert!(row_action(&s, "ses_2", &session_view::tools::Call::from_payload("t1", "junction.suggest_commit", &ToolStatus::Completed, &payload)).is_some());
         let before = row_action_version(&s);
         s.dismiss_commit(ids[2]);
         assert_ne!(row_action_version(&s), before, "its row draws again");

@@ -242,7 +242,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Settings' drawn menus (editor, code font) are the popup the chat's overlays draw; with no
     // chat on show they're drawn here.
     if s.settings_open && s.agents.live.focused.is_none() {
-        layer.extend(opencode_ui::popup::view(s, crate::chat::palette(&k)));
+        layer.extend(opencode_ui::popup::view(s, &crate::chat::palette(&k)));
     }
     layer.extend(overlays);
     rune_kit::root(shell, layer)
@@ -608,7 +608,7 @@ fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
         .fill(if on_now { c.layer_02 } else { Color::TRANSPARENT })
         .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber(k) } else { c.text_muted }).w(38.0))
         .child(col().grow(1.0).shrink().w(0.0).child(title))
-        .on_press_tx(opens(url));
+        .on_press(opens(url));
     let row_ = k.interactive(row_);
     if past { row_.opacity(0.45) } else { row_ }
 }
@@ -1092,7 +1092,7 @@ fn outline_icon_link(i: &'static Icon, label: &str, url: &str, key: &str, k: &Ki
         .variant(IconButtonVariant::Ghost)
         .label(label.to_owned())
         .help(label.to_owned())
-        .on_press_tx(opens(url.to_owned()))
+        .on_press(opens(url.to_owned()))
         .build(k)
         .border(1.0, k.c.border_muted)
         .key(key.to_owned())
@@ -1181,7 +1181,7 @@ fn detail_head(title: String, flagged: bool, k: &Kit) -> El {
 }
 
 pub(crate) fn open_button(label: &str, url: &str, key: &str, k: &Kit) -> El {
-    button(label).on_press_tx(opens(url.to_owned())).build(k).key(key.to_string())
+    button(label).on_press(opens(url.to_owned())).build(k).key(key.to_string())
 }
 
 /// An icon button that copies `text`, keyed `key`: a check for a moment once it's copied.
@@ -1192,7 +1192,7 @@ fn copy_button(s: &State, key: &str, label: &str, text: String, k: &Kit) -> El {
         .variant(IconButtonVariant::GhostMuted)
         .label(label.to_owned())
         .help(if copied { "Copied" } else { "Copy link" })
-        .on_press_tx(move |_: &mut State, tx| {
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| {
             let key = key_.clone();
             tx.copy_then(text.clone(), move |s: &mut State, res, _| {
                 if res.is_ok() {
@@ -1303,7 +1303,7 @@ fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
             .border(1.0, c.border_muted)
             .child(info)
             .child(icon(&OPEN_EXTERNAL, 14.0).color(c.text_faint).a11y_hidden())
-            .on_press_tx(opens(url));
+            .on_press(opens(url));
         list = list.child(k.interactive(row_));
     }
     list

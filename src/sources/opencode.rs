@@ -39,11 +39,11 @@ pub enum Status {
 pub fn endpoint() -> (HttpBase, bool) {
     let explicit = std::env::var("OPENCODE_SERVER_URL").is_ok_and(|v| !v.trim().is_empty());
     if !explicit && let Some(svc) = read_local_service() {
-        let http = HttpBase { url: svc.base, password: svc.password };
+        let http = HttpBase { url: svc.base, username: None, password: svc.password };
         return (http, true);
     }
     let password = std::env::var("OPENCODE_SERVER_PASSWORD").ok().filter(|p| !p.trim().is_empty());
-    (HttpBase { url: default_server(), password }, false)
+    (HttpBase { url: default_server(), username: None, password }, false)
 }
 
 /// Finds the service and asks it `/api/info`. Blocking: run it off the UI thread.
@@ -205,15 +205,16 @@ fn parse_models(v: &Value, providers: &Value) -> Vec<ModelOption> {
     let mut picker = session_view::pickers::Pickers::default();
     picker.load_providers(providers.get("data").unwrap_or(providers));
     picker.load_models(&Value::Array(chat));
-    let order = |provider: &str| picker.provider_order.iter().position(|p| p == provider).unwrap_or(usize::MAX);
+    let order = |provider: &str| picker.catalog.provider_order.iter().position(|p| p == provider).unwrap_or(usize::MAX);
     let mut list: Vec<ModelOption> = picker
+        .catalog
         .models
         .iter()
         .map(|m| ModelOption {
-            choice: ModelChoice { provider: m.provider.clone(), id: m.id.clone() },
-            name: m.name.clone(),
-            group: m.group.clone(),
-            shown_by_default: !m.hidden,
+            choice: ModelChoice { provider: m.provider().to_owned(), id: m.id().to_owned() },
+            name: m.name.to_string(),
+            group: m.group.to_string(),
+            shown_by_default: !m.hidden(),
         })
         .collect();
     list.sort_by(|a, b| order(&a.choice.provider).cmp(&order(&b.choice.provider)).then_with(|| a.choice.provider.cmp(&b.choice.provider)));
@@ -400,7 +401,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
 pub fn sessions() -> Result<Vec<SessionInfo>, String> {
     let (server, _) = connect()?;
     let v = server.get("/api/session?limit=200&order=desc").map_err(|e| format!("listing sessions: {e}"))?;
-    let mut list: Vec<SessionInfo> = parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && s.archived.is_none()).collect();
+    let mut list: Vec<SessionInfo> = parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && !s.is_archived()).collect();
     list.sort_by_key(|s| std::cmp::Reverse(s.updated));
     Ok(list)
 }
@@ -422,12 +423,12 @@ pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> 
     let s = &req.session;
     let (checkout, worktree) = checkout_of(&s.directory, &req.checkouts);
     let title = match (s.title.trim().is_empty(), req.ticket_key.is_empty()) {
-        (false, _) => s.title.clone(),
+        (false, _) => s.title.to_string(),
         (true, false) => format!("{}: session {}", req.ticket_key, s.id),
         (true, true) => format!("Session {}", s.id),
     };
     Ok(AgentSession {
-        id: s.id.clone(),
+        id: s.id.to_string(),
         ticket_key: req.ticket_key.clone(),
         service,
         checkout,

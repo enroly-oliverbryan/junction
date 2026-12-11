@@ -113,7 +113,7 @@ fn neutral(dark: bool) -> Kit {
 /// mustn't hold switches or checkboxes, whose edges are `std_border` too.
 pub fn popover_kit(k: &Kit, min_width: f32, max_width: f32) -> Kit {
     let mut k = k.clone();
-    k.metrics.popover = Some(rune_kit::PopoverMetrics { min_width, max_width });
+    k.metrics.popover = Some(rune_kit::PopoverMetrics { min_width, max_width, ..rune_kit::PopoverMetrics::kit(&k) });
     k.c.std_border = mix(k.c.surface_raised, k.c.text_base, 0.1);
     k
 }

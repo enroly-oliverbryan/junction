@@ -40,7 +40,7 @@ use crate::sources::opencode_live::LiveCommand;
 use crate::view::red;
 
 /// The session view's palette for Junction's kit (after `sync_theme`).
-pub fn palette(k: &Kit) -> &'static Pal {
+pub fn palette(k: &Kit) -> std::sync::Arc<Pal> {
     pal(k.dark)
 }
 
@@ -138,7 +138,7 @@ impl TimelineHost for State {
     }
     fn session_title(&self, session: &str) -> Option<String> {
         let recorded = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.title.clone());
-        recorded.or_else(|| self.agents.live.info(session).map(|i| i.title.clone()))
+        recorded.or_else(|| self.agents.live.info(session).map(|i| i.title.to_string()))
     }
     fn is_session_live(&self, session: &str) -> bool {
         self.agent_running(session) || self.agents.live.running.contains(session)
@@ -185,11 +185,11 @@ impl TimelineHost for State {
     }
     /// Inline code in a finished reply that names a file in the session's folder: those draw as
     /// links (OpenCode Desktop's file paths in code). Cached per reply, so it reads the disk once.
-    fn code_links(&self, body: &str, live: bool) -> Option<std::rc::Rc<std::collections::HashSet<String>>> {
+    fn code_links(&self, session: &str, body: &str, live: bool) -> Option<std::rc::Rc<HashMap<String, Option<String>>>> {
         if live {
             return None;
         }
-        let dir = self.agents.live.focused.as_deref().and_then(|id| self.session_directory(id))?;
+        let dir = self.session_directory(session)?;
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -380,7 +380,7 @@ impl ComposerHost for State {
         let dir = std::path::PathBuf::from(self.session_directory(&session).unwrap_or_default());
         let live = &mut self.agents.live;
         if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
-            t.messages.push(Message::User { id: id.clone(), text: text.clone() });
+            t.messages.push(Message::User { id: id.clone(), text: text.as_str().into() });
             live.transcript_version += 1;
         }
         // The suggestion was for the run this reply follows.
@@ -542,7 +542,7 @@ impl State {
                 if let Some((_, paths)) = self.attachments_mut(to)
                     && !paths.iter().any(|p| p.path == path)
                 {
-                    paths.push(PathAttachment { name, mime, path });
+                    paths.push(PathAttachment { name, mime, path, mentions: Vec::new() });
                 }
             }
             Ok(_) => self.attach_error(to, format!("{name} is a folder")),
@@ -619,8 +619,8 @@ pub(crate) fn pick_attachments(tx: &mut Tx, to: AttachTo) {
 }
 
 /// Inline code spans in `body` that name a file under `dir` (a path, maybe with `:line`).
-fn file_spans(body: &str, dir: &Path) -> std::collections::HashSet<String> {
-    let mut found = std::collections::HashSet::new();
+fn file_spans(body: &str, dir: &Path) -> HashMap<String, Option<String>> {
+    let mut found = HashMap::new();
     let mut in_fence = false;
     for line in body.lines() {
         if line.trim_start().starts_with("```") {
@@ -635,7 +635,7 @@ fn file_spans(body: &str, dir: &Path) -> std::collections::HashSet<String> {
         while let (Some(code), Some(_)) = (parts.next(), parts.next()) {
             let looks_like_path = !code.is_empty() && !code.contains(char::is_whitespace) && (code.contains('/') || code.contains('.'));
             if looks_like_path && crate::editor::target(code, Some(dir)).is_some() {
-                found.insert(code.to_owned());
+                found.insert(code.to_owned(), None);
             }
         }
     }
@@ -687,12 +687,13 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     if s.agents.live.focused.is_none() {
         return Vec::new();
     }
-    let mut layer = session_view::overlays(s, palette(k), cx);
-    layer.extend(crate::composer::overlays(s, palette(k), cx));
-    layer.extend(crate::chat_features::overlays(s, palette(k)));
-    layer.extend(crate::subagents::overlays(s, palette(k)));
-    layer.extend(crate::history::overlays(s, palette(k), cx));
-    layer.extend(crate::pickers::overlays(s, palette(k)));
+    let p = palette(k);
+    let mut layer = session_view::overlays(s, &p, cx);
+    layer.extend(crate::composer::overlays(s, &p, cx));
+    layer.extend(crate::chat_features::overlays(s, &p));
+    layer.extend(crate::subagents::overlays(s, &p));
+    layer.extend(crate::history::overlays(s, &p, cx));
+    layer.extend(crate::pickers::overlays(s, &p));
     layer
 }
 
@@ -876,7 +877,8 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
             row().child(crate::view::button("Send again").on_press(move |s: &mut State| s.resend_first_prompt(&id)).build(k).key("chat-resend")),
         );
     }
-    let p = palette(k);
+    let pal_ = palette(k);
+    let p = &*pal_;
     let Some(id) = live.shown() else { return pane.child(head) };
     if let Some(bar) = crate::chat_features::find_bar(s, p) {
         head = head.child(bar);
@@ -933,7 +935,7 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let body = "Change `src/main.rs:42` and `src/nope.rs`, not `Cargo.lock` or `let x = 1`.\n```\n`src/agent.rs`\n```\nSee `src/chat.rs`.";
         let found = file_spans(body, dir);
-        let mut found: Vec<&str> = found.iter().map(String::as_str).collect();
+        let mut found: Vec<&str> = found.keys().map(String::as_str).collect();
         found.sort();
         assert_eq!(found, ["Cargo.lock", "src/chat.rs", "src/main.rs:42"], "not a missing file, a sentence, or code in a fence");
     }

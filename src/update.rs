@@ -520,7 +520,7 @@ pub fn settings_section(s: &State, k: &Kit) -> El {
     }
     let repo = s.settings.update_repo.clone().unwrap_or_else(|| "The checkout this build came from".into());
     let choose = button("Choose")
-        .on_press_tx(|_: &mut State, tx| {
+        .on_press(|_: &mut State, tx: &mut rune::Tx| {
             let options = rune::FileDialogOptions { title: "Choose Junction's repository".into(), ..Default::default() };
             tx.open_folder(options, |s: &mut State, picked, _| {
                 if let Ok(Some(path)) = picked {

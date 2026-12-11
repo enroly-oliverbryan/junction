@@ -67,7 +67,8 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
 
 /// One row's keycaps: each chord a set of chips, side by side.
 fn keycaps(keys: &Keys, k: &Kit) -> El {
-    let p = crate::chat::palette(k);
+    let pal_ = crate::chat::palette(k);
+    let p = &*pal_;
     let sets: Vec<Vec<String>> = match keys {
         Keys::Chords(chords) => chords.iter().filter_map(|c| Keybind::new(c).chords().first().map(|c| keymap::caps(*c))).collect(),
         Keys::Chat(b) => vec![b.keycaps()],

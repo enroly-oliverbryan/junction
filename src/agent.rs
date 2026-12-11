@@ -653,7 +653,7 @@ fn attach_button(k: &Kit) -> El {
         .variant(rune_kit::IconButtonVariant::GhostMuted)
         .label("Attach files")
         .help("Attach files")
-        .on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .on_press(|s: &mut State, tx: &mut Tx| {
             if let Some(d) = &mut s.agents.dialog {
                 d.attach_error = None;
             }
@@ -737,7 +737,7 @@ fn existing_fields(s: &State, d: &StartDialog, k: &Kit) -> El {
             }
         }
     };
-    let picked = d.picked.is_some() && s.connectable(d).iter().any(|x| Some(&x.id) == d.picked.as_ref());
+    let picked = d.picked.is_some() && s.connectable(d).iter().any(|x| d.picked.as_deref() == Some(x.id.as_str()));
     let connect = button("Connect").disabled(!picked).on_press(|s: &mut State| s.connect_agent()).build(k).key("connect-go");
     col()
         .w_full()
@@ -759,13 +759,13 @@ fn el_msg(m: String, color: Color, k: &Kit) -> El {
 /// One of the service's sessions: its title, then its folder and when it was last updated.
 fn connect_row(x: &SessionInfo, picked: bool, ticket_key: &str, now: i64, k: &Kit) -> El {
     let c = &k.c;
-    let title = if x.title.trim().is_empty() { "Untitled session".to_owned() } else { x.title.clone() };
+    let title = if x.title.trim().is_empty() { "Untitled session".to_owned() } else { x.title.to_string() };
     let mut meta = folder_name(&x.directory);
     if x.updated > 0 {
         meta.push_str(&format!(" · {}", ago(now - x.updated / 1000)));
     }
     let names_ticket = x.title.to_lowercase().contains(&ticket_key.to_lowercase());
-    let id = x.id.clone();
+    let id = x.id.to_string();
     let row_ = col()
         .key(format!("connect-{}", x.id))
         .role("radio")
@@ -865,7 +865,7 @@ fn model_field(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
 fn choose_folder_button(k: &Kit) -> El {
     button("Choose folder…")
         .help("Any folder: it's added to your checkouts")
-        .on_press_tx(|_: &mut State, tx| {
+        .on_press(|_: &mut State, tx: &mut rune::Tx| {
             let options = rune::FileDialogOptions { title: "Choose a checkout".into(), ..Default::default() };
             tx.open_folder(options, |s: &mut State, picked, _| match picked {
                 Ok(Some(path)) => s.choose_folder(path),

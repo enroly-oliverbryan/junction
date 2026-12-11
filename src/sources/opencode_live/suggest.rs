@@ -33,7 +33,7 @@ impl Runner {
             return;
         }
         let Some(info) = self.live.info.get(root) else { return };
-        let Some(idle) = info.idle.filter(|_| info.outcome.as_deref() == Some("succeeded")) else { return };
+        let Some(idle) = info.idle.filter(|_| info.outcome_str() == Some("succeeded")) else { return };
         if self.suggested.insert(root.to_owned(), idle) == Some(idle) {
             return;
         }

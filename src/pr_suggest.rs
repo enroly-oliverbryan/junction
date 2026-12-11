@@ -242,7 +242,8 @@ pub fn for_call<'a>(s: &'a State, session: &str, call: &session_view::tools::Cal
     if !is_suggest_call(call.name) || *call.status != opencode_kit::model::ToolStatus::Completed {
         return None;
     }
-    let title = call.input["title"].as_str()?.trim();
+    let input = call.payload.input();
+    let title = input["title"].as_str()?.trim();
     // A subagent's call shows in its own session; its suggestion is its root's (the chat's).
     let focused = s.agents.live.focused.as_deref();
     s.agents.prs.list.iter().find(|p| (p.session == session || Some(p.session.as_str()) == focused) && p.title == title)
@@ -553,7 +554,8 @@ mod tests {
         s.got_pr(suggestion("Copy button"));
         let found = |s: &State, name: &str, status: ToolStatus, title: &str| {
             let input = serde_json::json!({"title": title, "body": ""});
-            let call = session_view::tools::Call { id: "t1", name, status: &status, input: &input, metadata: &serde_json::Value::Null };
+            let payload = opencode_kit::model::ToolPayload::new(name, input, serde_json::Value::Null);
+            let call = session_view::tools::Call::from_payload("t1", name, &status, &payload);
             for_call(s, "ses_2", &call).map(|p| p.title.clone())
         };
         assert_eq!(found(&s, "junction.suggest_pr", ToolStatus::Completed, "Copy button").as_deref(), Some("Copy button"));

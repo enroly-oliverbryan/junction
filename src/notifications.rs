@@ -37,11 +37,15 @@ pub fn event(s: &mut State, ty: &str, data: &Value, session: &str, root: &str, r
     if session != root {
         s.agents.live.notices.roots.insert(session.to_owned(), root.to_owned());
     }
-    // The master runs on every digest: only what it asks of me posts, not its runs ending.
-    if ty.starts_with("session.execution.") && s.is_master(root) {
+    if quiet(s, ty, root) {
         return;
     }
     notifications::notify_event(s, ty, data, session, running_child, &mut |want| want);
+}
+
+/// The master runs on every digest: only what it asks of me posts, not its runs ending.
+fn quiet(s: &State, ty: &str, root: &str) -> bool {
+    ty.starts_with("session.execution.") && s.is_master(root)
 }
 
 /// A request was answered or cancelled, here or elsewhere: its notification goes.
@@ -108,74 +112,34 @@ impl NotificationsHost for State {
 mod tests {
     use super::*;
 
-    /// A sink that records what would be posted, standing in for Notification Center.
-    struct Record(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
-    impl notifications::Sink for Record {
-        fn focused(&self) -> bool {
-            false
-        }
-        fn post(&mut self, note: &notifications::Note, _server: &str) {
-            self.0.borrow_mut().push(format!("{} {} | {}", note.id, note.title, note.body));
-        }
-        fn remove(&mut self, id: &str) {
-            self.0.borrow_mut().retain(|n| !n.starts_with(&format!("{id} ")));
-        }
-    }
-
-    fn state() -> (State, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
-        let mut s = crate::tests::agent_state();
-        let posted = std::rc::Rc::default();
-        s.agents.live.notices.notifier.set_sink(Some(Box::new(Record(std::rc::Rc::clone(&posted)))));
-        (s, posted)
-    }
+    // What posts and when it goes is opencode-feature-notifications' (it takes no stand-in
+    // sink); these are Junction's own rules around it.
 
     #[test]
-    fn a_subagents_permission_posts_for_its_root_and_goes_when_answered() {
-        let (mut s, posted) = state();
+    fn a_subagent_belongs_to_its_root() {
+        let mut s = crate::tests::agent_state();
         let root = s.agents.sessions[0].id.clone();
         let data = serde_json::json!({"id": "per_1", "sessionID": "ses_child", "permission": "bash", "patterns": ["ls"]});
         event(&mut s, "permission.asked", &data, "ses_child", &root, false);
-        assert_eq!(posted.borrow().len(), 1, "{:?}", posted.borrow());
-        assert!(posted.borrow()[0].starts_with("req-per_1 "));
-        settled(&mut s, "per_1");
-        assert!(posted.borrow().is_empty());
+        assert_eq!(s.root_session_id("ses_child"), root);
+        assert!(s.is_tab_open(&root));
     }
 
     #[test]
-    fn a_finished_run_posts_only_when_switched_on_and_goes_once_seen() {
-        let (mut s, posted) = state();
-        let root = s.agents.sessions[0].id.clone();
-        let done = serde_json::json!({"sessionID": root});
-        s.settings.notify.agent = false;
-        event(&mut s, "session.execution.succeeded", &done, &root, &root, false);
-        assert!(posted.borrow().is_empty(), "switched off");
-        s.settings.notify.agent = true;
-        event(&mut s, "session.execution.succeeded", &done, &root, &root, true);
-        assert!(posted.borrow().is_empty(), "a subagent still runs");
-        event(&mut s, "session.execution.succeeded", &done, &root, &root, false);
-        assert_eq!(posted.borrow().len(), 1);
-        seen(&mut s, &root);
-        assert!(posted.borrow().is_empty());
-    }
-
-    #[test]
-    fn the_masters_runs_ending_post_nothing_but_its_requests_do() {
-        let (mut s, posted) = state();
+    fn the_masters_runs_ending_are_quiet_but_its_requests_arent() {
+        let mut s = crate::tests::agent_state();
         let master = crate::model::AgentSession { id: "ses_m".into(), title: "Master".into(), role: crate::model::Role::Master, sent: true, ..Default::default() };
         s.agents.sessions.push(master);
-        event(&mut s, "session.execution.succeeded", &serde_json::json!({"sessionID": "ses_m"}), "ses_m", "ses_m", false);
-        event(&mut s, "session.execution.failed", &serde_json::json!({"sessionID": "ses_m"}), "ses_m", "ses_m", false);
-        assert!(posted.borrow().is_empty(), "it runs on every digest");
-        let data = serde_json::json!({"id": "per_m", "sessionID": "ses_m", "permission": "bash", "patterns": ["ls"]});
-        event(&mut s, "permission.asked", &data, "ses_m", "ses_m", false);
-        assert_eq!(posted.borrow().len(), 1);
+        assert!(quiet(&s, "session.execution.succeeded", "ses_m"), "it runs on every digest");
+        assert!(quiet(&s, "session.execution.failed", "ses_m"));
+        assert!(!quiet(&s, "permission.asked", "ses_m"));
+        let root = s.agents.sessions[0].id.clone();
+        assert!(!quiet(&s, "session.execution.succeeded", &root));
     }
 
     #[test]
-    fn sessions_junction_didnt_start_post_nothing() {
-        let (mut s, posted) = state();
-        let data = serde_json::json!({"id": "per_2", "sessionID": "ses_other"});
-        event(&mut s, "permission.asked", &data, "ses_other", "ses_other", false);
-        assert!(posted.borrow().is_empty());
+    fn sessions_junction_didnt_start_have_no_tab() {
+        let s = crate::tests::agent_state();
+        assert!(!s.is_tab_open("ses_other"));
     }
 }
