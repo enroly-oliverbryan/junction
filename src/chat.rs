@@ -865,7 +865,7 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
     }
     match s.agents.commits.pushed.get(&a.id).map(|(result, _)| result) {
         Some(Ok(what)) => head = head.child(text(format!("Pushed {what}")).font(k.ty.small).color(crate::view::green(k)).key("pushed")),
-        Some(Err(e)) => head = head.child(text(format!("Push failed: {e}")).font(k.ty.small).color(red(k)).wrap().key("push-failed")),
+        Some(Err(e)) => head = head.child(text(format!("Push failed: {e}")).font(k.ty.small).color(red(k)).wrap().max_lines(3).key("push-failed")),
         None => {}
     }
     // Its first prompt didn't go.

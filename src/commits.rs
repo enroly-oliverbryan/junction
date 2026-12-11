@@ -37,7 +37,7 @@ pub struct Commits {
     /// `LAST_FOR` (`expire`).
     pub last: HashMap<String, (String, String, Instant)>,
     /// Sessions whose folder is being pushed, and each one's last push: what went (shown for
-    /// `LAST_FOR`), or why not (shown until the next push), and when.
+    /// `LAST_FOR`), or why not (shown for `PUSH_ERROR_FOR`), and when.
     pub pushing: HashSet<String>,
     pub pushed: HashMap<String, (Result<String, String>, Instant)>,
     /// How many commits a push of each session's folder would send, as last read
@@ -346,23 +346,32 @@ impl State {
 /// chat's header show.
 pub(crate) const LAST_FOR: Duration = Duration::from_secs(3);
 
-/// Drops "Committed <sha>", "Pushed …" and "Opened pull request" lines shown for `LAST_FOR` (a
-/// failed push stays), and wakes when the next one is due. From `poll`; whether any went.
+/// How long "Push failed: …" in the chat's header shows: longer than `LAST_FOR`, to be read.
+pub(crate) const PUSH_ERROR_FOR: Duration = Duration::from_secs(10);
+
+/// How long a push's result shows.
+fn push_shown_for(result: &Result<String, String>) -> Duration {
+    if result.is_ok() { LAST_FOR } else { PUSH_ERROR_FOR }
+}
+
+/// Drops "Committed <sha>", "Pushed …" and "Opened pull request" lines shown for `LAST_FOR` and
+/// "Push failed: …" shown for `PUSH_ERROR_FOR`, and wakes when the next one is due. From `poll`;
+/// whether any went.
 pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
     let (c, prs) = (&mut s.agents.commits, &mut s.agents.prs);
     let count = |c: &Commits, prs: &crate::pr_suggest::Prs| c.last.len() + c.pushed.len() + prs.opened.len();
     let before = count(c, prs);
     c.last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
-    c.pushed.retain(|_, (result, at)| result.is_err() || at.elapsed() < LAST_FOR);
-    // One with a note stays until dismissed or replaced, as a failed push does.
+    c.pushed.retain(|_, (result, at)| at.elapsed() < push_shown_for(result));
+    // One with a note stays until dismissed or replaced.
     prs.opened.retain(|_, o| o.note.is_some() || o.at.elapsed() < LAST_FOR);
     let shown = c
         .last
         .values()
-        .map(|(_, _, at)| at)
-        .chain(c.pushed.values().filter(|(r, _)| r.is_ok()).map(|(_, at)| at))
-        .chain(prs.opened.values().filter(|o| o.note.is_none()).map(|o| &o.at));
-    if let Some(left) = shown.map(|at| LAST_FOR.saturating_sub(at.elapsed())).min() {
+        .map(|(_, _, at)| (at, LAST_FOR))
+        .chain(c.pushed.values().map(|(r, at)| (at, push_shown_for(r))))
+        .chain(prs.opened.values().filter(|o| o.note.is_none()).map(|o| (&o.at, LAST_FOR)));
+    if let Some(left) = shown.map(|(at, for_)| for_.saturating_sub(at.elapsed())).min() {
         tx.wake_after(left);
     }
     count(c, prs) != before
@@ -579,7 +588,10 @@ mod tests {
         assert_eq!(s.agents.commits.pushed.get(&id).map(|p| &p.0), Some(&Err("rejected".into())));
         let mut tx = rune::Tx::default();
         s.agents.commits.pushed.get_mut(&id).unwrap().1 = Instant::now() - LAST_FOR;
-        assert!(!expire(&mut s, &mut tx), "a failed push stays");
+        assert!(!expire(&mut s, &mut tx), "a failed push shows for longer");
+        s.agents.commits.pushed.get_mut(&id).unwrap().1 = Instant::now() - PUSH_ERROR_FOR;
+        assert!(expire(&mut s, &mut tx), "then goes");
+        s.got_git(GitDone::Pushed { session: id.clone(), result: Err("rejected".into()) });
         s.push_session(&id);
         assert_eq!(s.agents.commits.pushed.get(&id), None, "a new push clears the last result");
         s.got_git(GitDone::Pushed { session: id.clone(), result: Ok("ENROLY-1 to origin".into()) });
