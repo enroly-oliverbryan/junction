@@ -930,9 +930,9 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         .child(el().pt(2.0).child(key))
         .child(col().grow(1.0).shrink().w(0.0).gap(3.0).child(head).child(meta))
         .on_press(move |s: &mut State| s.select(&id));
-    // The accent bar marks the selection; a muted one marks my tickets among others'.
+    // An accent outline marks the selection, as on a card; a muted bar marks my tickets among others'.
     if selected {
-        body = body.border_sides([0.0, 0.0, 0.0, 2.0], c.bg_accent);
+        body = body.radius(k.radius.md).border(1.5, c.bg_accent);
     } else if show_others && t.mine {
         body = body.border_sides([0.0, 0.0, 0.0, 2.0], mine_outline(k));
     }
