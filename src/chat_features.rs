@@ -193,7 +193,6 @@ impl State {
     pub(crate) fn compact(&mut self, session: String, model: Option<opencode_kit::model::ModelRef>) {
         use opencode_kit::client::Write;
         let id = opencode_kit::client::message_id();
-        self.clear_agent_error(&session);
         self.live(crate::sources::opencode_live::LiveCommand::Write(Box::new(crate::sources::opencode_live::Tracked(Write::Compact { session, id, model }))));
     }
 }
@@ -298,7 +297,7 @@ mod tests {
         assert_eq!(compact_blocked(&s), Some("Compacting waits for the run to finish"));
         s.compact_session();
         assert_eq!(compacted(&mut rx), None);
-        assert!(s.agents.live.error("ses_2").is_some(), "says why on the chat's error line");
+        assert_eq!(s.toasts.current().map(|t| t.title.as_str()), Some("Compacting waits for the run to finish"), "a toast says why");
 
         s.agents.live.sessions[0].state = SessionState::Idle;
         let done = Compaction { id: "cmp_1".into(), status: CompactionStatus::Completed, manual: true, ..Default::default() };

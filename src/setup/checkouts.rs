@@ -83,14 +83,31 @@ impl State {
             .map(|a| a.directory.clone())
             .collect();
         self.form.purging = true;
-        self.form.purged = None;
         self.send(Command::PurgeSessionFolders { keep });
     }
 
     /// The worker purged them.
-    pub(crate) fn purged_session_folders(&mut self, purged: session_folders::Purged) {
+    pub(crate) fn purged_session_folders(&mut self, p: session_folders::Purged) {
         self.form.purging = false;
-        self.form.purged = Some(purged);
+        let mut said = match p.removed.len() {
+            0 => "Nothing to purge".to_owned(),
+            1 => format!("Purged 1 folder ({})", session_folders::bytes_label(p.bytes)),
+            n => format!("Purged {n} folders ({})", session_folders::bytes_label(p.bytes)),
+        };
+        match p.sessions {
+            0 => {}
+            1 => said.push_str(" and 1 session"),
+            n => said.push_str(&format!(" and {n} sessions")),
+        }
+        let kept = match p.kept {
+            0 => String::new(),
+            n => format!("Kept {n} in use"),
+        };
+        if p.errors.is_empty() {
+            self.toast_succeed(said, kept);
+        } else {
+            self.toast_fail(said, p.errors.join("\n"));
+        }
     }
 }
 
@@ -144,25 +161,6 @@ pub(super) fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -
         crate::view::popover(pop, k, layer)
     };
     sec = sec.child(left(purge));
-    if let Some(p) = &s.form.purged {
-        let mut said = match p.removed.len() {
-            0 => "Nothing to purge".to_owned(),
-            1 => format!("Purged 1 folder ({})", session_folders::bytes_label(p.bytes)),
-            n => format!("Purged {n} folders ({})", session_folders::bytes_label(p.bytes)),
-        };
-        match p.sessions {
-            0 => {}
-            1 => said.push_str(" and 1 session"),
-            n => said.push_str(&format!(" and {n} sessions")),
-        }
-        if p.kept > 0 {
-            said.push_str(&format!("; kept {} in use", p.kept));
-        }
-        sec = sec.child(note(format!("{said}."), k).key("purged"));
-        for e in &p.errors {
-            sec = sec.child(error(e.clone(), k));
-        }
-    }
     sec
 }
 

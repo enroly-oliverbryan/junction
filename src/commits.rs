@@ -9,7 +9,6 @@
 //! suggestions until they're committed or dismissed.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 use std::path::Path;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
@@ -29,9 +28,8 @@ pub struct Commits {
     pub list: Vec<CommitSuggestion>,
     /// Each one's freshness as last checked, or why it couldn't be.
     pub fresh: HashMap<i64, Result<Freshness, String>>,
-    /// Suggestions whose files are being opened, and why the last Open diff failed.
+    /// Suggestions whose files are being opened (a failure is a toast).
     pub opening: HashSet<i64>,
-    pub errors: HashMap<i64, String>,
     /// The Commit popover, while open.
     pub form: Option<CommitForm>,
     /// The open popover's diff, as last read (`CommitForm::shown`).
@@ -201,7 +199,6 @@ impl State {
     pub fn open_diff(&mut self, id: i64) {
         let Some(c) = self.commit(id) else { return };
         let job = GitJob::Open { id, dir: c.directory.clone(), files: c.files.clone(), editor: self.settings.editor.clone() };
-        self.agents.commits.errors.remove(&id);
         self.agents.commits.opening.insert(id);
         self.send(Command::Git(job));
     }
@@ -250,7 +247,6 @@ impl State {
         let c = &mut self.agents.commits;
         c.list.retain(|x| x.id != id);
         c.fresh.remove(&id);
-        c.errors.remove(&id);
         c.opening.remove(&id);
         if c.form.as_ref().is_some_and(|f| f.id == id) {
             c.form = None;
@@ -361,7 +357,7 @@ impl State {
             GitDone::Opened { id, result } => {
                 commits.opening.remove(&id);
                 if let Err(e) = result {
-                    commits.errors.insert(id, e);
+                    self.toast_fail("Couldn't open the diff", e);
                 }
             }
             GitDone::Pushed { session, result } => {
@@ -422,22 +418,6 @@ impl State {
             },
         }
     }
-}
-
-/// How long "Opened pull request" under the tray shows.
-pub(crate) const LAST_FOR: Duration = Duration::from_secs(3);
-
-/// Drops "Opened pull request" lines shown for `LAST_FOR`, and wakes when the next one is due.
-/// From `poll`; whether any went.
-pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
-    let prs = &mut s.agents.prs;
-    let before = prs.opened.len();
-    // One with a note stays until dismissed or replaced.
-    prs.opened.retain(|_, o| o.note.is_some() || o.at.elapsed() < LAST_FOR);
-    if let Some(left) = prs.opened.values().filter(|o| o.note.is_none()).map(|o| LAST_FOR.saturating_sub(o.at.elapsed())).min() {
-        tx.wake_after(left);
-    }
-    prs.opened.len() != before
 }
 
 /// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
@@ -529,16 +509,13 @@ fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El
         Some(Err(e)) => meta = meta.child(text(e.clone()).font(k.ty.small).color(red(k)).truncate().shrink().min_w(0.0)),
         _ => {}
     }
-    let mut body = col()
+    let body = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(2.0)
         .child(text(subject(&sug.message).to_owned()).font(k.ty.ui).color(c.text_base).truncate())
         .child(meta);
-    if let Some(e) = commits.errors.get(&id) {
-        body = body.child(text(e.clone()).font(k.ty.small).color(red(k)).wrap());
-    }
     let opening = commits.opening.contains(&id);
     let diff = button(if opening { "Opening" } else { "Open diff" })
         .disabled(opening || clean)

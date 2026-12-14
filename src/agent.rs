@@ -29,8 +29,6 @@ pub struct Agents {
     pub open_standalone: bool,
     /// Starts in flight: ticket key and what it's starting in ("cas-shield, new worktree").
     pub starting: Vec<(String, String)>,
-    /// Ticket key and why its last start failed.
-    pub start_errors: Vec<(String, String)>,
     pub dialog: Option<StartDialog>,
     /// The session whose Disconnect is asking "are you sure", and which of its Disconnect buttons
     /// the popover hangs from (`disconnect`).
@@ -218,7 +216,6 @@ impl State {
         let Some(session) = d.picked.as_deref().and_then(|id| self.connectable(d).into_iter().find(|x| x.id == id)).cloned() else { return };
         let ticket_key = d.ticket_key.clone();
         self.agents.dialog = None;
-        self.agents.start_errors.retain(|(k, _)| *k != ticket_key);
         let req = ConnectRequest { ticket_key, session, checkouts: self.settings.checkouts.clone() };
         self.send(Command::ConnectAgent(Box::new(req)));
     }
@@ -313,7 +310,6 @@ impl State {
             Some(c) if worktree => format!("{}, new worktree", c.name),
             Some(c) => c.name.clone(),
         };
-        self.agents.start_errors.retain(|(k, _)| *k != d.ticket_key);
         self.agents.starting.push((d.ticket_key.clone(), label));
         self.agents.open_standalone |= ticket.is_none();
         let req = StartRequest { ticket, checkout, worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths };
@@ -434,15 +430,15 @@ impl State {
         self.send(Command::DisconnectAgent { session: id.to_owned(), ticket_key });
     }
 
-    pub fn agent_failed(&mut self, ticket_key: String, error: String) {
+    pub fn agent_failed(&mut self, ticket_key: String, what: &str, error: String) {
         if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == ticket_key) {
             self.agents.starting.remove(i);
         }
         if ticket_key.is_empty() {
             self.agents.open_standalone = false;
         }
-        self.agents.start_errors.retain(|(k, _)| *k != ticket_key);
-        self.agents.start_errors.push((ticket_key, error));
+        let title = if ticket_key.is_empty() { what.to_owned() } else { format!("{what} on {ticket_key}") };
+        self.toast_fail(title, error);
     }
 
     /// From the dialog with every model hidden: Settings › Models.
@@ -467,15 +463,14 @@ pub fn start_button(key: &str, k: &Kit) -> El {
 }
 
 /// The ticket's sessions as tabs over its chat (oldest first, a press shows one, a double press
-/// renames it), with starts in flight after them and the last failed start under them. Nothing
-/// when there are none.
+/// renames it), with starts in flight after them. Nothing when there are none (a failed start
+/// is a toast).
 pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
     let c = &k.c;
     // Recorded newest first.
     let mine: Vec<&AgentSession> = s.agents.sessions.iter().rev().filter(|x| x.ticket_key == ticket_key).collect();
     let starting: Vec<&String> = s.agents.starting.iter().filter(|(t, _)| t == ticket_key).map(|(_, l)| l).collect();
-    let failed = s.agents.start_errors.iter().find(|(t, _)| t == ticket_key).map(|(_, e)| e);
-    if mine.is_empty() && starting.is_empty() && failed.is_none() {
+    if mine.is_empty() && starting.is_empty() {
         return None;
     }
     let shown = s.pane_chat().map(|a| a.id.as_str());
@@ -504,10 +499,7 @@ pub fn tabs(s: &State, ticket_key: &str, k: &Kit) -> Option<El> {
                 .child(text(format!("Starting in {label}")).font(k.ty.small).color(c.text_muted).max_lines(1)),
         );
     }
-    let mut out = col().w_full().gap(6.0);
-    if let Some(err) = failed {
-        out = out.child(text(format!("Couldn't start: {err}")).font(k.ty.small).color(red(k)).wrap().px(16.0));
-    }
+    let out = col().w_full().gap(6.0);
     Some(out.child(strip))
 }
 
@@ -1102,9 +1094,9 @@ mod tests {
         let mut s = state();
         s.open_new_session();
         s.start_agent();
-        s.agent_failed(String::new(), "offline".into());
+        s.agent_failed(String::new(), "Couldn't start a session", "offline".into());
         assert!(!s.agents.open_standalone);
-        assert_eq!(s.agents.start_errors, [(String::new(), "offline".to_owned())]);
+        assert_eq!(s.toasts.current().map(|t| (t.title.as_str(), t.description.as_deref())), Some(("Couldn't start a session", Some("offline"))));
     }
 
     #[test]
@@ -1241,13 +1233,9 @@ mod tests {
     fn a_failed_start_replaces_the_last_error() {
         let mut s = state();
         s.agents.starting.push(("LUM-268".into(), "lumen".into()));
-        s.agent_failed("LUM-268".into(), "offline".into());
-        s.agent_failed("LUM-268".into(), "still offline".into());
+        s.agent_failed("LUM-268".into(), "Couldn't start a session", "offline".into());
         assert!(s.agents.starting.is_empty());
-        assert_eq!(s.agents.start_errors, [("LUM-268".to_owned(), "still offline".to_owned())]);
-        s.open_start_agent("LUM-268");
-        s.start_agent();
-        assert!(s.agents.start_errors.is_empty(), "starting again clears it");
+        assert_eq!(s.toasts.current().map(|t| t.title.as_str()), Some("Couldn't start a session on LUM-268"));
     }
 
     #[test]

@@ -9,8 +9,6 @@
 //! account from Settings, on the worker (`sync::Command::Git`); the store keeps the suggestion
 //! until it's opened or dismissed.
 
-use std::collections::HashMap;
-use std::time::Instant;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, TextArea, TextInput, glyphs};
@@ -29,18 +27,6 @@ pub struct Prs {
     pub list: Vec<PrSuggestion>,
     /// The Open pull request popover, while open.
     pub form: Option<PrForm>,
-    /// The pull request last opened or updated here, per session. Shown under the tray for
-    /// `commits::LAST_FOR` (`commits::expire`), or, with a note, until dismissed or replaced.
-    pub opened: HashMap<String, OpenedPr>,
-}
-
-pub struct OpenedPr {
-    pub title: String,
-    pub url: String,
-    pub update: bool,
-    /// What didn't go as asked (a base GitHub refused for a stack).
-    pub note: Option<String>,
-    pub at: Instant,
 }
 
 pub struct PrForm {
@@ -91,7 +77,6 @@ impl State {
             prs.form = None;
         }
         prs.list.retain(|x| x.session != p.session);
-        prs.opened.remove(&p.session);
         prs.list.push(p);
     }
 
@@ -212,8 +197,10 @@ impl State {
                     let title = title.or_else(|| prs.list.iter().find(|p| p.id == id).map(|p| p.title.clone())).unwrap_or_default();
                     let url = opened.url;
                     let text = opened_note(update, &url, &title, opened.note.as_deref());
-                    let description = format!("{} pull request: {title}", if update { "Updated" } else { "Opened" });
-                    prs.opened.insert(session.clone(), OpenedPr { title, url: url.clone(), update, note: opened.note, at: Instant::now() });
+                    let what = if update { "Updated" } else { "Opened" };
+                    let description = format!("{what} pull request: {title}");
+                    // A note (a base GitHub refused for a stack) stays until closed.
+                    self.toast_view(format!("{what} pull request"), title, &url, opened.note);
                     self.settle_pr(id, PrState::Opened(url));
                     self.tell_agent(&session, "pr-opened", description, text);
                     // The push moved the branch, and the board's pull requests have a new one.
@@ -289,8 +276,8 @@ pub fn row_action_version(s: &State) -> u64 {
     h.finish()
 }
 
-/// What the tray shows for the session: its pending suggestion and the pull request last opened
-/// here. Empty when there's neither.
+/// What the tray shows for the session: its pending suggestion. Empty when there's none. Once
+/// opened or updated, a toast says so, with View.
 pub fn tray_rows(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Vec<El> {
     let c = &k.c;
     let mut out = Vec::new();
@@ -301,33 +288,6 @@ pub fn tray_rows(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Vec<
         };
         out.push(text(label).font(k.ty.small).color(c.text_faint).key("pr-label"));
         out.push(suggestion_row(s, p, k, layer));
-    }
-    if let Some(o) = s.agents.prs.opened.get(session) {
-        let what = if o.update { "Updated" } else { "Opened" };
-        let mut line = row()
-            .key("pr-opened")
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(text(format!("{what} pull request: {}", o.title)).font(k.ty.small).color(crate::view::green(k)).truncate().grow(1.0).shrink().min_w(0.0))
-            .child(crate::view::open_button("View", &o.url, "pr-opened-view", k));
-        if o.note.is_some() {
-            let session = session.to_owned();
-            let close = IconButton::new(&glyphs::CLOSE)
-                .variant(IconButtonVariant::GhostMuted)
-                .label("Dismiss")
-                .help("Dismiss")
-                .on_press(move |s: &mut State| {
-                    s.agents.prs.opened.remove(&session);
-                })
-                .build(k)
-                .key("pr-opened-dismiss");
-            line = line.child(close);
-        }
-        out.push(line);
-        if let Some(note) = &o.note {
-            out.push(text(note.clone()).font(k.ty.small).color(amber(k)).wrap().key("pr-opened-note"));
-        }
     }
     out
 }
@@ -640,13 +600,9 @@ mod tests {
         let url = "https://github.com/lumen-labs/lumen/pull/12";
         s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok(Opened { url: url.into(), note: None }) });
         assert!(s.pr_for("ses_2").is_none() && s.agents.prs.form.is_none());
-        let o = s.agents.prs.opened.get("ses_2").unwrap();
-        assert_eq!((o.title.as_str(), o.url.as_str(), o.update), ("Copy button (edited)", url, false));
-        let mut tx = rune::Tx::default();
-        assert!(!crate::commits::expire(&mut s, &mut tx), "still showing");
-        s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
-        assert!(crate::commits::expire(&mut s, &mut tx), "gone after LAST_FOR");
-        assert!(s.agents.prs.opened.is_empty());
+        let t = s.toasts.current().unwrap();
+        assert_eq!((t.title.as_str(), t.description.as_deref(), t.persistent), ("Opened pull request", Some("Copy button (edited)"), false));
+        assert!(matches!(&t.action, Some(opencode_ui::toast::ToastAction::Custom(crate::toasts::Action::View(u))) if u == url));
     }
 
     #[test]
@@ -671,12 +627,12 @@ mod tests {
         s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: Some("feature/x".into()), pr: Some(pr) }) });
         assert_eq!(s.agents.prs.form.as_ref().unwrap().base.text, "main", "an edited base stays");
 
-        // A refused base change still updates it, and the note stays until dismissed.
+        // A refused base change still updates it, and its toast says so until closed.
         let note = "GitHub won't move #9 onto main because it's part of a stack".to_owned();
         s.got_pr_git(GitDone::PrOpened { id, session: "ses_2".into(), result: Ok(Opened { url: "https://github.com/lumen-labs/lumen/pull/9".into(), note: Some(note) }) });
-        s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
-        assert!(!crate::commits::expire(&mut s, &mut rune::Tx::default()));
-        assert!(s.agents.prs.opened.get("ses_2").is_some_and(|o| o.update && o.note.is_some()));
+        let t = s.toasts.current().unwrap();
+        assert_eq!(t.title, "Updated pull request");
+        assert!(t.persistent && t.next.as_deref().is_some_and(|n| n.contains("stack")));
     }
 
     #[test]

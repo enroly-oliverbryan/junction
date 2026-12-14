@@ -24,8 +24,6 @@ use crate::State;
 
 /// Where `Restore` is kept between the old build and the new.
 const RESTORE_KEY: &str = "update.restore";
-/// How long the toolbar says the update went in, after the restart.
-const NOTICE_FOR: Duration = Duration::from_secs(5);
 /// The installer quits Junction within seconds (it waits up to 10 for the quit, then 15 for the
 /// new build): longer, and it stopped first.
 const INSTALL_WITHIN: Duration = Duration::from_secs(90);
@@ -57,13 +55,6 @@ pub struct Build {
 }
 
 /// What the toolbar says after a restart onto an update.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Notice {
-    Updated(String),
-    /// The installer put the old build back: the new one didn't start.
-    RolledBack(String),
-}
-
 pub struct Updates {
     /// The running build's revision (None for `cargo run`).
     pub installed: Option<Version>,
@@ -73,7 +64,6 @@ pub struct Updates {
     /// When Restart started the installer: Junction quits any moment.
     pub installing: Option<Instant>,
     pub open: bool,
-    pub notice: Option<(Notice, Instant)>,
     /// The master head last built automatically, so a failed or discarded one isn't built
     /// again on every check.
     auto_built: Option<String>,
@@ -89,7 +79,6 @@ impl Default for Updates {
             build: None,
             installing: None,
             open: false,
-            notice: None,
             auto_built: None,
             next_id: 1,
         }
@@ -237,18 +226,25 @@ impl State {
             self.open_chat(id);
             self.agents.live.composer = rune::TextEdit::new(&r.draft);
         }
+        // A toast says whether the new build went in, or the installer put this one back.
         let went_in = self.updates.installed.as_ref().is_some_and(|v| v.rev == r.rev);
-        let notice = if went_in { Notice::Updated(r.label) } else { Notice::RolledBack(r.label) };
-        self.updates.notice = Some((notice, Instant::now()));
+        if went_in {
+            let title = self.updates.running().and_then(|v| v.number).map_or_else(|| "Updated".to_owned(), |n| format!("Updated to Version {n}"));
+            // The label says more than the title only for a branch's or a dirty build.
+            let more = if title.ends_with(&r.label) { String::new() } else { r.label };
+            self.toast_succeed(title, more);
+        } else {
+            self.toast_file(format!("{} didn't start", r.label), "The installer put this build back.", "Open the installer's log", self_update::install_log());
+        }
     }
 
-    fn open_update_log(&self, path: std::path::PathBuf) {
+    pub(crate) fn open_update_log(&self, path: std::path::PathBuf) {
         crate::editor::open(&crate::editor::Target { path, line: None, column: None }, self.settings.editor.as_deref());
     }
 }
 
-/// Clears the notice once it's shown for `NOTICE_FOR`, and gives up on an installer that hasn't
-/// quit Junction in `INSTALL_WITHIN`. From `poll`: whether that changed what shows.
+/// Gives up on an installer that hasn't quit Junction in `INSTALL_WITHIN`. From `poll`: whether
+/// that changed what shows.
 pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
     if let Some(at) = s.updates.installing {
@@ -263,21 +259,7 @@ pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
             }
         }
     }
-    changed | expire_notice(s, tx)
-}
-
-fn expire_notice(s: &mut State, tx: &mut rune::Tx) -> bool {
-    let Some((Notice::Updated(_), at)) = &s.updates.notice else { return false };
-    match NOTICE_FOR.checked_sub(at.elapsed()) {
-        Some(left) if !left.is_zero() => {
-            tx.wake_after(left);
-            false
-        }
-        _ => {
-            s.updates.notice = None;
-            true
-        }
-    }
+    changed
 }
 
 /// The session a build came from, by its title.
@@ -291,22 +273,17 @@ fn status(s: &State, k: &Kit) -> Option<(String, rune::Color, bool)> {
     let u = &s.updates;
     let c = &k.c;
     let newer = u.remote.as_ref().is_some_and(|r| r.as_ref().is_ok_and(Remote::newer));
-    Some(match (&u.build, &u.notice) {
+    Some(match &u.build {
         _ if u.installing.is_some() => ("Restarting".into(), c.text_muted, true),
-        (Some(b), _) => match &b.phase {
+        Some(b) => match &b.phase {
             Phase::Building(_) => ("Building update".into(), c.text_muted, true),
             Phase::Ready(_) => ("Restart to update".into(), green(k), false),
             Phase::Failed(_) => ("Update failed".into(), red(k), false),
         },
-        (None, Some((Notice::Updated(_), _))) => match u.running().and_then(|v| v.number) {
-            Some(n) => (format!("Updated to Version {n}"), green(k), false),
-            None => ("Updated".into(), green(k), false),
-        },
-        (None, Some((Notice::RolledBack(_), _))) => ("Update didn't start".into(), red(k), false),
-        (None, None) if newer => ("Update available".into(), amber(k), false),
-        (None, None) if u.checking => ("Checking for updates".into(), c.text_muted, true),
-        (None, None) if u.open && matches!(u.remote, Some(Err(_))) => ("Couldn't check for updates".into(), red(k), false),
-        (None, None) => return None,
+        None if newer => ("Update available".into(), amber(k), false),
+        None if u.checking => ("Checking for updates".into(), c.text_muted, true),
+        None if u.open && matches!(u.remote, Some(Err(_))) => ("Couldn't check for updates".into(), red(k), false),
+        None => return None,
     })
 }
 
@@ -373,15 +350,6 @@ fn popover_body(s: &State, k: &Kit) -> El {
     let mut body = col().key("update-popover").w(420.0).gap(12.0);
     let installed = u.running().map_or_else(|| "a development build".to_owned(), Version::label);
     body = body.child(row().gap(6.0).child(text("Running").font(k.ty.small).color(c.text_faint)).child(text(installed).font(k.ty.small_medium).color(c.text_base)));
-    match &u.notice {
-        Some((Notice::Updated(v), _)) => body = body.child(small(format!("Updated to {v}."), k)),
-        Some((Notice::RolledBack(v), _)) => {
-            body = body.child(text(format!("{v} didn't start, so the installer put this build back.")).font(k.ty.small).color(red(k)).wrap()).child(row().child(
-                button("Open the installer's log").on_press(|s: &mut State| s.open_update_log(self_update::install_log())).build(k).key("update-install-log"),
-            ));
-        }
-        None => {}
-    }
     if let Some(b) = &u.build {
         body = body.child(build_section(s, b, k));
     }
@@ -672,13 +640,15 @@ mod tests {
         assert!(next.inspector.is_open() && next.shows_selected("LUM-268"));
         assert_eq!(next.agents.live.focused.as_deref(), Some("ses_2"));
         assert_eq!(next.agents.live.composer.text, "Filter in the menu's query, and add a test for archived tags.");
-        assert!(matches!(&next.updates.notice, Some((Notice::Updated(v), _)) if v == "Version 170 + LUM-268 @ abc1234 + uncommitted changes"));
+        let t = next.toasts.current().unwrap();
+        assert_eq!((t.title.as_str(), t.description.as_deref()), ("Updated to Version 170", Some("Version 170 + LUM-268 @ abc1234 + uncommitted changes")));
 
         let mut old = crate::init();
         crate::scene_agents(&mut old);
         old.updates.installed = Some(fixture_installed());
         old.apply_restore(Restore { rev: "abc1234def".into(), label: "x".into(), ..Restore::default() });
-        assert!(matches!(old.updates.notice, Some((Notice::RolledBack(_), _))), "the old build opened again: the update didn't start");
+        let t = old.toasts.current().unwrap();
+        assert!(t.title == "x didn't start" && t.persistent, "the old build opened again: the update didn't start, until closed");
     }
 
     #[test]

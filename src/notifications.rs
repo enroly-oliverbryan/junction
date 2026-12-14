@@ -106,7 +106,6 @@ impl NotificationsHost for State {
             NotificationReply::Question(answer) => {
                 let Some(Pending::Form { session, .. }) = self.agents.live.request(request_id).cloned() else { return };
                 self.agents.live.answered.insert(request_id.to_owned());
-                self.clear_agent_error(&session);
                 self.live(LiveCommand::Answer { session, form: request_id.to_owned(), answer });
             }
         }

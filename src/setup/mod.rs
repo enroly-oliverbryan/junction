@@ -183,8 +183,6 @@ pub struct Form {
     pub confirm_purge: bool,
     /// A purge is under way.
     pub purging: bool,
-    /// What the last purge did.
-    pub purged: Option<session_folders::Purged>,
 }
 
 impl Form {
@@ -216,7 +214,6 @@ impl Form {
             session_folders: None,
             confirm_purge: false,
             purging: false,
-            purged: None,
         };
         form.show_accent(settings);
         form

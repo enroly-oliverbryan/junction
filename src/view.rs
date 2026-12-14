@@ -284,14 +284,13 @@ fn under_widget(w: f32, i: usize, n: usize) -> bool {
 }
 
 /// The card floating over the board's bottom-left corner: standalone sessions (with standalone
-/// starts under way or failed), after any ticket's session whose ticket has no card
+/// starts under way), after any ticket's session whose ticket has no card
 /// (`widget_sessions`), then today's calendar. None when it would be empty.
 fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let (linked, standalone) = widget_sessions(all, on_board);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
-    let failed = s.agents.start_errors.iter().find(|(t, _)| t.is_empty()).map(|(_, e)| e.as_str());
     // With OpenCode on, Sessions always shows: its + starts a standalone session.
-    let any_sessions = s.settings.opencode || !all.is_empty() || !starting.is_empty() || failed.is_some();
+    let any_sessions = s.settings.opencode || !all.is_empty() || !starting.is_empty();
     if !any_sessions && !s.settings.calendar {
         return None;
     }
@@ -308,7 +307,7 @@ fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: 
         .border(1.0, c.border_muted)
         .on_layout(|s: &mut State, r| s.widget_h = r[3]);
     if any_sessions {
-        card = card.child(sessions_section(s, &linked, &standalone, &starting, failed, k, layer));
+        card = card.child(sessions_section(s, &linked, &standalone, &starting, k, layer));
     }
     if s.settings.calendar {
         if any_sessions {
@@ -321,9 +320,8 @@ fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: 
 
 /// Sessions: ticket sessions with no card to show on, a divider, then standalone ones and
 /// standalone starts.
-/// The header folds the sessions away, as Today's folds the day; starts under way or failed
-/// still show.
-fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], failed: Option<&str>, k: &Kit, layer: &mut Vec<El>) -> El {
+/// The header folds the sessions away, as Today's folds the day; starts under way still show.
+fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let folded = !s.settings.sessions_open;
     let toggle = row()
@@ -356,7 +354,7 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
         );
     }
     let section = col().key("sessions").w_full().shrink().gap(8.0).child(head);
-    let any_standalone = !standalone.is_empty() || !starting.is_empty() || failed.is_some();
+    let any_standalone = !standalone.is_empty() || !starting.is_empty();
     if linked.is_empty() && !any_standalone {
         return section;
     }
@@ -370,25 +368,6 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     for label in starting {
         list = list.child(
             row().px(4.0).py(4.0).gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text(format!("Starting in {label}")).font(k.ty.small).color(c.text_muted).truncate()),
-        );
-    }
-    if let Some(e) = failed {
-        list = list.child(
-            row()
-                .key("standalone-failed")
-                .w_full()
-                .px(4.0)
-                .items_start()
-                .gap(6.0)
-                .child(text(format!("Couldn't start: {e}")).font(k.ty.small).color(red(k)).wrap().grow(1.0).shrink().w(0.0))
-                .child(
-                    IconButton::new(&glyphs::CLOSE)
-                        .variant(IconButtonVariant::GhostMuted)
-                        .label("Dismiss")
-                        .on_press(|s: &mut State| s.agents.start_errors.retain(|(t, _)| !t.is_empty()))
-                        .build(k)
-                        .key("standalone-failed-dismiss"),
-                ),
         );
     }
     for sess in standalone {

@@ -180,8 +180,9 @@ pub enum Event {
     Exported(Result<std::path::PathBuf, String>),
     /// Deleting a session didn't work: its title and why.
     DeleteFailed { title: String, error: String },
-    /// Starting, connecting, forking or disconnecting on this ticket failed; shown under it.
-    AgentFailed { ticket_key: String, error: String },
+    /// Starting, connecting, forking or disconnecting on this ticket failed: what didn't, and why
+    /// (a toast).
+    AgentFailed { ticket_key: String, what: &'static str, error: String },
     /// Creating the master session failed.
     MasterFailed(String),
     Models(Box<Result<opencode::Models, String>>),
@@ -991,11 +992,11 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
     let ticket_key = req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default();
     let store = match store {
         Ok(s) => s,
-        Err(e) => return emit(Event::AgentFailed { ticket_key, error: e }),
+        Err(e) => return emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error: e }),
     };
     let recorded = |store: &Store| emit_sessions(store, emit);
     if let Err(error) = start_recorded(&store, &req, &recorded) {
-        emit(Event::AgentFailed { ticket_key, error });
+        emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error });
     }
 }
 
@@ -1070,7 +1071,7 @@ fn purge_session_folders(store: Result<Store, String>, emit: &dyn Fn(Event), kee
 /// Only Junction's record goes: OpenCode keeps the session. A failed write is logged, and the
 /// list sent back still has the session, so it shows again.
 fn disconnect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str, ticket_key: &str) {
-    let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.to_owned(), error: format!("disconnecting {session}: {error}") });
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: ticket_key.to_owned(), what: "Couldn't disconnect the session", error });
     let store = match store {
         Ok(s) => s,
         Err(e) => return failed(e),
@@ -1156,7 +1157,7 @@ fn first_prompt_result(store: &Store, emit: &dyn Fn(Event), session: &str, sent:
 
 /// A fork has no first prompt of its own to send: it's recorded as sent.
 fn record_fork(store: Result<Store, String>, emit: &dyn Fn(Event), session: &AgentSession) {
-    let failed = |error: String| emit(Event::AgentFailed { ticket_key: session.ticket_key.clone(), error: format!("recording the fork {}: {error}", session.id) });
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: session.ticket_key.clone(), what: "Couldn't record the fork", error });
     let store = match store {
         Ok(s) => s,
         Err(e) => return failed(e),
@@ -1169,7 +1170,7 @@ fn record_fork(store: Result<Store, String>, emit: &dyn Fn(Event), session: &Age
 
 /// A session made elsewhere already has its prompts: it's recorded as sent, as a fork is.
 fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &opencode::ConnectRequest) {
-    let failed = |error: String| emit(Event::AgentFailed { ticket_key: req.ticket_key.clone(), error: format!("connecting {}: {error}", req.session.id) });
+    let failed = |error: String| emit(Event::AgentFailed { ticket_key: req.ticket_key.clone(), what: "Couldn't connect the session", error });
     let store = match store {
         Ok(s) => s,
         Err(e) => return failed(e),

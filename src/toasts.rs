@@ -24,6 +24,10 @@ pub const UNDO_FOR: f64 = 8.0;
 pub enum Action {
     /// Puts back the session deleted from its menu, before its delete is sent.
     UndoDelete(String),
+    /// Opens a link (a pull request just opened) in the browser.
+    View(String),
+    /// Opens a file (the installer's log) in the editor from Settings.
+    OpenFile(String, std::path::PathBuf),
 }
 
 impl ToastHost for State {
@@ -45,11 +49,17 @@ impl ToastHost for State {
     fn custom_action_meta(&self, action: &Action) -> ActionMeta {
         match action {
             Action::UndoDelete(id) => ActionMeta { key: "toast-undo", label: "Undo".into(), dedup: format!("undo:{id}") },
+            Action::View(url) => ActionMeta { key: "toast-view", label: "View".into(), dedup: format!("view:{url}") },
+            Action::OpenFile(label, path) => ActionMeta { key: "toast-open-file", label: label.clone(), dedup: format!("open:{}", path.display()) },
         }
     }
     fn on_custom_action(&mut self, id: u64, action: Action, tx: &mut Tx) {
         match action {
             Action::UndoDelete(session) => self.undo_delete(&session),
+            Action::View(url) => {
+                let _ = tx.open_url(&url);
+            }
+            Action::OpenFile(_, path) => self.open_update_log(path),
         }
         toast::dismiss_id(self, id);
         tx.instant();
@@ -96,6 +106,32 @@ impl State {
             ..Entry::new(title, Some(name), false)
         };
         toast::show(self, entry, Some(toast::DURATION));
+    }
+
+    /// A success with View, opening `url`; one with a `note` (what didn't go as asked) stays
+    /// until closed.
+    pub(crate) fn toast_view(&mut self, title: impl Into<String>, description: impl Into<String>, url: &str, note: Option<String>) {
+        let description = description.into();
+        let persistent = note.is_some();
+        let entry = Entry {
+            icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+            next: note,
+            action: Some(ToastAction::Custom(Action::View(url.to_owned()))),
+            ..Entry::new(title, Some(description).filter(|d| !d.is_empty()), persistent)
+        };
+        toast::show(self, entry, (!persistent).then_some(toast::DURATION));
+    }
+
+    /// A failure staying until closed, with a button opening `path` in the editor.
+    pub(crate) fn toast_file(&mut self, title: impl Into<String>, description: impl Into<String>, button: &str, path: std::path::PathBuf) {
+        let entry = Entry { action: Some(ToastAction::Custom(Action::OpenFile(button.to_owned(), path))), ..Entry::new(title, Some(description.into()), true) };
+        toast::show(self, entry, None);
+    }
+
+    /// A failure about a recorded session: what went wrong, the session it was in under it.
+    pub(crate) fn session_error(&mut self, session: &str, error: impl Into<String>) {
+        let about = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.short_title().to_owned()).unwrap_or_default();
+        toast::fail(self, error, about);
     }
 
     /// A toast with Undo for `UNDO_FOR`; its stack id.

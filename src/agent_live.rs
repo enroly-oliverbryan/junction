@@ -122,8 +122,6 @@ pub struct AgentLive {
     /// `junction` MCP on.
     watched: Vec<String>,
     folders: Vec<String>,
-    /// Session and why the last request about it failed.
-    pub errors: Vec<(String, String)>,
     /// The chat's composer text, and the files attached to it: inline (images, PDFs) and by path.
     pub composer: TextEdit,
     pub files: Vec<opencode_kit::model::Attachment>,
@@ -219,7 +217,6 @@ impl Default for AgentLive {
             activity_clock: 0,
             watched: Vec::new(),
             folders: Vec::new(),
-            errors: Vec::new(),
             composer: TextEdit::new(""),
             files: Vec::new(),
             paths: Vec::new(),
@@ -272,10 +269,6 @@ impl AgentLive {
         self.sessions.iter().find(|s| s.id == id)
     }
 
-    pub fn error(&self, id: &str) -> Option<&str> {
-        self.errors.iter().find(|(s, _)| s == id).map(|(_, e)| e.as_str())
-    }
-
     /// The pending request `id`, in any watched session.
     pub fn request(&self, id: &str) -> Option<&Pending> {
         self.sessions.iter().flat_map(|s| &s.pending).find(|p| p.id() == id)
@@ -287,7 +280,6 @@ impl State {
     /// (on the worker, `Command::GenerateTitle`).
     pub(crate) fn generate_title(&mut self, id: &str) {
         if self.agents.live.generating.insert(id.to_owned()) {
-            self.clear_agent_error(id);
             self.send(Command::GenerateTitle { session: id.to_owned() });
         }
     }
@@ -314,7 +306,6 @@ impl State {
         let id = id.to_owned();
         tx.save_file(options, move |s: &mut State, picked, _| match picked {
             Ok(Some(path)) => {
-                s.clear_agent_error(&id);
                 s.send(Command::ExportSession { session: id, path });
             }
             Ok(None) => {}
@@ -699,8 +690,7 @@ impl State {
                 let own: Vec<&str> = live.sessions.iter().flat_map(|ls| ls.pending.iter()).filter(|p| p.session() == session).map(|p| p.id()).collect();
                 let failed: Vec<String> = family.into_iter().chain(own).map(str::to_owned).collect();
                 live.answered.retain(|id| !failed.contains(id));
-                live.errors.retain(|(s, _)| *s != session);
-                live.errors.push((session, error));
+                self.session_error(&session, error);
             }
             LiveEvent::Unsent { session, id, error } => {
                 if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
@@ -727,8 +717,7 @@ impl State {
                         live.quotes.push(c);
                     }
                 }
-                live.errors.retain(|(s, _)| *s != session);
-                live.errors.push((session, format!("Your message didn't send: {error}")));
+                self.toast_fail("Your message didn't send", error);
             }
         }
     }
@@ -780,12 +769,7 @@ impl State {
         all
     }
 
-    pub(crate) fn clear_agent_error(&mut self, session: &str) {
-        self.agents.live.errors.retain(|(s, _)| s != session);
-    }
-
     pub(crate) fn stop_agent(&mut self, session: String) {
-        self.clear_agent_error(&session);
         self.live(LiveCommand::Stop(session));
     }
 

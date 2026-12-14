@@ -427,11 +427,11 @@ pub(crate) fn scene_update_failed(s: &mut State) {
     s.updates.build = Some(update::Build { id: 1, origin: update::Origin::Master, started: s.now - 300, phase: update::Phase::Failed(error.into()) });
 }
 
-/// Just restarted onto Version 170: the toolbar says so.
+/// Just restarted onto Version 170: a toast says so.
 pub(crate) fn scene_update_done(s: &mut State) {
     scene_board(s);
     let installed = update::fixture_installed();
-    s.updates.notice = Some((update::Notice::Updated(installed.label()), std::time::Instant::now()));
+    s.toast_succeed("Updated to Version 170", installed.label());
     s.updates.installed = Some(installed);
 }
 

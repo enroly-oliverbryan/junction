@@ -258,7 +258,7 @@ impl State {
                 Err(e) => self.toast_fail("Couldn't export the session", e),
             },
             Event::DeleteFailed { title, error } => self.toast_fail(format!("Couldn't delete {title}"), error),
-            Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
+            Event::AgentFailed { ticket_key, what, error } => self.agent_failed(ticket_key, what, error),
             Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
@@ -478,7 +478,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx) | update::poll(s, tx) | toasts::poll(s, now, tx);
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();

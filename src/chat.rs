@@ -454,7 +454,6 @@ impl ComposerHost for State {
             model,
             ..Prompt::default()
         };
-        self.clear_agent_error(&session);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
@@ -531,7 +530,6 @@ impl DockHost for State {
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         let Some(session) = self.agents.live.request(id).map(|p| p.session().to_owned()) else { return };
         self.agents.live.answered.insert(id.to_owned());
-        self.clear_agent_error(&session);
         self.sound(if decision == "reject" { crate::sounds::Sound::Deny } else { crate::sounds::Sound::Approve });
         self.live(LiveCommand::Reply { session, request: id.to_owned(), decision: decision.to_owned() });
     }
@@ -539,7 +537,6 @@ impl DockHost for State {
         let Some(Pending::Form { session, fields, .. }) = self.agents.live.request(id).cloned() else { return };
         let Some(answer) = self.agents.live.dock.answer(id, &fields) else { return };
         self.agents.live.answered.insert(id.to_owned());
-        self.clear_agent_error(&session);
         self.sound(crate::sounds::Sound::Approve);
         self.live(LiveCommand::Answer { session, form: id.to_owned(), answer });
     }
@@ -645,11 +642,12 @@ impl State {
         }
     }
 
-    /// Shows `error` in the chat's header, against its session.
+    /// A failure in the chat, as a toast naming its session.
     pub(crate) fn chat_error(&mut self, error: String) {
-        let Some(session) = self.agents.live.focused.clone() else { return };
-        self.agents.live.errors.retain(|(s, _)| *s != session);
-        self.agents.live.errors.push((session, error));
+        match self.agents.live.focused.clone() {
+            Some(session) => self.session_error(&session, error),
+            None => self.toast_fail(error, ""),
+        }
     }
 }
 
@@ -818,7 +816,6 @@ impl State {
         }
         a.title = a.titled(name);
         let title = a.title.clone();
-        self.clear_agent_error(&id);
         self.send(crate::sync::Command::RenameAgent { session: id, title });
     }
 }
@@ -908,9 +905,6 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
             .build(k)
             .key("close-chat");
         head = head.child(top.child(close)).child(title(s, a, k)).child(crate::agent_live::status_line(s, &a.id, k));
-    }
-    if let Some(e) = live.error(&a.id) {
-        head = head.child(text(e.to_owned()).font(k.ty.small).color(red(k)).wrap());
     }
     // Its first prompt didn't go.
     if !a.sent
@@ -1003,7 +997,7 @@ mod tests {
         let live = &s.agents.live;
         assert_eq!(live.files.len(), 1, "the image goes inline");
         assert_eq!(live.paths.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Cargo.toml"], "the rest by path, once, and not the folder");
-        assert!(live.error("ses_2").is_some_and(|e| e.contains("folder")));
+        assert!(s.toasts.current().is_some_and(|t| t.title.contains("folder")), "a folder can't be attached: a toast says so");
 
         s.agents.live.composer = TextEdit::new("");
         assert!(s.composer_has_extra_payload(), "files alone can be sent");
