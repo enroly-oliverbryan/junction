@@ -21,7 +21,7 @@ use crate::model::{CommitState, CommitSuggestion};
 use crate::sounds::Sound;
 use crate::sources::git::{self, Freshness};
 use crate::sync::Command;
-use crate::view::{amber, button, red};
+use crate::view::{amber, button, green, red};
 
 #[derive(Default)]
 pub struct Commits {
@@ -273,6 +273,12 @@ impl State {
         self.read_diff(&c);
     }
 
+    /// The popover's Wrap lines switch: kept in Settings for the next diff.
+    pub fn toggle_diff_wrap(&mut self) {
+        self.update_settings(|st| st.wrap_diff = !st.wrap_diff);
+        self.agents.commits.diff.set_wrap(self.settings.wrap_diff);
+    }
+
     /// Reads `c`'s diff again for the popover.
     fn read_diff(&mut self, c: &CommitSuggestion) {
         self.send(Command::Git(GitJob::Diff { id: c.id, dir: c.directory.clone(), files: c.files.clone(), fingerprint: c.fingerprint.clone() }));
@@ -345,6 +351,7 @@ impl State {
                     Ok((_, text)) => {
                         f.shown = Some(Ok(git::fingerprint(&text)));
                         commits.diff = DiffState::new(rune_kit::diff::parse(&text));
+                        commits.diff.set_wrap(self.settings.wrap_diff);
                     }
                     Err(e) => {
                         f.shown = Some(Err(e));
@@ -637,6 +644,14 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
     crate::view::popover(pop.child(body), &wide, layer)
 }
 
+/// The diff's wrap button while lines run on: `TEXT_WRAP`'s lines, the middle one running past
+/// the edge.
+static NO_WRAP: rune::Icon = rune::Icon {
+    name: "junction-no-wrap",
+    view: 16.0,
+    body: r#"<path d="M1.5 3.5H14.5M1.5 8H14M12 5.5L14.5 8L12 10.5M1.5 12.5H5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
 /// The Commit popover's width.
 const POPOVER_W: f32 = 720.0;
 /// The most the popover's diff takes before it scrolls.
@@ -657,14 +672,33 @@ fn diff_view(s: &State, sug: &CommitSuggestion, f: &CommitForm, k: &Kit) -> El {
         Some(Ok(_)) if s.agents.commits.diff.files().is_empty() => text("Nothing left to commit in these files.").font(k.ty.small).color(c.text_muted).key("commit-diff-empty"),
         Some(Ok(_)) => {
             let d = &s.agents.commits.diff;
-            col()
+            // Its glyph is the state the diff is in; its tooltip, what a press does.
+            let wrapped = s.settings.wrap_diff;
+            let wrap = IconButton::new(if wrapped { &rune_theme_opencode::icons::TEXT_WRAP } else { &NO_WRAP })
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(rune_kit::ControlSize::Small)
+                .label(if wrapped { "Lines wrap" } else { "Lines don't wrap" })
+                .help(if wrapped { "Don't wrap lines" } else { "Wrap lines" })
+                .on_press(|s: &mut State| s.toggle_diff_wrap())
+                .build(k)
+                .key("commit-diff-wrap");
+            let diff = col()
                 .key("commit-diff")
                 .w_full()
                 .h(diff_height(d))
                 .radius(k.radius.sm)
                 .border(1.0, c.border_muted)
                 .clip_rounded(k.radius.sm)
-                .child(DiffView::new(|s: &State| &s.agents.commits.diff, |s: &mut State| &mut s.agents.commits.diff).key("commit-diff-view").build(s, k))
+                .child(DiffView::new(|s: &State| &s.agents.commits.diff, |s: &mut State| &mut s.agents.commits.diff).key("commit-diff-view").build(s, k));
+            let (n, adds, dels) = d.files().iter().fold((0, 0, 0), |(n, a, r), f| (n + 1, a + f.additions(), r + f.deletions()));
+            let summary = row()
+                .key("commit-diff-summary")
+                .gap(8.0)
+                .center_y()
+                .child(text(format!("{n} file{}", if n == 1 { "" } else { "s" })).font(k.ty.small).color(c.text_muted))
+                .child(text(format!("+{adds}")).font(k.ty.small).color(green(k)))
+                .child(text(format!("−{dels}")).font(k.ty.small).color(red(k)));
+            col().w_full().gap(4.0).child(row().w_full().center_y().child(summary).child(rune::spacer()).child(wrap)).child(diff)
         }
     }
 }
@@ -762,6 +796,11 @@ mod tests {
         s.got_git(GitDone::Branch { id: ids[1], result: Ok(Some("main".into())) });
         assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), None);
         assert_eq!(s.agents.commits.diff.files().len(), 1, "the popover's diff");
+        assert!(!s.agents.commits.diff.wrap());
+        s.toggle_diff_wrap();
+        assert!(s.settings.wrap_diff && s.agents.commits.diff.wrap(), "Wrap lines wraps it, and is kept");
+        s.got_git(GitDone::Diff { id: ids[1], result: Ok((Freshness::Changed, patch.into())) });
+        assert!(s.agents.commits.diff.wrap(), "a diff read again wraps too");
         assert_eq!(s.agents.commits.fresh.get(&ids[1]), Some(&Ok(Freshness::Changed)));
 
         let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();

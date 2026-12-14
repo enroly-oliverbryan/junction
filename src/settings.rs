@@ -64,6 +64,8 @@ pub struct Settings {
     pub sounds: crate::sounds::Sounds,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
+    /// Soft-wrap long lines in the Commit popover's diff (its wrap button).
+    pub wrap_diff: bool,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
     pub columns: BTreeMap<String, Column>,
     /// The board as status columns of cards, or as one list grouped by column.
@@ -173,6 +175,7 @@ impl Default for Settings {
             model_visibility: BTreeMap::new(),
             models_seeded: false,
             wrap_code: true,
+            wrap_diff: false,
             prompt_suggestions: true,
             reactions: true,
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.

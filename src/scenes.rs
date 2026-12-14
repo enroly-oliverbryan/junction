@@ -83,6 +83,7 @@ pub const ALL: &[Scene] = &[
     ("agent-subagent", scene_agent_subagent),
     ("agent-commits", scene_agent_commits),
     ("agent-commit", scene_agent_commit),
+    ("agent-commit-wrap", scene_agent_commit_wrap),
     ("agent-pr", scene_agent_pr),
     ("agent-pr-open", scene_agent_pr_open),
     ("agent-pr-update", scene_agent_pr_update),
@@ -896,6 +897,12 @@ pub(crate) fn scene_agent_commit(s: &mut State) {
     s.open_commit(id);
     s.got_git(commits::GitDone::Branch { id, result: Ok(None) });
     s.got_git(commits::GitDone::Diff { id, result: Ok((sources::git::Freshness::Same, COMMIT_DIFF.into())) });
+}
+
+/// Commit's popover with its diff's long lines wrapped.
+pub(crate) fn scene_agent_commit_wrap(s: &mut State) {
+    scene_agent_commit(s);
+    s.toggle_diff_wrap();
 }
 
 /// The first suggestion's diff in `scene_agent_commit`.
