@@ -108,8 +108,8 @@ pub enum Command {
     /// Read what the folders of sessions without a checkout hold (answered with
     /// `Event::SessionFolders`).
     ReadSessionFolders,
-    /// Remove those folders but `keep` (in use), and the records of the sessions in the ones
-    /// removed (answered with `Event::AgentSessions`, `Event::Purged` and `Event::SessionFolders`).
+    /// Remove those folders but `keep` (in use), and the sessions in the ones removed, recorded
+    /// and in OpenCode (answered with `Event::AgentSessions`, `Event::Purged` and `Event::SessionFolders`).
     PurgeSessionFolders { keep: Vec<String> },
 }
 
@@ -1021,11 +1021,12 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
     first_prompt_result(&store, emit, session, sent);
 }
 
-/// Removes the folders of sessions without a checkout but `keep`, then the records of the
-/// sessions that worked in the ones removed: their folder is gone. OpenCode keeps the sessions,
-/// as Disconnect leaves them.
+/// Removes the folders of sessions without a checkout but `keep`, then the sessions that worked
+/// in the ones removed: Junction's records, and OpenCode's sessions with their messages (recorded
+/// or not).
 fn purge_session_folders(store: Result<Store, String>, emit: &dyn Fn(Event), keep: &[String]) {
     let mut purged = session_folders::purge(keep);
+    let mut recorded = Vec::new();
     match store {
         Ok(store) => {
             let gone: Vec<AgentSession> = store.agent_sessions().unwrap_or_default().into_iter().filter(|a| !a.is_master() && purged.removed.contains(&a.directory)).collect();
@@ -1033,11 +1034,15 @@ fn purge_session_folders(store: Result<Store, String>, emit: &dyn Fn(Event), kee
                 if let Err(e) = store.delete_agent_session(&a.id) {
                     purged.errors.push(format!("forgetting {}: {e}", a.id));
                 }
+                recorded.push(a.id);
             }
             emit_sessions(&store, emit);
         }
         Err(e) => purged.errors.push(format!("forgetting their sessions: {e}")),
     }
+    let (deleted, errors) = opencode::delete_sessions_in(&purged.removed, &recorded);
+    purged.sessions = deleted;
+    purged.errors.extend(errors);
     emit(Event::Purged(purged));
     emit(Event::SessionFolders(session_folders::usage()));
 }

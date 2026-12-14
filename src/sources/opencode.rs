@@ -513,16 +513,54 @@ pub fn rename(session: &str, title: &str) -> Result<(), String> {
 }
 
 /// Deletes a session on the service, with its messages. One the service no longer has counts as
-/// deleted. Its worktree, if it had one, stays. Only the live tests clean up with it: Junction
-/// itself only disconnects sessions.
+/// deleted. Its worktree, if it had one, stays. The live tests clean up with it; Junction itself
+/// deletes only the sessions of the folders a purge removes (`delete_sessions_in`).
 #[cfg(test)]
 pub fn delete_session(session: &str) -> Result<(), String> {
     let (server, _) = connect()?;
+    delete_on(&server, session)
+}
+
+fn delete_on(server: &Server, session: &str) -> Result<(), String> {
     match server.delete_session(session) {
         Ok(()) => Ok(()),
         Err(e) if matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. }) => Ok(()),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Deletes the sessions `ids` and every other top-level session the service has in `dirs`, with
+/// their messages and subagents: the sessions of the folders a purge removed (`session_folders`).
+/// Blocking. Returns how many went, and an error per one that didn't.
+pub fn delete_sessions_in(dirs: &[String], ids: &[String]) -> (usize, Vec<String>) {
+    if dirs.is_empty() && ids.is_empty() {
+        return (0, Vec::new());
+    }
+    let server = match connect() {
+        Ok((server, _)) => server,
+        Err(e) => return (0, vec![format!("deleting their OpenCode sessions: {e}")]),
+    };
+    let mut doomed: Vec<String> = ids.to_vec();
+    let mut errors = Vec::new();
+    match server.get("/api/session?limit=1000&order=desc") {
+        Ok(v) => doomed.extend(sessions_in(&parse_sessions(&v), dirs)),
+        Err(e) => errors.push(format!("listing OpenCode's sessions: {e}")),
+    }
+    doomed.sort();
+    doomed.dedup();
+    let mut deleted = 0;
+    for id in &doomed {
+        match delete_on(&server, id) {
+            Ok(()) => deleted += 1,
+            Err(e) => errors.push(format!("deleting session {id}: {e}")),
+        }
+    }
+    (deleted, errors)
+}
+
+/// The top-level sessions among `list` in one of `dirs` (a subagent goes with its parent).
+fn sessions_in(list: &[SessionInfo], dirs: &[String]) -> Vec<String> {
+    list.iter().filter(|s| s.parent.is_none() && dirs.iter().any(|d| std::path::Path::new(d) == std::path::Path::new(&s.directory))).map(|s| s.id.to_string()).collect()
 }
 
 /// A standalone session's title until OpenCode names it: its prompt's first line (cut at
@@ -721,6 +759,13 @@ mod tests {
         assert_eq!(of(&wt), ("lumen".into(), true), "a worktree of a checkout");
         assert_eq!(of(&other), ("elsewhere".into(), false), "no checkout: the folder's own name");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_purge_deletes_the_top_level_sessions_in_its_folders() {
+        let s = |id: &str, dir: &str, parent: Option<&str>| SessionInfo { id: id.into(), directory: dir.into(), parent: parent.into(), ..Default::default() };
+        let list = [s("ses_a", "/j/sessions/a", None), s("ses_sub", "/j/sessions/a", Some("ses_a")), s("ses_b", "/j/sessions/b", None), s("ses_w", "/w/lumen", None)];
+        assert_eq!(sessions_in(&list, &["/j/sessions/a".into()]), ["ses_a"], "its subagent goes with it; other folders' stay");
     }
 
     #[test]

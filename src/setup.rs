@@ -1198,7 +1198,7 @@ fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .open(s.form.confirm_purge)
         .on_close(close);
     let purge = if s.form.confirm_purge {
-        let about = "Deletes every folder of a session without a checkout, with the files in it, and those sessions leave Junction's Sessions (they stay in OpenCode). Sessions running or waiting on you keep theirs.";
+        let about = "Deletes every folder of a session without a checkout, with the files in it, and the sessions that worked there, from Junction and OpenCode, with their messages. Sessions running or waiting on you keep theirs.";
         let actions = row()
             .w_full()
             .justify_end()
@@ -1217,6 +1217,11 @@ fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             1 => format!("Purged 1 folder ({})", session_folders::bytes_label(p.bytes)),
             n => format!("Purged {n} folders ({})", session_folders::bytes_label(p.bytes)),
         };
+        match p.sessions {
+            0 => {}
+            1 => said.push_str(" and 1 session"),
+            n => said.push_str(&format!(" and {n} sessions")),
+        }
         if p.kept > 0 {
             said.push_str(&format!("; kept {} in use", p.kept));
         }

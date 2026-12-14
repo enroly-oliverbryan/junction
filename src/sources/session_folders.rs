@@ -76,6 +76,8 @@ pub struct Purged {
     pub bytes: u64,
     /// Folders left as they're in use (`keep`).
     pub kept: usize,
+    /// OpenCode sessions deleted with the folders (`opencode::delete_sessions_in`).
+    pub sessions: usize,
     /// Folders that couldn't be removed, and why.
     pub errors: Vec<String>,
 }
