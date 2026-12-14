@@ -1,6 +1,7 @@
 //! Junction updating itself, the worker's half (`update.rs` is the UI's): which build is
 //! installed, whether master has moved past it, building a checkout into a staged update, and
-//! handing that to `scripts/install-app --staged`, which swaps the bundle and relaunches.
+//! handing that to `scripts/install-app --staged`, which swaps the bundle and relaunches. The
+//! build makes and signs the bundle, so the install after Restart is only the swap.
 //!
 //! A build runs the checkout's own `scripts/install-app --stage` into `~/Library/Caches/Junction/
 //! updates`, with its own target directory there, so it never waits on the lock of a `cargo` the
@@ -450,13 +451,18 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
         return Err("Cancelled.".into());
     }
     match status {
-        Ok(s) if s.success() && stage.join("junction").is_file() && stage.join("install-app").is_file() => Ok(Staged { dir: stage, version }),
+        Ok(s) if s.success() && staged_complete(&stage) => Ok(Staged { dir: stage, version }),
         Ok(s) => {
             let _ = std::fs::remove_dir_all(&stage);
             Err(failure(&tail).unwrap_or_else(|| format!("The build exited ({s}).")))
         }
         Err(e) => Err(format!("waiting for the build: {e}")),
     }
+}
+
+/// A staged update has its signed bundle and the installer for it.
+fn staged_complete(stage: &Path) -> bool {
+    stage.join("Junction.app/Contents/MacOS/junction").is_file() && stage.join("install-app").is_file()
 }
 
 /// The step a line of cargo's output says the build is at.
@@ -688,7 +694,9 @@ mod tests {
     fn live_build_of_this_checkout() {
         let staged = build(0, &Source::Folder(env!("CARGO_MANIFEST_DIR").into()), &|s| println!("{s}")).unwrap_or_else(|e| panic!("{e}"));
         println!("{staged:?}");
-        assert!(staged.dir.join("junction").is_file() && staged.dir.join("install-app").is_file());
+        assert!(staged_complete(&staged.dir));
+        let verify = std::process::Command::new("codesign").args(["--verify", "--strict"]).arg(staged.dir.join("Junction.app")).status().unwrap();
+        assert!(verify.success(), "the staged bundle is signed");
         let _ = std::fs::remove_dir_all(&staged.dir);
     }
 

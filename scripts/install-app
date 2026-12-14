@@ -3,12 +3,13 @@
 # scripts/mac-app, which swaps the bundle in place and relaunches a running copy.
 #
 #   scripts/install-app [mac-app args]            build, then install
-#   scripts/install-app --stage DIR               build only: DIR gets the binary, the icon,
-#                                                 Rune's installer and this script
+#   scripts/install-app --stage DIR               build only: DIR gets Junction.app, bundled
+#                                                 and signed, Rune's installer and this script
 #   DIR/install-app --staged DIR [mac-app args]   install what --stage left in DIR
 #
 # Junction's own updates (src/update.rs) use the two halves: the build runs while you work, the
-# install when you press Restart. A staged DIR needs nothing from the checkout it was built in.
+# install when you press Restart. Bundling and signing happen in --stage, so Restart only quits,
+# swaps and relaunches. A staged DIR needs nothing from the checkout it was built in.
 #
 # The build is stamped with its revision (JUNCTION_REV, JUNCTION_BRANCH, JUNCTION_DIRTY,
 # JUNCTION_TREE) and version number (JUNCTION_VERSION, JUNCTION_PAST), which Junction shows
@@ -70,17 +71,28 @@ stage() {
     exit 1
   fi
 
-  cp "$target/release/junction" "$out/junction"
-  cp "$icon" "$out/Junction.icns"
   cp "$rune/scripts/mac-app" "$rune/scripts/mac_app_install.py" "$rune/scripts/mac_app_bundle.py" "$out/"
   cp "$self" "$out/install-app"
+
+  # The bundle, made and signed as mac-app makes one from --bin (its own build step), so
+  # installing it is mac-app --bundle: a copy, no signing.
+  sign_identity
+  rm -rf "$out/Junction.app"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$out" "$out/Junction.app" "$target/release/junction" "$icon" <<'PY'
+import argparse, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from mac_app_install import build
+build(Path(sys.argv[2]), argparse.Namespace(bundle=None, bin=sys.argv[3], icon=sys.argv[4], name="Junction",
+      id="dev.junction.app", exe="junction", scheme=None, mic=None))
+PY
+  # A Junction from before bundles were staged checks for DIR/junction.
+  ln -sf Junction.app/Contents/MacOS/junction "$out/junction"
   echo "$JUNCTION_REV" > "$out/revision"
 }
 
-install_staged() {
-  local dir=$1
-  shift
-  # The local self-signed identity, when MAC_APP_SIGN doesn't name another.
+# MAC_APP_SIGN, else the local self-signed identity.
+sign_identity() {
   if [[ -z "${MAC_APP_SIGN:-}" ]] && security find-identity -v -p codesigning | grep -q '"Junction Dev"'; then
     export MAC_APP_SIGN="Junction Dev"
   fi
@@ -88,7 +100,12 @@ install_staged() {
     echo "install-app: no signing identity; signing ad hoc (macOS sees every rebuild as a new app)." >&2
     echo "install-app: run scripts/create-signing-identity once to fix that." >&2
   fi
-  "$dir/mac-app" --name Junction --id dev.junction.app --exe junction --bin "$dir/junction" --icon "$dir/Junction.icns" "$@"
+}
+
+install_staged() {
+  local dir=$1
+  shift
+  "$dir/mac-app" --name Junction --id dev.junction.app --exe junction --bundle "$dir/Junction.app" "$@"
 }
 
 case "${1:-}" in

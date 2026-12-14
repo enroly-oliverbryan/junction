@@ -126,8 +126,8 @@ sources:
   changes included.
 
 Builds share one target directory in `~/Library/Caches/Junction`, so after the first they're
-incremental. Restart hands the build to `scripts/install-app --staged`, which swaps the app
-bundle, opens the new build, and puts the old one back if the new one doesn't start. Agents keep
+incremental. The build makes and signs the app bundle, so Restart only hands it to
+`scripts/install-app --staged`, which quits Junction, swaps the bundle in, opens the new build, and puts the old one back if the new one doesn't start. Agents keep
 running through it: they run in the OpenCode service, not in Junction.
 
 ![An agent's build ready to restart onto](docs/screenshots/update-ready.png)
