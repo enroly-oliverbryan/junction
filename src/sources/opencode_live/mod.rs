@@ -138,6 +138,10 @@ pub enum LiveCommand {
     /// (`GET /api/session/{id}/message?limit=5&order=desc`, `master::reset::context_tokens`),
     /// answered as `LiveEvent::MasterTokens`: the master's, after each of its runs.
     ReadTokens(String),
+    /// Read the session's context breakdown (`GET /api/experimental/session/{id}/context/usage`,
+    /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
+    /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
+    ReadContext { session: String, key: u64 },
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -197,6 +201,8 @@ pub enum LiveEvent {
     ResetRecommended { choice: String, reason: String },
     /// A `LiveCommand::ReadTokens`'s answer: the tokens in the session's context.
     MasterTokens { session: String, tokens: u64 },
+    /// A `LiveCommand::ReadContext`'s answer: the server's breakdown, or why it couldn't be read.
+    Context { session: String, key: u64, result: Result<Value, String> },
     /// The recorded sessions after the master started one (`start_session`), numbered as the
     /// worker's `sync::Event::AgentSessions` are.
     AgentSessions { seq: u64, sessions: Vec<crate::model::AgentSession> },
@@ -662,6 +668,20 @@ impl Runner {
                 });
             }
             LiveCommand::ReadTokens(session) => self.read_tokens(session),
+            LiveCommand::ReadContext { session, key } => {
+                let Some(server) = self.server.clone() else { return };
+                let tx = self.stream_tx.clone();
+                let _ = std::thread::Builder::new().name("junction-opencode-context".into()).spawn(move || {
+                    let result = server
+                        .get(&format!("/api/experimental/session/{session}/context/usage"))
+                        .map(|v| match v {
+                            Value::Object(mut o) if o.contains_key("data") => o.remove("data").unwrap_or_default(),
+                            v => v,
+                        })
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::Emit(LiveEvent::Context { session, key, result }));
+                });
+            }
             other => self.write(other),
         }
     }
@@ -762,7 +782,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) | LiveCommand::ReadContext { .. } => {}
             };
         };
         let (session, result) = match cmd {
@@ -824,7 +844,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) | LiveCommand::ReadContext { .. } => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1323,7 +1343,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
                 }
             }
         };

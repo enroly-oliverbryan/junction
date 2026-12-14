@@ -369,6 +369,7 @@ pub(crate) fn scene_usage(s: &mut State) {
     s.settings.usage = vec![sources::usage::Provider::Claude, sources::usage::Provider::Codex];
     s.usage.reads = usage::fixture(s.now * 1000);
     s.usage.open = true;
+    scene_context_read(s);
 }
 
 /// The context popover open over an idle session's context indicator, no plan limits read:
@@ -380,6 +381,15 @@ pub(crate) fn scene_context(s: &mut State) {
     l.pending.clear();
     s.settings.usage.clear();
     s.usage.open = true;
+    scene_context_read(s);
+}
+
+/// The chat's session's context breakdown, read (`context::fixture`).
+fn scene_context_read(s: &mut State) {
+    let c = &mut s.usage.context;
+    c.session = s.agents.live.focused.clone();
+    c.key = s.agents.live.transcript_version;
+    c.read = Some(Ok(crate::context::fixture()));
 }
 
 /// Master two commits past the running build, the update popover open on it.

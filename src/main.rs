@@ -8,6 +8,7 @@ mod chat_features;
 mod chime;
 mod commits;
 mod composer;
+mod context;
 mod editor;
 mod fonts;
 mod history;

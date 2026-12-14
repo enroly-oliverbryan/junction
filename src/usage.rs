@@ -1,23 +1,25 @@
 //! The context popover, from the chat composer's context indicator
-//! (`chat_features::context_indicator`): the session's context used with Compact
-//! (`State::compact_session`), then the Claude and ChatGPT plan limits behind Claude Code and
-//! Codex, drawn as T3 Code draws them (`apps/web/src/components/usage/UsageLimits.tsx`):
-//! a row per window with the share left, a bar of what's left, and when it resets. Which providers are read is a setting
+//! (`chat_features::context_indicator`): the session's context broken down as OpenCode
+//! Desktop's Context tab shows it, with Compact (`context.rs`, `State::compact_session`), then
+//! the Claude and ChatGPT plan limits behind Claude Code and Codex in the breakdown's look: a
+//! card per provider, a ledger row per window with a bar of what's left, the share left and
+//! when it resets. Which providers are read is a setting
 //! (`Settings::usage`, Connections › Usage limits); `sources::usage` reads them.
 
 use std::collections::BTreeMap;
 
 use rune::{Color, El, col, el, row, text};
-use rune_kit::{Kit, Placement, Popover, Spinner, Switch};
+use rune_kit::{Kit, Placement, Popover, Switch};
+use session_view::palette::Pal;
 
 use crate::sources::usage::{Limits, Provider, Window, duration};
 use crate::sync::Command;
-use crate::view::{button, red};
+use crate::view::red;
 use crate::State;
 
 /// A read is asked for again when the popover opens and the last is older than this (ms).
 const STALE_MS: i64 = 60_000;
-const BAR_W: f32 = 150.0;
+const BAR_W: f32 = 92.0;
 
 /// One provider's last read.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,6 +32,8 @@ pub struct Read {
 pub struct Usage {
     pub reads: BTreeMap<Provider, Read>,
     pub open: bool,
+    /// The context's breakdown (`context.rs`).
+    pub context: crate::context::Context,
 }
 
 impl State {
@@ -86,10 +90,10 @@ impl State {
 }
 
 /// The bar colour: T3's (Claude's orange; Codex in the strongest text colour).
-fn color(p: Provider, k: &Kit) -> Color {
-    match p {
-        Provider::Claude => rune::color::hex("#d97757").unwrap_or(k.c.text_accent),
-        Provider::Codex => k.c.text_strong,
+fn color(prov: Provider, p: &Pal) -> Color {
+    match prov {
+        Provider::Claude => rune::color::hex("#d97757").unwrap_or(p.accent),
+        Provider::Codex => p.text,
     }
 }
 
@@ -102,135 +106,152 @@ pub fn available(s: &State) -> bool {
 }
 
 /// The popover, above the chat composer's context indicator, while it's open: the session's
-/// context with Compact, then the plan limits while a provider's are read.
+/// context broken down as Desktop's Context tab shows it (`context.rs`) with Compact, then the
+/// plan limits in the same look while a provider's are read. It scrolls when taller than
+/// `MAX_H`.
 pub fn popover(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if !s.usage.open {
         return;
     }
-    let Some(context) = context(s, k) else { return };
-    let mut body = col().w(440.0).gap(16.0).child(context);
+    let pal = crate::chat::palette(k);
+    let p = &*pal;
+    let Some(context) = crate::context::view(s, p, compact(s, p)) else { return };
+    let mut body = col().w(crate::context::W + 24.0).gap(9.0).child(context);
     if available(s) {
-        body = body.child(limits(s, k));
+        body = body.child(el().h(4.0)).child(limits(s, p));
     }
-    // Wider than a popover's default 320 points: a window's row is T3's three columns.
-    let wide = crate::theme::popover_kit(k, 200.0, 480.0);
+    let body = col().key("usage-scroll").w(crate::context::W + 24.0).max_h(MAX_H).scroll(rune::ScrollSpec { stick_bottom: false }).child(body.px(12.0).pt(12.0).pb(14.0));
+    let wide = crate::theme::popover_kit(k, 200.0, crate::context::W + 24.0);
     // Its trigger is the indicator, drawn in the composer's toolbar under `ANCHOR`.
     let pop = Popover::new("usage")
-        .title("Context")
         .label("Context")
         .placement(Placement::TopEnd)
-        .padding(12.0)
+        .padding(0.0)
         .child(body)
         .open(true)
         .on_close(|s: &mut State| s.usage.open = false);
     crate::view::popover(pop, &wide, layer);
 }
 
-/// The session's context used, and Compact (`State::compact_session`), off with why while it
-/// can't. None without a session in the chat.
-fn context(s: &State, k: &Kit) -> Option<El> {
-    let c = &k.c;
-    let u = crate::chat_features::context_usage(s)?;
+/// The popover's tallest before it scrolls.
+const MAX_H: f32 = 640.0;
+
+/// Compact (`State::compact_session`), in the quiet look of Desktop's Raw button; off with why
+/// while it can't.
+fn compact(s: &State, p: &Pal) -> El {
     let blocked = crate::chat_features::compact_blocked(s);
-    let compact = button("Compact")
-        .disabled(blocked.is_some())
-        .on_press(|s: &mut State| {
-            s.usage.open = false;
-            s.compact_session();
-        })
-        .build(k)
-        .key("context-compact")
-        .help("Summarise the session to reduce its context");
-    let mut words = col().grow(1.0).min_w(0.0).gap(2.0).child(text(crate::chat_features::context_summary(&u)).font(k.ty.small).color(c.text_base).wrap());
-    if let Some(why) = blocked {
-        words = words.child(text(why).font(k.ty.small).color(c.text_faint));
+    let b = crate::context::ghost(p, "context-compact", "Compact", false).h(24.0).px(7.0);
+    match blocked {
+        Some(why) => b.opacity(0.45).help(why),
+        None => b
+            .help("Summarise the session to reduce its context")
+            .on_press(|s: &mut State| {
+                s.usage.open = false;
+                s.compact_session();
+            }),
     }
-    Some(row().key("context").w_full().gap(12.0).center_y().child(words).child(compact))
 }
 
-/// The plan limits: a section per provider, then when they were read and Refresh.
-fn limits(s: &State, k: &Kit) -> El {
+/// The plan limits, as the context's ledger draws its rows: a card per provider under a title
+/// with when they were read and Refresh.
+fn limits(s: &State, p: &Pal) -> El {
     let now = s.now * 1000;
-    let mut body = col().w_full().gap(16.0).child(text("Usage limits").font(k.ty.ui_medium).color(k.c.text_base));
-    for p in &s.settings.usage {
-        body = body.child(provider(*p, s.usage.reads.get(p), now, k));
-    }
     let reading = s.usage.reads.values().any(|r| r.reading);
     let checked = s.usage.reads.values().filter_map(|r| r.result.as_ref()?.as_ref().ok().map(|l| l.checked_at)).min();
-    let mut foot = row().w_full().center_y().gap(8.0);
-    foot = match (reading, checked) {
-        (true, _) => foot.child(Spinner::new().size(12.0).build(k)).child(text("Reading").font(k.ty.small).color(k.c.text_faint)),
-        (false, Some(at)) => foot.child(text(format!("Updated {}", ago(now - at))).font(k.ty.small).color(k.c.text_faint)),
-        (false, None) => foot,
+    let when = match (reading, checked) {
+        (true, _) => "Reading…".to_owned(),
+        (false, Some(at)) => format!("Updated {}", ago(now - at)),
+        (false, None) => String::new(),
     };
-    let refresh = button("Refresh")
-        .disabled(reading)
-        .on_press(|s: &mut State| {
+    let mut refresh = crate::context::ghost(p, "usage-refresh", "Refresh", false);
+    refresh = if reading {
+        refresh.opacity(0.45)
+    } else {
+        refresh.on_press(|s: &mut State| {
             let all = s.settings.usage.clone();
             s.read_usage(all);
         })
-        .build(k)
-        .key("usage-refresh");
-    body.child(foot.child(el().grow(1.0)).child(refresh))
+    };
+    let right = row().gap(6.0).center_y().child(text(when).font(MICRO).color(p.faint)).child(refresh);
+    let mut sec = col().key("usage-limits").w_full().gap(4.0).child(crate::context::section_head(p, "Usage limits", Some(right)));
+    let mut cards = col().w_full().gap(6.0);
+    for prov in &s.settings.usage {
+        cards = cards.child(provider(*prov, s.usage.reads.get(prov), now, p));
+    }
+    sec = sec.child(cards);
+    sec
 }
+
+const MICRO: rune::TextStyle = rune::TextStyle::new(11.0, 440.0).lh(14.0).tracking(0.02);
 
 /// "just now", "4m ago", "2h 10m ago".
 fn ago(ms: i64) -> String {
     if ms < 60_000 { "just now".into() } else { format!("{} ago", duration(ms)) }
 }
 
-/// A provider's name and plan, then its windows, or why there are none.
-fn provider(p: Provider, read: Option<&Read>, now: i64, k: &Kit) -> El {
-    let c = &k.c;
+/// A provider's card: its name and plan, then a row per window, or why there are none.
+fn provider(prov: Provider, read: Option<&Read>, now: i64, p: &Pal) -> El {
+    use opencode_ui::style::{UI, UI_MED, UI_SMALL};
     let plan = read.and_then(|r| r.result.as_ref()?.as_ref().ok()?.plan.clone());
-    let mut head = row().gap(8.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(color(p, k))).child(text(p.label()).font(k.ty.ui_medium).color(c.text_base));
-    if let Some(plan) = plan {
-        head = head.child(text(plan).font(k.ty.small).color(c.text_faint));
-    }
-    let mut sec = col().key(format!("usage-{}", p.key())).w_full().gap(6.0).child(head);
+    let head = row()
+        .w_full()
+        .h(28.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(el().size(7.0, 7.0).radius(3.5).fill(color(prov, p)))
+        .child(text(prov.label()).font(UI_MED).color(p.text))
+        .children(plan.map(|plan| text(plan).font(MICRO).color(p.faint)));
+    let mut card = crate::context::card(p).key(format!("usage-{}", prov.key())).child(head);
+    let note = |t: String, c: Color| row().w_full().min_w(0.0).px(12.0).py(6.0).child(text(t).font(UI_SMALL).color(c).wrap());
     match read.and_then(|r| r.result.as_ref()) {
-        None => sec.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text("Reading its limits").font(k.ty.small).color(c.text_muted))),
-        Some(Err(e)) => sec.child(text(format!("Couldn't read its limits: {e}")).font(k.ty.small).color(red(k)).wrap()),
+        None => card.child(crate::context::hairline(p)).child(note("Reading its limits…".into(), p.muted)),
+        Some(Err(e)) => card.child(crate::context::hairline(p)).child(note(format!("Couldn't read its limits: {e}"), p.danger)),
         Some(Ok(l)) => {
             for w in &l.windows {
-                sec = sec.child(window_row(p, w, now, k));
+                card = card.child(crate::context::hairline(p)).child(window_row(prov, w, now, p));
             }
-            if let Some(note) = &l.note {
-                sec = sec.child(text(note.clone()).font(k.ty.small).color(c.text_muted).wrap());
+            if let Some(n) = &l.note {
+                card = card.child(crate::context::hairline(p)).child(note(n.clone(), p.muted));
             }
             if l.reset_credits > 0 {
                 let n = l.reset_credits;
                 let label = if n == 1 { "1 free reset of every window, to use in Codex".to_owned() } else { format!("{n} free resets of every window, to use in Codex") };
-                sec = sec.child(text(label).font(k.ty.small).color(c.text_faint));
+                card = card.child(crate::context::hairline(p)).child(note(label, p.faint));
             }
-            sec
+            let _ = UI;
+            card
         }
     }
 }
 
-/// Label and share left, the bar, then when it resets.
-fn window_row(p: Provider, w: &Window, now: i64, k: &Kit) -> El {
-    let c = &k.c;
+/// A window's row, as a ledger row: its name, a bar of what's left, the share left and when it
+/// resets.
+fn window_row(prov: Provider, w: &Window, now: i64, p: &Pal) -> El {
+    use opencode_ui::style::{UI, UI_MED};
     let remaining = w.remaining();
     let resets_in = w.resets_in(now);
-    let label = row()
-        .w(140.0)
-        .gap(6.0)
-        .center_y()
-        .child(text(w.label.clone()).font(k.ty.small).color(c.text_muted).truncate().shrink().min_w(0.0))
-        .child(el().grow(1.0))
-        .child(text(format!("{remaining}% left")).font(k.ty.small_medium).color(c.text_base));
     let mut summary = format!("{}: {remaining}% left", w.label);
     if let Some(r) = &resets_in {
         summary.push_str(&format!(", {r}"));
     }
-    let track = |w: f32, fill: Color| el().w(w).h(6.0).pin(Some(0.0), Some(4.0), None, None).radius(3.0).fill(fill);
-    let mut bar = el().w(BAR_W).h(14.0).role("img").label(summary).child(track(BAR_W, c.layer_03));
-    if remaining > 0 {
-        bar = bar.child(track(BAR_W * remaining as f32 / 100.0, color(p, k)));
-    }
-    let end = row().grow(1.0).child(el().grow(1.0)).child(text(resets_in.unwrap_or_default()).font(k.ty.small).color(c.text_faint));
-    row().key(format!("usage-{}-{}", p.key(), w.id)).w_full().gap(12.0).center_y().child(label).child(bar).child(end)
+    let resets = resets_in.map(|r| r.trim_start_matches("resets in ").to_owned()).unwrap_or_default();
+    let tnum = |t: rune::TextStyle| t.features("\"tnum\"");
+    let low = remaining <= 10;
+    row()
+        .key(format!("usage-{}-{}", prov.key(), w.id))
+        .w_full()
+        .h(28.0)
+        .px(12.0)
+        .pl(27.0)
+        .gap(8.0)
+        .center_y()
+        .label(summary.clone())
+        .help(summary)
+        .child(text(w.label.clone()).font(UI).color(p.text).truncate().shrink().min_w(0.0).grow(1.0))
+        .child(crate::context::mini_bar(p, BAR_W, remaining as f32 / 100.0, if low { p.warning } else { color(prov, p) }))
+        .child(row().w(62.0).justify_end().child(text(format!("{remaining}% left")).font(tnum(UI_MED)).color(if low { p.warning } else { p.text })))
+        .child(row().w(52.0).justify_end().child(text(resets).font(tnum(MICRO)).color(p.faint)))
 }
 
 /// Settings › Usage limits: which providers' limits the toolbar reads.

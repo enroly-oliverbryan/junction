@@ -478,6 +478,7 @@ impl State {
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
             LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
             LiveEvent::MasterTokens { session, tokens } => self.master_tokens(&session, tokens),
+            LiveEvent::Context { session, key, result } => self.got_context(session, key, result),
             LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             LiveEvent::BuildRequested { session, directory } => self.start_build(crate::update::Origin::Session { session, directory }),
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),

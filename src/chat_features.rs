@@ -67,7 +67,7 @@ pub fn overlays(s: &State, p: &Pal) -> Vec<El> {
 
 /// The features' frame work: the plan's finishing ticks, Find's index and matches.
 pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let ticked = todos::sync(s, now, tx);
+    let ticked = todos::sync(s, now, tx) | crate::context::poll(s, now, tx);
     find::poll(s, tx) || ticked
 }
 
@@ -225,7 +225,7 @@ pub fn context_indicator(s: &State, p: &Pal) -> Option<El> {
 }
 
 /// 45213 → "45,213".
-fn grouped(n: u64) -> String {
+pub(crate) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
