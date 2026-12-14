@@ -246,16 +246,19 @@ impl Store {
         self.replace("prs", "id", "github", rows, now)
     }
 
-    /// Records a fetch of review feedback: `watched` are the pull requests it read in full. One
+    /// Records a fetch of review feedback (`read.watched`: the pull requests it read in full). One
     /// watched for the first time has what it has marked old; after that, an item not seen before
-    /// is new. Pull requests no longer watched (merged, closed) are forgotten.
-    pub fn record_feedback(&mut self, watched: &[String], items: &[Feedback], now: i64) -> rusqlite::Result<()> {
+    /// is new. Pull requests no longer watched (merged, closed) are forgotten, but not those whose
+    /// read failed (`read.failed`): forgotten, their next look would be a first one, marking what
+    /// arrived meanwhile old, never sent.
+    pub fn record_feedback(&mut self, read: &crate::master::feedback::Read, now: i64) -> rusqlite::Result<()> {
+        let (watched, items) = (&read.watched, &read.items);
         let tx = self.conn.transaction()?;
         let known: Vec<String> = {
             let mut stmt = tx.prepare("SELECT pr FROM pr_feedback_watch")?;
             stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
-        for pr in known.iter().filter(|k| !watched.contains(k)) {
+        for pr in known.iter().filter(|k| !watched.contains(k) && !read.failed.contains(k)) {
             tx.execute("DELETE FROM pr_feedback WHERE pr = ?1", [pr])?;
             tx.execute("DELETE FROM pr_feedback_watch WHERE pr = ?1", [pr])?;
         }
@@ -842,25 +845,33 @@ mod tests {
 
     #[test]
     fn feedback_is_new_only_after_its_pull_requests_first_look() {
+        use crate::master::feedback::Read;
         let mut s = Store::in_memory().unwrap();
         let f = |id: &str, pr: &str| Feedback { id: id.into(), pr: pr.into(), author: "thomas".into(), ..Default::default() };
-        let watched = vec!["x/y#1".to_owned()];
-        s.record_feedback(&watched, &[f("a", "x/y#1")], 1).unwrap();
+        let read = |watched: &[&str], failed: &[&str], items: Vec<Feedback>| Read {
+            watched: watched.iter().map(|w| w.to_string()).collect(),
+            failed: failed.iter().map(|w| w.to_string()).collect(),
+            items,
+        };
+        s.record_feedback(&read(&["x/y#1"], &[], vec![f("a", "x/y#1")]), 1).unwrap();
         assert!(s.new_feedback().unwrap().is_empty(), "there on the first look: old");
         // A pull request with nothing on it at first still has its later feedback count.
-        let watched = vec!["x/y#1".to_owned(), "x/y#2".to_owned()];
-        s.record_feedback(&watched, &[f("a", "x/y#1")], 2).unwrap();
-        s.record_feedback(&watched, &[f("a", "x/y#1"), f("b", "x/y#1"), f("c", "x/y#2")], 3).unwrap();
+        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("a", "x/y#1")]), 2).unwrap();
+        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("a", "x/y#1"), f("b", "x/y#1"), f("c", "x/y#2")]), 3).unwrap();
         let ids = |s: &Store| s.new_feedback().unwrap().into_iter().map(|f| f.id).collect::<Vec<_>>();
         assert_eq!(ids(&s), ["b", "c"]);
         s.settle_feedback(&["b"], "delivered", Some("ses_1")).unwrap();
-        s.record_feedback(&watched, &[f("b", "x/y#1"), f("c", "x/y#2")], 4).unwrap();
+        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("b", "x/y#1"), f("c", "x/y#2")]), 4).unwrap();
         assert_eq!(ids(&s), ["c"], "settled once, never again");
+        // A read that failed keeps what's known: what arrived meanwhile is new on the next read.
+        s.record_feedback(&read(&["x/y#1"], &["x/y#2"], vec![]), 5).unwrap();
+        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("c", "x/y#2"), f("e", "x/y#2")]), 6).unwrap();
+        assert_eq!(ids(&s), ["c", "e"], "not a first look again");
         // Merged: forgotten.
-        s.record_feedback(&["x/y#1".to_owned()], &[], 5).unwrap();
+        s.record_feedback(&read(&["x/y#1"], &[], vec![]), 7).unwrap();
         assert!(ids(&s).is_empty());
         s.forget_feedback().unwrap();
-        s.record_feedback(&["x/y#1".to_owned()], &[f("d", "x/y#1")], 6).unwrap();
+        s.record_feedback(&read(&["x/y#1"], &[], vec![f("d", "x/y#1")]), 8).unwrap();
         assert!(ids(&s).is_empty(), "after forgetting, a first look again");
     }
 }

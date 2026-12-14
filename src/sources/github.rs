@@ -8,7 +8,6 @@ use std::time::Instant;
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 
-use crate::master::feedback::Feedback;
 use crate::model::{Ci, PullRequest, Review, ticket_keys};
 
 /// How far back merged pull requests stay attached to their tickets (unreleased work).
@@ -46,6 +45,30 @@ fn searches(today: chrono::NaiveDate) -> [(&'static str, String); 4] {
         ("reviewed", "is:pr is:open reviewed-by:@me -author:@me archived:false".into()),
         ("merged", format!("is:pr is:merged author:@me merged:>={since} archived:false")),
     ]
+}
+
+/// Whether search `alias` finds `pr`, by what it says of itself.
+fn found_by(alias: &str, pr: &PullRequest) -> bool {
+    match alias {
+        "mine" => pr.mine && !pr.merged,
+        "requested" => pr.review_requested,
+        "reviewed" => !pr.mine && !pr.merged,
+        // Only mine are searched for merged.
+        "merged" => pr.merged,
+        _ => false,
+    }
+}
+
+/// Adds to `prs` what the `failed` searches found last time (`last`): the ones not fetched, and
+/// a review request on one that was (its search the one that says so).
+fn keep_found_last(prs: &mut Vec<PullRequest>, last: &[PullRequest], failed: &[&str]) {
+    for pr in last.iter().filter(|p| failed.iter().any(|a| found_by(a, p))) {
+        match prs.iter_mut().find(|p| p.id == pr.id) {
+            Some(fetched) => fetched.review_requested |= failed.contains(&"requested") && pr.review_requested,
+            None => prs.push(pr.clone()),
+        }
+    }
+    prs.sort_by(|a, b| a.id.cmp(&b.id));
 }
 
 /// What setup says when `gh` isn't installed.
@@ -239,17 +262,36 @@ impl GitHub {
         self.account == account && self.project == project
     }
 
-    pub async fn pull_requests(&self) -> Result<Vec<PullRequest>, Error> {
+    /// My pull requests and the ones I review, from four searches. A search that fails (logged)
+    /// doesn't fail the rest: what it found last time (`last`, the previous sync's) stays, so its
+    /// pull requests don't look closed. Fails only when every search does.
+    pub async fn pull_requests(&self, last: &[PullRequest]) -> Result<Vec<PullRequest>, Error> {
         let searches = searches(Utc::now().date_naive());
         let [a, b, c, d] = searches.each_ref().map(|(alias, q)| self.search(alias, q));
-        let (a, b, c, d) = tokio::try_join!(a, b, c, d)?;
+        let (a, b, c, d) = tokio::join!(a, b, c, d);
         let mut data = serde_json::Map::new();
-        for (alias, v) in [a, b, c, d] {
-            data.insert(alias.to_string(), v);
+        let mut failed: Vec<&str> = Vec::new();
+        let mut error = None;
+        for ((alias, _), result) in searches.iter().zip([a, b, c, d]) {
+            match result {
+                Ok((alias, v)) => {
+                    data.insert(alias.to_string(), v);
+                }
+                Err(e) => {
+                    crate::log::error(format_args!("GitHub search {alias}: {e}"));
+                    failed.push(alias);
+                    error = Some(e);
+                }
+            }
+        }
+        if let Some(e) = error.filter(|_| data.is_empty()) {
+            return Err(e);
         }
         let data = Value::Object(data);
         let mut prs = parse(&data, &self.account, &self.project);
+        // Before the last results join: they keep the approvals they were read with.
         self.required_approvals(&mut prs, &default_branches(&data)).await;
+        keep_found_last(&mut prs, last, &failed);
         Ok(prs)
     }
 
@@ -331,11 +373,11 @@ impl GitHub {
     }
 
     /// Review feedback on my open pull requests (`master::feedback`), a few to a query: the pull
-    /// requests read in full, and their feedback. A query that fails leaves its pull requests out
-    /// (logged), so they're neither forgotten nor marked old.
-    pub async fn feedback(&self, prs: &[PullRequest]) -> (Vec<String>, Vec<Feedback>) {
+    /// requests read in full, and their feedback. A query that fails (logged) lists its pull
+    /// requests as failed, so they're neither forgotten nor marked old.
+    pub async fn feedback(&self, prs: &[PullRequest]) -> crate::master::feedback::Read {
         let mine: Vec<&PullRequest> = prs.iter().filter(|p| p.mine && !p.merged).collect();
-        let (mut watched, mut items) = (Vec::new(), Vec::new());
+        let mut read = crate::master::feedback::Read::default();
         for chunk in mine.chunks(FEEDBACK_PER_QUERY) {
             let parts: Vec<String> = chunk
                 .iter()
@@ -349,18 +391,19 @@ impl GitHub {
                 Ok(v) => v["data"].clone(),
                 Err(e) => {
                     crate::log::error(format_args!("GitHub feedback: {e}"));
+                    read.failed.extend(chunk.iter().map(|p| p.id.clone()));
                     continue;
                 }
             };
             for (i, p) in chunk.iter().enumerate() {
                 let node = &data[format!("p{i}")]["pullRequest"];
                 if node.is_object() {
-                    watched.push(p.id.clone());
-                    items.extend(crate::master::feedback::parse(&p.id, node, &self.account));
+                    read.watched.push(p.id.clone());
+                    read.items.extend(crate::master::feedback::parse(&p.id, node, &self.account));
                 }
             }
         }
-        (watched, items)
+        read
     }
 
     /// A GraphQL query's `data.s`. Errors beside data (a node GitHub couldn't resolve) are
@@ -596,6 +639,32 @@ fn newest_checks(commit: &Value) -> Option<Vec<(&str, Ci)>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_failed_search_keeps_what_it_found_last() {
+        let base = crate::view::pr_fixtures().remove(0);
+        let pr = |n: u64, mine: bool, merged: bool, requested: bool| PullRequest { id: format!("o/r#{n}"), number: n, mine, merged, review_requested: requested, ..base.clone() };
+        let last = [pr(1, true, false, false), pr(2, false, false, true), pr(3, false, false, false), pr(4, true, true, false)];
+        let ids = |prs: &[PullRequest]| prs.iter().map(|p| p.number).collect::<Vec<_>>();
+
+        // "requested" failed: #2 stays; #3, which "reviewed" found again, keeps its review request.
+        let mut prs = vec![pr(1, true, false, false), pr(3, false, false, false)];
+        let mut asked = last.clone();
+        asked[2].review_requested = true;
+        keep_found_last(&mut prs, &asked, &["requested"]);
+        assert_eq!(ids(&prs), [1, 2, 3]);
+        assert!(prs[2].review_requested);
+
+        // "mine" and "merged" failed: mine, open and merged, stay; the others are as fetched.
+        let mut prs = vec![pr(3, false, false, false)];
+        keep_found_last(&mut prs, &last, &["mine", "merged"]);
+        assert_eq!(ids(&prs), [1, 3, 4], "#2 wasn't fetched again, and its search didn't fail: gone");
+
+        // Nothing failed: nothing kept.
+        let mut prs = vec![pr(1, true, false, false)];
+        keep_found_last(&mut prs, &last, &[]);
+        assert_eq!(ids(&prs), [1]);
+    }
+
     fn node(number: u64, title: &str, author: &str, rollup: &str) -> Value {
         json!({
             "number": number, "title": title, "url": format!("https://github.com/enroly/cas-shield/pull/{number}"),
@@ -739,7 +808,7 @@ mod tests {
     fn live_github() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let account = accounts().unwrap().into_iter().next().expect("a gh account").login;
-        let prs = rt.block_on(async { GitHub::new(&account, "ENROLY").unwrap().pull_requests().await.unwrap() });
+        let prs = rt.block_on(async { GitHub::new(&account, "ENROLY").unwrap().pull_requests(&[]).await.unwrap() });
         for p in &prs {
             println!(
                 "{} mine={} merged={} draft={} ci={:?} review={:?} approvals={}/{} base={} conflicts={} requested={} cr={:?} keys={:?} needs={:?}",

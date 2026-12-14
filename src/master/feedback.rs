@@ -16,6 +16,17 @@ use super::signals::{Change, PrChange, What};
 use crate::model::{AgentSession, PullRequest};
 use crate::store::Store;
 
+/// A round's read of feedback on my open pull requests (`GitHub::feedback`).
+#[derive(Debug, Default)]
+pub struct Read {
+    /// The pull requests read in full.
+    pub watched: Vec<String>,
+    /// Those whose query failed: neither read nor gone, so what's known of them is kept.
+    pub failed: Vec<String>,
+    /// The watched ones' feedback.
+    pub items: Vec<Feedback>,
+}
+
 /// One item of feedback on a pull request.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Feedback {

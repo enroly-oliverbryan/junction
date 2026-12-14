@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::master::feedback::Feedback;
 use crate::master::signals::{self, Change, Snapshot};
 use crate::model::{AgentSession, CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
@@ -318,7 +317,7 @@ enum Outcome<T> {
 enum Done {
     /// `feedback`: the review feedback on my open pull requests, when it was read
     /// (`GitHub::feedback`, with the master on): the pull requests read in full and their items.
-    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>>, feedback: Option<(Vec<String>, Vec<Feedback>)> },
+    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>>, feedback: Option<crate::master::feedback::Read> },
     Jira { client: Option<Jira>, generation: u64, outcome: Outcome<Vec<Ticket>> },
     Calendar { client: Option<Calendar>, generation: u64, outcome: Outcome<Vec<CalEvent>> },
     /// What the OpenCode probe found, and whether to start the service if it's down.
@@ -640,7 +639,7 @@ impl Worker {
                     if let Outcome::Fetched(prs) = &outcome {
                         self.involved = involved_keys(prs);
                         let recorded = match feedback {
-                            Some((watched, items)) if self.feedback_on() => self.store.record_feedback(&watched, &items, chrono::Utc::now().timestamp()),
+                            Some(read) if self.feedback_on() => self.store.record_feedback(&read, chrono::Utc::now().timestamp()),
                             Some(_) => Ok(()),
                             None if self.feedback_on() => Ok(()),
                             None => self.store.forget_feedback(),
@@ -732,6 +731,8 @@ impl Worker {
         let project = self.settings.jira_project.clone();
         let feedback = self.feedback_on();
         let Some((client, generation)) = self.github.start() else { return true };
+        // What a search that fails keeps (`GitHub::pull_requests`).
+        let last = self.store.prs().unwrap_or_default();
         let (emit, done) = (self.emit.clone(), self.done.clone());
         tokio::spawn(async move {
             emit.send(Event::Syncing(Source::GitHub));
@@ -745,7 +746,7 @@ impl Worker {
                     .unwrap_or_else(|e| Err(format!("GitHub: {e}"))),
             };
             let (client, outcome, feedback) = match client {
-                Ok(g) => match g.pull_requests().await {
+                Ok(g) => match g.pull_requests(&last).await {
                     Ok(prs) => {
                         let read = if feedback { Some(g.feedback(&prs).await) } else { None };
                         (Some(g), Outcome::Fetched(prs), read)
