@@ -455,12 +455,17 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     chime::poll(s);
     sounds::poll(s);
     // The countdown moves a minute at a time: wake at the next minute boundary.
+    // Run times ("Running 11m") move a minute into each run, not on the wall clock's.
     let unix = chrono::Utc::now().timestamp();
+    let (runs_before, _) = s.run_minutes();
     if unix / 60 != s.now / 60 {
         changed = true;
     }
     s.now = unix;
-    tx.wake_after(std::time::Duration::from_secs((60 - unix % 60) as u64));
+    let (runs, next_run) = s.run_minutes();
+    changed |= runs != runs_before;
+    let wall = std::time::Duration::from_secs((60 - unix % 60) as u64);
+    tx.wake_after(next_run.map_or(wall, |next| next.min(wall)));
     changed
 }
 

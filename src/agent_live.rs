@@ -571,6 +571,7 @@ impl State {
                 state: l.state,
                 ticket_key: a.ticket().map(str::to_owned),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
+                run_secs: self.run_secs(&a.id),
             });
         }
         all
@@ -589,6 +590,20 @@ impl State {
     pub(crate) fn agent_running(&self, id: &str) -> bool {
         self.agents.live.get(id).is_some_and(|l| matches!(l.state, SessionState::Running | SessionState::WaitingApproval | SessionState::WaitingInput))
     }
+
+    /// Seconds the session's run has gone, while it runs (the chat header's "Running 11m").
+    pub(crate) fn run_secs(&self, id: &str) -> Option<i64> {
+        let l = self.agents.live.get(id).filter(|l| l.state == SessionState::Running)?;
+        Some((self.now - l.busy? / 1000).max(0))
+    }
+
+    /// Each running session's run time in whole minutes, and how long until the first of them
+    /// next moves: `poll` redraws then, not on the wall clock's minute.
+    pub(crate) fn run_minutes(&self) -> (Vec<i64>, Option<std::time::Duration>) {
+        let secs: Vec<i64> = self.agents.live.sessions.iter().filter_map(|l| self.run_secs(&l.id)).collect();
+        let next = secs.iter().map(|t| std::time::Duration::from_secs((60 - t % 60) as u64)).min();
+        (secs.iter().map(|t| t / 60).collect(), next)
+    }
 }
 
 /// Status dot and label, then the model; or why there's no status.
@@ -597,7 +612,8 @@ pub(crate) fn status_line(s: &State, id: &str, k: &Kit) -> El {
     let live = &s.agents.live;
     match (live.get(id), &live.online) {
         (Some(l), _) => {
-            let label = row().gap(6.0).center_y().child(state_dot(l.state, k)).child(text(l.state.label()).font(k.ty.small).color(session_color(l.state, k)));
+            let state = crate::model::state_label(l.state, s.run_secs(id));
+            let label = row().gap(6.0).center_y().child(state_dot(l.state, k)).child(text(state).font(k.ty.small.features("\"tnum\"")).color(session_color(l.state, k)));
             let mut line = row().w_full().center_y().gap(8.0).child(label);
             if let Some(m) = &l.model {
                 line = line.child(text(format!("{}/{}", m.provider, m.id)).font(k.ty.small).color(c.text_faint).truncate().grow(1.0).shrink().w(0.0));
@@ -614,6 +630,14 @@ mod tests {
 
     fn key(k: rune::Key) -> rune::KeyEvent {
         rune::KeyEvent { key: k, mods: rune::Mods::default() }
+    }
+
+    #[test]
+    fn a_run_time_reads_in_minutes_then_hours() {
+        use crate::model::run_time;
+        assert_eq!(run_time(59), None, "nothing under a minute");
+        assert_eq!(run_time(11 * 60 + 30).as_deref(), Some("11m"));
+        assert_eq!(run_time(3600 + 5 * 60).as_deref(), Some("1h 05m"));
     }
 
     #[test]
@@ -715,7 +739,7 @@ mod tests {
     fn a_record_takes_the_title_opencode_gives_its_session() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let live = |title: &str| LiveSession { id: "ses_2".into(), title: title.into(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, revert: None };
+        let live = |title: &str| LiveSession { id: "ses_2".into(), title: title.into(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, busy: None, revert: None };
         let title = |s: &crate::State| s.agents.sessions.iter().find(|a| a.id == "ses_2").map(|a| a.title.clone());
         let before = title(&s);
         s.got_live(LiveEvent::Sessions(vec![live("")]));
@@ -732,7 +756,7 @@ mod tests {
     fn a_finished_run_in_the_chat_is_marked_seen_once() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let finished = LiveSession { id: "ses_2".into(), title: String::new(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), revert: None };
+        let finished = LiveSession { id: "ses_2".into(), title: String::new(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), busy: None, revert: None };
         s.got_live(LiveEvent::Sessions(vec![finished.clone()]));
         assert_eq!(s.agents.live.viewed.get("ses_2"), None, "not until it's shown");
         s.open_chat("ses_2");

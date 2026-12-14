@@ -403,7 +403,7 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
     if let Some(w) = &sess.worktree {
         place = place.child(worktree_mark(w, None, k.ty.small, c.text_faint));
     }
-    meta = meta.child(place.child(text(format!("· {}", sess.state.label())).font(k.ty.small).color(c.text_faint)));
+    meta = meta.child(place.child(text(format!("· {}", sess.state_label())).font(k.ty.small).color(c.text_faint)));
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
@@ -429,7 +429,7 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")
-        .label(format!("{}: {}{ticket}", sess.state.label(), sess.title))
+        .label(format!("{}: {}{ticket}", sess.state_label(), sess.title))
         .w_full()
         .items_start()
         .px(4.0)
@@ -473,7 +473,7 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .center_y()
         .gap(6.0)
         .child(state_dot(sess.state, k))
-        .child(text(sess.state.label()).font(k.ty.small).color(session_color(sess.state, k)).truncate())
+        .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k)).truncate())
 }
 
 /// Opens the session's chat in the side pane, under its ticket's detail when the ticket is on
@@ -914,7 +914,7 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
                 .center_y()
                 .gap(6.0)
                 .child(state_dot(sess.state, k))
-                .child(text(sess.state.label()).font(k.ty.small).color(session_color(sess.state, k))),
+                .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k))),
         );
     }
     let more = prs.len().saturating_sub(ROW_PRS) + sessions.len().saturating_sub(1);

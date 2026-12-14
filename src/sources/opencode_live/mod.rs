@@ -94,6 +94,8 @@ pub struct LiveSession {
     pub updated: i64,
     /// Unix ms it last went idle, for marking that seen (`LiveCommand::Viewed`).
     pub idle: Option<i64>,
+    /// Unix ms its latest run started, for the chat header's run time (`time.busy`).
+    pub busy: Option<i64>,
     /// The message its staged revert starts at: the timeline hides it and what follows.
     pub revert: Option<String>,
 }
@@ -993,6 +995,20 @@ mod tests {
         assert_eq!(l.state("ses_root"), SessionState::Idle);
         l.refreshed("ses_root", Some(info("failed", 20, Some(10))), vec![], vec![], false);
         assert_eq!(l.state("ses_root"), SessionState::Failed);
+    }
+
+    #[test]
+    fn a_roots_run_time_counts_from_its_start_event() {
+        let mut l = live();
+        let busy = |l: &Live| l.snapshot().into_iter().find(|s| s.id == "ses_root").and_then(|s| s.busy);
+        assert_eq!(busy(&l), None);
+        l.apply("session.execution.started", &json!({"sessionID": "ses_root", "eventCreated": 1_000}));
+        assert_eq!(busy(&l), Some(1_000));
+        l.apply("session.execution.started", &json!({"sessionID": "ses_root", "eventCreated": 2_000}));
+        assert_eq!(busy(&l), Some(1_000), "a second start while it runs keeps the first");
+        l.apply("session.execution.succeeded", &json!({"sessionID": "ses_root"}));
+        l.apply("session.execution.started", &json!({"sessionID": "ses_root", "eventCreated": 3_000}));
+        assert_eq!(busy(&l), Some(3_000), "the next run counts afresh");
     }
 
     #[test]

@@ -49,6 +49,33 @@ pub struct Session {
     pub ticket_key: Option<String>,
     /// RFC 3339.
     pub last_activity: String,
+    /// Seconds its run has gone, while it runs (`State::run_secs`).
+    pub run_secs: Option<i64>,
+}
+
+impl Session {
+    /// Its state as shown: "Running 11m" once a run has gone a minute (`run_time`).
+    pub fn state_label(&self) -> String {
+        state_label(self.state, self.run_secs)
+    }
+}
+
+/// A state's label with the run time after it, "Running 11m", when it has one.
+pub fn state_label(state: SessionState, run_secs: Option<i64>) -> String {
+    match run_secs.and_then(run_time) {
+        Some(t) => format!("{} {t}", state.label()),
+        None => state.label().to_owned(),
+    }
+}
+
+/// A run time as shown after "Running": none under a minute, "11m", "1h 05m".
+pub fn run_time(secs: i64) -> Option<String> {
+    let m = secs / 60;
+    match m {
+        0 => None,
+        1..60 => Some(format!("{m}m")),
+        _ => Some(format!("{}h {:02}m", m / 60, m % 60)),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -910,6 +937,7 @@ mod tests {
             state,
             ticket_key: key.map(String::from),
             last_activity: "2026-11-27T10:00:00Z".into(),
+            run_secs: None,
         }
     }
 

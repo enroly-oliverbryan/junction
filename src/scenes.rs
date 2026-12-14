@@ -139,6 +139,7 @@ fn master_fixture(s: &mut State) {
         agent: master::folder::AGENT.into(),
         updated: (view::FIXTURE_NOW - 60) * 1000,
         idle: None,
+        busy: None,
         revert: None,
     });
     s.master.unread = 3;
@@ -244,6 +245,7 @@ pub(crate) fn agent_fixtures(s: &mut State) {
             agent: String::new(),
             updated: (view::FIXTURE_NOW - 1200) * 1000,
             idle: None,
+            busy: (state == Running).then_some((view::FIXTURE_NOW - 11 * 60) * 1000),
             revert: None,
         })
         .collect();
@@ -725,6 +727,7 @@ pub(crate) fn scene_agent_live(s: &mut State) {
         agent: String::new(),
         updated: view::FIXTURE_NOW * 1000,
         idle: None,
+        busy: None,
         revert: None,
     }];
     s.agents.live.online = Some(Ok(()));
@@ -766,6 +769,10 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
     scene_agent_chat(s);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
+    // Its run started 11 minutes ago: "Running 11m".
+    for l in s.agents.live.sessions.iter_mut() {
+        l.busy = Some((s.now - 11 * 60) * 1000);
+    }
     let task = |id: &str, child: &str, agent: &str, about: &str, status: ToolStatus| {
         let metadata = serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }});
         tool_part(id, "task", status, serde_json::json!({"description": about, "subagent_type": agent, "prompt": about}), metadata)

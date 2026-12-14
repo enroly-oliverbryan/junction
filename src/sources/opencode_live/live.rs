@@ -88,6 +88,12 @@ impl Live {
                 if let Some(info) = self.info.get_mut(sid).filter(|i| i.parent.is_some()) {
                     info.set_outcome(None);
                 }
+                // A root's run time counts from here (`time.busy`, as a read brings it).
+                let started = !self.running.contains(sid);
+                if started && self.roots.iter().any(|r| r == sid) {
+                    let at = d["eventCreated"].as_i64().filter(|t| *t > 0).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                    self.info.entry(sid.to_owned()).or_default().busy = opencode_kit::model::OptTimestamp::some(at);
+                }
                 (self.running.insert(sid.to_owned()), None)
             }
             // A run interrupted by the server shutting down resumes later: still running.
@@ -279,6 +285,7 @@ impl Live {
                     agent: info.map(|i| i.agent.to_string()).unwrap_or_default(),
                     updated: info.map(|i| i.updated).unwrap_or(0),
                     idle: info.and_then(|i| i.idle.get()),
+                    busy: info.and_then(|i| i.busy.get()),
                     revert: info.and_then(|i| i.revert()).map(str::to_owned),
                 }
             })

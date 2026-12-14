@@ -343,7 +343,7 @@ pub fn circle(s: &State, k: &Kit) -> Option<El> {
     let inner = icon(&MARK, 14.0).color(c.text_contrast).a11y_hidden();
     let mut label = "Master".to_owned();
     if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
-        label.push_str(&format!(", {}", st.label().to_lowercase()));
+        label.push_str(&format!(", {}", crate::model::state_label(st, s.run_secs(&a.id)).to_lowercase()));
     }
     if unread > 0 {
         label.push_str(&format!(", {unread} unread"));
