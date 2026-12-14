@@ -154,6 +154,12 @@ impl AgentSession {
         Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
     }
 
+    /// Whether it was started without a checkout, in a folder of its own with no repository
+    /// (`session_folders`): nothing to push or commit.
+    pub fn no_checkout(&self) -> bool {
+        crate::sources::session_folders::owns(&self.directory)
+    }
+
     /// The worktree's folder name, when it works in one rather than in the checkout.
     pub fn worktree_name(&self) -> Option<String> {
         self.worktree.then(|| std::path::Path::new(&self.directory).file_name().map_or_else(|| self.directory.clone(), |n| n.to_string_lossy().into_owned()))

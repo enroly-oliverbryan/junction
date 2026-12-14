@@ -94,6 +94,9 @@ pub struct StartDialog {
     pub picked: Option<String>,
     /// The chosen checkout's path.
     pub checkout: Option<String>,
+    /// No checkout: the session gets a new folder of its own (`session_folders`), and
+    /// `checkout` and `worktree` don't count.
+    pub no_checkout: bool,
     pub worktree: bool,
     /// None until the models are listed (or when none fits).
     pub model: Option<ModelChoice>,
@@ -110,6 +113,8 @@ pub struct StartDialog {
 }
 
 const CHECKOUT_MENU: &str = "start-checkout";
+/// The checkout menu's last row: a new folder of its own.
+const NO_CHECKOUT: &str = crate::sources::session_folders::NAME;
 pub(crate) const MODEL_MENU: &str = "start-model";
 
 impl StartDialog {
@@ -137,6 +142,7 @@ impl State {
             && let Some(d) = &mut self.agents.dialog
         {
             d.checkout = Some(c.path.clone());
+            d.no_checkout = false;
             d.open_menu = None;
         }
     }
@@ -150,6 +156,7 @@ impl State {
             mode: StartMode::New,
             search: TextEdit::new(""),
             picked: None,
+            no_checkout: checkout.is_none(),
             checkout,
             worktree,
             model,
@@ -240,10 +247,10 @@ impl State {
         }
     }
 
-    /// Whether the dialog has what a start needs: a checkout, and a model unless the service
-    /// couldn't list any (then its default).
+    /// Whether the dialog has what a start needs: a checkout or none, and a model unless the
+    /// service couldn't list any (then its default).
     fn can_start(&self, d: &StartDialog) -> bool {
-        let checkout = self.settings.checkouts.iter().any(|c| Some(&c.path) == d.checkout.as_ref());
+        let checkout = d.no_checkout || self.settings.checkouts.iter().any(|c| Some(&c.path) == d.checkout.as_ref());
         let model = match (&self.agents.models, self.offered_models()) {
             (None, _) => false,
             (_, Some(Ok(m))) if !m.list.is_empty() => d.model.as_ref().is_some_and(|c| m.has(c)),
@@ -277,20 +284,34 @@ impl State {
                 None => return,
             },
         };
-        let Some(checkout) = self.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref()).cloned() else { return };
-        // The next start defaults to this one's choices; a cancelled dialog doesn't count.
+        let checkout = match d.no_checkout {
+            true => None,
+            false => match self.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref()).cloned() {
+                Some(c) => Some(c),
+                None => return,
+            },
+        };
+        // The next start defaults to this one's choices; a cancelled dialog doesn't count. A start
+        // without a checkout had no worktree to choose.
         let model = d.model.clone();
+        let worktree = checkout.is_some() && d.worktree;
         self.update_settings(|s| {
-            s.agent_worktree = d.worktree;
+            if checkout.is_some() {
+                s.agent_worktree = d.worktree;
+            }
             if model.is_some() {
                 s.agent_model = model;
             }
         });
-        let label = if d.worktree { format!("{}, new worktree", checkout.name) } else { checkout.name.clone() };
+        let label = match &checkout {
+            None => "a new folder".to_owned(),
+            Some(c) if worktree => format!("{}, new worktree", c.name),
+            Some(c) => c.name.clone(),
+        };
         self.agents.start_errors.retain(|(k, _)| *k != d.ticket_key);
         self.agents.starting.push((d.ticket_key.clone(), label));
         self.agents.open_standalone |= ticket.is_none();
-        let req = StartRequest { ticket, checkout, worktree: d.worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths };
+        let req = StartRequest { ticket, checkout, worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths };
         self.send(Command::StartAgent(Box::new(req)));
     }
 
@@ -380,12 +401,6 @@ impl State {
         }
         self.agents.start_errors.retain(|(k, _)| *k != ticket_key);
         self.agents.start_errors.push((ticket_key, error));
-    }
-
-    /// From the dialog with no checkouts: Settings › Checkouts, where they're added.
-    fn checkouts_in_settings(&mut self) {
-        self.agents.dialog = None;
-        self.open_settings_at(SettingsPage::Checkouts);
     }
 
     /// From the dialog with every model hidden: Settings › Models.
@@ -499,7 +514,7 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(d) = &s.agents.dialog else { return };
     let close = |s: &mut State| s.agents.dialog = None;
     let (title, about) = match d.ticket_key.as_str() {
-        "" => ("New OpenCode session".to_owned(), "In any checkout, on no ticket. It shows under Sessions, bottom left.".to_owned()),
+        "" => ("New OpenCode session".to_owned(), "In any checkout or none, on no ticket. It shows under Sessions, bottom left.".to_owned()),
         key => (format!("Start an agent on {key}"), s.tickets.iter().find(|t| t.key == key).map(|t| t.summary.clone()).unwrap_or_default()),
     };
     let dialog = Dialog::new("start-agent", title).description(about).width(520.0).fit().open(true).on_close(close);
@@ -552,100 +567,96 @@ pub fn disconnect_popover(s: &State, id: &str, from: DisconnectFrom, trigger: El
     crate::view::popover(pop.padding(12.0).child(body), &crate::theme::popover_kit(k, 200.0, 340.0), layer)
 }
 
-/// New session: checkout, model, worktree and notes, or where to add checkouts when there are none.
+/// New session: checkout (or none), model, worktree and notes.
 fn new_fields(s: &State, d: &StartDialog, k: &Kit, menus: &mut Vec<El>) -> El {
     let close = |s: &mut State| s.agents.dialog = None;
-    if s.settings.checkouts.is_empty() {
-        col()
-            .w_full()
-            .gap(14.0)
-            .child(text("Agents work in a local checkout. Choose a folder, or add the ones you use in Settings, under OpenCode.").font(k.ty.ui).color(k.c.text_muted).wrap())
-            .child(actions(vec![
-                button("Cancel").on_press(close).build(k).key("start-cancel"),
-                button("Add checkouts").on_press(|s: &mut State| s.checkouts_in_settings()).build(k).key("start-add-checkouts"),
-                choose_folder_button(k),
-            ]))
-    } else {
-        let labels: Vec<String> = s.settings.checkouts.iter().map(|c| c.name.clone()).collect();
-        let current = s.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref());
-        let checkouts = s.settings.checkouts.clone();
-        let picker = Select::new(CHECKOUT_MENU, &labels)
-            .current(current.map(|c| c.name.as_str()))
-            .placeholder("Pick a checkout")
-            .label("Checkout")
-            .placement(Placement::BottomStart)
-            .open(d.open_menu == Some(CHECKOUT_MENU))
-            .on_toggle(|s: &mut State| toggle_menu(s, CHECKOUT_MENU))
-            .on_close(close_menu)
-            .on_choose(move |s: &mut State, name: &str, _: &mut Tx| {
-                let path = checkouts.iter().find(|c| c.name == name).map(|c| c.path.clone());
-                if let Some(d) = &mut s.agents.dialog {
-                    d.open_menu = None;
+    // The checkouts, then none: a new folder of its own.
+    let labels: Vec<String> = s.settings.checkouts.iter().map(|c| c.name.clone()).chain([NO_CHECKOUT.to_owned()]).collect();
+    let current = s.settings.checkouts.iter().find(|c| Some(&c.path) == d.checkout.as_ref()).filter(|_| !d.no_checkout);
+    let checkouts = s.settings.checkouts.clone();
+    let picker = Select::new(CHECKOUT_MENU, &labels)
+        .current(if d.no_checkout { Some(NO_CHECKOUT) } else { current.map(|c| c.name.as_str()) })
+        .placeholder("Pick a checkout")
+        .label("Checkout")
+        .placement(Placement::BottomStart)
+        .open(d.open_menu == Some(CHECKOUT_MENU))
+        .on_toggle(|s: &mut State| toggle_menu(s, CHECKOUT_MENU))
+        .on_close(close_menu)
+        .on_choose(move |s: &mut State, name: &str, _: &mut Tx| {
+            let path = checkouts.iter().find(|c| c.name == name).map(|c| c.path.clone());
+            if let Some(d) = &mut s.agents.dialog {
+                d.open_menu = None;
+                d.no_checkout = path.is_none();
+                if path.is_some() {
                     d.checkout = path;
                 }
-            })
-            .build(k, menus);
-        let model = model_field(s, d, k, menus);
-        let worktree = Switch::new(d.worktree)
-            .label("Work in a new worktree")
-            .on_toggle(|s: &mut State| {
-                if let Some(d) = &mut s.agents.dialog {
-                    d.worktree = !d.worktree;
-                }
-            })
-            .build(k)
-            .key("start-worktree");
-        let standalone = d.ticket_key.is_empty();
-        let notes = TextArea::new(&d.notes)
-            .label(if standalone { "First prompt" } else { "Notes for the agent" })
-            .placeholder(if standalone { "What the agent should do" } else { "What you already know, where to start, what to leave alone" })
-            .auto_grow(3, 8)
-            .width(None)
-            .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").notes)
-            .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| s.start_key(ev))
-            .on_submit(|s: &mut State, _| s.start_agent())
-            // An image or Finder's files on the clipboard attach rather than paste as text.
-            .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _: &mut Tx| s.paste_attachments(content, AttachTo::Start))
-            .trailing(attach_button(k))
-            .build(k)
-            .key("start-notes");
-        let notes = match attachments(d, k) {
-            Some(chips) => col().w_full().gap(8.0).child(notes).child(chips),
-            None => notes,
-        };
-        let notes = match &d.attach_error {
-            Some(e) => col().w_full().gap(6.0).child(notes).child(text(e.clone()).font(k.ty.small).color(red(k)).wrap()),
-            None => notes,
-        };
-        // A file drag over the dialog lights the prompt it lands in.
-        let notes = if d.drop_over { notes.radius(k.radius.sm).outline(2.0, 2.0, k.c.border_focus) } else { notes };
-        let path = current.map(|c| c.path.clone()).unwrap_or_default();
-        let start = button("Start").disabled(!s.can_start(d)).on_press(|s: &mut State| s.start_agent()).build(k).key("start-go");
-        col()
-            .w_full()
-            .gap(14.0)
-            .child(Field::new().label("Checkout").control(row().w_full().center_y().gap(8.0).child(el().grow(1.0).shrink().w(0.0).child(picker)).child(choose_folder_button(k))).suffix(path).build(k))
-            .children(s.form.checkout_error.clone().map(|e| text(e).font(k.ty.small).color(red(k)).wrap()))
-            .child(model)
-            .child(Field::new().label("Worktree").control(worktree).suffix("A fresh worktree of the checkout, so the checkout itself is left as it is.").build(k))
-            .child(if standalone {
-                Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat. Paste or drop images and files to attach them.").build(k)
-            } else {
-                Field::new().label("Notes").control(notes).suffix("Optional. The agent gets @junction-ticket with the ticket's link either way. Paste or drop images and files to attach them.").build(k)
-            })
-            .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
-            // Files dropped anywhere on the dialog attach to the prompt.
-            .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| {
-                for path in files {
-                    s.attach_path(path, AttachTo::Start);
-                }
-            })
-            .on_drop_hover(|s: &mut State, over, _: &mut Tx| {
-                if let Some(d) = &mut s.agents.dialog {
-                    d.drop_over = over;
-                }
-            })
-    }
+            }
+        })
+        .build(k, menus);
+    let model = model_field(s, d, k, menus);
+    let worktree = Switch::new(d.worktree)
+        .label("Work in a new worktree")
+        .on_toggle(|s: &mut State| {
+            if let Some(d) = &mut s.agents.dialog {
+                d.worktree = !d.worktree;
+            }
+        })
+        .build(k)
+        .key("start-worktree");
+    let standalone = d.ticket_key.is_empty();
+    let notes = TextArea::new(&d.notes)
+        .label(if standalone { "First prompt" } else { "Notes for the agent" })
+        .placeholder(if standalone { "What the agent should do" } else { "What you already know, where to start, what to leave alone" })
+        .auto_grow(3, 8)
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.agents.dialog.as_mut().expect("dialog open while editing").notes)
+        .on_key(|s: &mut State, ev: &rune::KeyEvent, _: &mut Tx| s.start_key(ev))
+        .on_submit(|s: &mut State, _| s.start_agent())
+        // An image or Finder's files on the clipboard attach rather than paste as text.
+        .on_input_paste(|s: &mut State, content: &rune::ClipboardContent, _: &mut Tx| s.paste_attachments(content, AttachTo::Start))
+        .trailing(attach_button(k))
+        .build(k)
+        .key("start-notes");
+    let notes = match attachments(d, k) {
+        Some(chips) => col().w_full().gap(8.0).child(notes).child(chips),
+        None => notes,
+    };
+    let notes = match &d.attach_error {
+        Some(e) => col().w_full().gap(6.0).child(notes).child(text(e.clone()).font(k.ty.small).color(red(k)).wrap()),
+        None => notes,
+    };
+    // A file drag over the dialog lights the prompt it lands in.
+    let notes = if d.drop_over { notes.radius(k.radius.sm).outline(2.0, 2.0, k.c.border_focus) } else { notes };
+    let path = match current {
+        _ if d.no_checkout => "A new empty folder of its own, with no repository. Settings › Checkouts purges these.".to_owned(),
+        Some(c) => c.path.clone(),
+        None => String::new(),
+    };
+    let start = button("Start").disabled(!s.can_start(d)).on_press(|s: &mut State| s.start_agent()).build(k).key("start-go");
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(Field::new().label("Checkout").control(row().w_full().center_y().gap(8.0).child(el().grow(1.0).shrink().w(0.0).child(picker)).child(choose_folder_button(k))).suffix(path).build(k))
+        .children(s.form.checkout_error.clone().map(|e| text(e).font(k.ty.small).color(red(k)).wrap()))
+        .child(model)
+        .children((!d.no_checkout).then(|| Field::new().label("Worktree").control(worktree).suffix("A fresh worktree of the checkout, so the checkout itself is left as it is.").build(k)))
+        .child(if standalone {
+            Field::new().label("Prompt").control(notes).suffix("Optional: without one the session opens empty, for you to write in its chat. Paste or drop images and files to attach them.").build(k)
+        } else {
+            Field::new().label("Notes").control(notes).suffix("Optional. The agent gets @junction-ticket with the ticket's link either way. Paste or drop images and files to attach them.").build(k)
+        })
+        .child(actions(vec![button("Cancel").on_press(close).build(k).key("start-cancel"), start]))
+        // Files dropped anywhere on the dialog attach to the prompt.
+        .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], _: &mut Tx| {
+            for path in files {
+                s.attach_path(path, AttachTo::Start);
+            }
+        })
+        .on_drop_hover(|s: &mut State, over, _: &mut Tx| {
+            if let Some(d) = &mut s.agents.dialog {
+                d.drop_over = over;
+            }
+        })
 }
 
 /// The prompt's "Attach files" button: a file dialog, its picks attached.
@@ -945,6 +956,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_starts_without_a_checkout_in_a_folder_of_its_own() {
+        let mut s = state();
+        s.update_settings(|x| x.agent_worktree = true);
+        s.open_new_session();
+        let d = s.agents.dialog.as_mut().unwrap();
+        assert!(!d.no_checkout, "a checkout first, when there's one");
+        d.no_checkout = true;
+        assert!(s.can_start(s.agents.dialog.as_ref().unwrap()));
+        s.start_agent();
+        assert_eq!(s.agents.starting, [(String::new(), "a new folder".to_owned())]);
+        assert!(s.settings.agent_worktree, "no worktree was offered, so the choice stays");
+
+        s.settings.checkouts.clear();
+        s.open_start_agent("LUM-268");
+        let d = s.agents.dialog.as_ref().unwrap();
+        assert!(d.no_checkout && s.can_start(d), "with no checkouts, no checkout is picked and starts");
+    }
+
+    #[test]
     fn enter_in_the_prompt_starts_and_shift_enter_doesnt() {
         let key = |shift| rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods { shift, ..Default::default() } };
         let mut s = state();
@@ -1164,12 +1194,12 @@ mod tests {
     }
 
     #[test]
-    fn no_checkout_no_start() {
+    fn with_no_checkouts_it_starts_in_a_new_folder() {
         let mut s = state();
         s.settings.checkouts.clear();
         s.open_start_agent("LUM-268");
         s.start_agent();
-        assert!(s.agents.starting.is_empty());
+        assert_eq!(s.agents.starting, [("LUM-268".to_owned(), "a new folder".to_owned())]);
     }
 
     #[test]

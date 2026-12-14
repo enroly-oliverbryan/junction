@@ -233,6 +233,8 @@ impl State {
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
             Event::MonoFonts(found) => self.form.mono_fonts = Some(found),
+            Event::SessionFolders(usage) => self.form.session_folders = Some(usage),
+            Event::Purged(purged) => self.purged_session_folders(purged),
             Event::Usage(p, result) => self.got_usage(p, result),
             Event::Live(e) => self.got_live(e),
             Event::Git(done) => self.got_git(done),

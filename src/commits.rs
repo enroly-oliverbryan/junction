@@ -161,7 +161,8 @@ impl State {
 
     /// Reads how many commits a push of the session's folder would send.
     fn check_unpushed(&mut self, session: &str) {
-        let Some(dir) = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.clone()) else { return };
+        // A folder with no repository has nothing to push, nor a Push.
+        let Some(dir) = self.agents.sessions.iter().find(|a| a.id == session && !a.no_checkout()).map(|a| a.directory.clone()) else { return };
         self.send(Command::Git(GitJob::Unpushed { session: session.to_owned(), dir }));
     }
 

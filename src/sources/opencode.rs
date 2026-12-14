@@ -75,8 +75,10 @@ fn status(url: &str, registered: bool, info: Result<probe::ServerInfo, RequestEr
 pub struct StartRequest {
     /// None: a standalone session, on no ticket.
     pub ticket: Option<Ticket>,
-    pub checkout: Checkout,
-    /// Work in a new worktree made from the checkout instead of the checkout itself.
+    /// None: no checkout, a new folder of its own (`session_folders`).
+    pub checkout: Option<Checkout>,
+    /// Work in a new worktree made from the checkout instead of the checkout itself. Ignored
+    /// without a checkout.
     pub worktree: bool,
     /// The user's own notes for the agent, possibly empty. A standalone session's first prompt,
     /// as typed: empty, the session starts with none.
@@ -244,10 +246,12 @@ pub struct Created {
     pub prompt: FirstPrompt,
     /// The worktree made for it, as (project id, directory): removed if the start goes no further.
     pub worktree: Option<(String, String)>,
+    /// The folder made for it, without a checkout: removed likewise.
+    pub folder: Option<std::path::PathBuf>,
 }
 
 impl Created {
-    /// Undoes the start: the session goes, and the worktree made for it.
+    /// Undoes the start: the session goes, and the worktree or folder made for it.
     pub fn discard(&self) {
         if let Err(e) = self.server.delete_session(&self.session.id) {
             crate::log::error(format_args!("removing unrecorded session {}: {e}", self.session.id));
@@ -255,6 +259,15 @@ impl Created {
         if let Some((project, dir)) = &self.worktree {
             remove_worktree(&self.server, project, dir);
         }
+        if let Some(dir) = &self.folder {
+            remove_folder(dir);
+        }
+    }
+}
+
+fn remove_folder(dir: &std::path::Path) {
+    if let Err(e) = std::fs::remove_dir_all(dir) {
+        crate::log::error(format_args!("removing {}: {e}", dir.display()));
     }
 }
 
@@ -337,25 +350,36 @@ pub fn server(http: &HttpBase) -> Server {
     }
 }
 
-/// Makes the worktree (when asked) and the session, titled after the ticket. Blocking; a
-/// worktree waits for the project's setup script, up to ten minutes.
+/// Makes the worktree (when asked) or, without a checkout, a folder of its own
+/// (`session_folders`), and the session, titled after the ticket. Blocking; a worktree waits for
+/// the project's setup script, up to ten minutes.
 pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
     let (server, service) = connect()?;
-    let worktree = if req.worktree {
-        let location = server.resolve_location(&req.checkout.path).map_err(|e| format!("opening {}: {e}", req.checkout.path))?;
-        let name = worktree_name(req.ticket.as_ref(), &req.instructions);
+    let name = worktree_name(req.ticket.as_ref(), &req.instructions);
+    let (checkout, folder) = match &req.checkout {
+        Some(c) => (c.clone(), None),
+        None => {
+            let dir = super::session_folders::create(name.as_deref())?;
+            (Checkout { name: super::session_folders::NAME.into(), path: dir.to_string_lossy().into_owned() }, Some(dir))
+        }
+    };
+    let worktree = if req.worktree && folder.is_none() {
+        let location = server.resolve_location(&checkout.path).map_err(|e| format!("opening {}: {e}", checkout.path))?;
         let dir = create_worktree(&location.project_id, &location.directory, name.as_deref()).map_err(|e| format!("making a worktree: {e}"))?;
         Some((location.project_id, dir))
     } else {
         None
     };
-    let directory = worktree.as_ref().map_or_else(|| req.checkout.path.clone(), |(_, dir)| dir.clone());
+    let directory = worktree.as_ref().map_or_else(|| checkout.path.clone(), |(_, dir)| dir.clone());
     let id = session_id();
     let model = req.model.as_ref().map(|m| ModelRef { id: m.id.clone(), provider: m.provider.clone(), variant: String::new() });
     if let Err(e) = server.create_session_as(&id, &directory, None, model.as_ref()) {
-        // A worktree no session works in would be left behind.
+        // A worktree or folder no session works in would be left behind.
         if let Some((project, dir)) = &worktree {
             remove_worktree(&server, project, dir);
+        }
+        if let Some(dir) = &folder {
+            remove_folder(dir);
         }
         return Err(format!("creating the session: {e}"));
     }
@@ -371,15 +395,15 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
             }
             title
         }
-        None => standalone_title(&req.instructions, &req.checkout),
+        None => standalone_title(&req.instructions, &checkout),
     };
     let session = AgentSession {
         id,
         ticket_key: req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default(),
         service,
-        checkout: req.checkout.name.clone(),
+        checkout: checkout.name.clone(),
         directory: directory.clone(),
-        worktree: req.worktree,
+        worktree: worktree.is_some(),
         title,
         created_at: now,
         sent: false,
@@ -394,7 +418,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         None => req.instructions.trim().to_owned(),
     };
     let prompt = FirstPrompt { text, message_id: message_id(), files: req.files.clone(), paths: req.paths.clone() };
-    Ok(Created { server, session, prompt, worktree })
+    Ok(Created { server, session, prompt, worktree, folder })
 }
 
 /// The service's sessions someone could connect to a ticket: top-level and not archived, most
@@ -507,6 +531,7 @@ pub fn standalone_title(prompt: &str, checkout: &Checkout) -> String {
     match prompt.lines().map(str::trim).find(|l| !l.is_empty()) {
         Some(line) if line.chars().count() > TITLE_CHARS => format!("{}…", line.chars().take(TITLE_CHARS - 1).collect::<String>().trim_end()),
         Some(line) => line.to_owned(),
+        None if checkout.name == super::session_folders::NAME => "New session".to_owned(),
         None => format!("{} session", checkout.name),
     }
 }
@@ -713,7 +738,7 @@ mod tests {
     fn live_create_session() {
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live test".into();
-        let req = StartRequest { ticket: Some(ticket), checkout: Checkout::at(env!("CARGO_MANIFEST_DIR")), worktree: false, instructions: String::new(), model: None, files: Vec::new(), paths: Vec::new() };
+        let req = StartRequest { ticket: Some(ticket), checkout: Some(Checkout::at(env!("CARGO_MANIFEST_DIR"))), worktree: false, instructions: String::new(), model: None, files: Vec::new(), paths: Vec::new() };
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));

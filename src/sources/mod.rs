@@ -17,6 +17,7 @@ pub mod pr_tool;
 pub mod react_tool;
 pub mod retract_tool;
 pub mod self_update;
+pub mod session_folders;
 pub mod shell_env;
 pub mod skills;
 pub mod tell_master_tool;

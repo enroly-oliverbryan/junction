@@ -52,6 +52,7 @@ pub const ALL: &[Scene] = &[
     ("setup-opencode-update", scene_setup_opencode_update),
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
+    ("settings-checkouts", scene_settings_checkouts),
     ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
     ("context", scene_context),
@@ -445,6 +446,14 @@ pub(crate) fn scene_settings_models(s: &mut State) {
     s.form.page = setup::SettingsPage::Models;
 }
 
+/// Settings › Checkouts with six folders of sessions without a checkout, and Purge asking first.
+pub(crate) fn scene_settings_checkouts(s: &mut State) {
+    scene_settings(s);
+    s.form.page = setup::SettingsPage::Checkouts;
+    s.form.session_folders = Some(sources::session_folders::Usage { folders: 6, bytes: 48_300_000 });
+    s.form.confirm_purge = true;
+}
+
 pub(crate) fn scene_settings(s: &mut State) {
     scene_board(s);
     s.settings.columns.insert("code review".into(), model::Column::Doing);
@@ -641,7 +650,7 @@ pub(crate) fn scene_start_agent_existing(s: &mut State) {
     }
 }
 
-/// The Start agent dialog with no checkouts yet.
+/// The Start agent dialog with no checkouts yet: No checkout is picked.
 pub(crate) fn scene_start_agent_empty(s: &mut State) {
     scene_opencode_detail(s);
     s.settings.checkouts.clear();

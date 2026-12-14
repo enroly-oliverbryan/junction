@@ -20,7 +20,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, self_update, usage};
+use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, self_update, session_folders, usage};
 use crate::store::Store;
 
 /// A sync round: GitHub, then Jira (pull requests decide which tickets Jira fetches). Atlassian
@@ -105,6 +105,12 @@ pub enum Command {
     /// master, with `old` archived (answered with `Event::AgentSessions`, or
     /// `Event::MasterFailed`).
     FreshMaster { old: String, model: Option<crate::settings::ModelChoice> },
+    /// Read what the folders of sessions without a checkout hold (answered with
+    /// `Event::SessionFolders`).
+    ReadSessionFolders,
+    /// Remove those folders but `keep` (in use), and the records of the sessions in the ones
+    /// removed (answered with `Event::AgentSessions`, `Event::Purged` and `Event::SessionFolders`).
+    PurgeSessionFolders { keep: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +181,10 @@ pub enum Event {
     Git(crate::commits::GitDone),
     Attached(crate::chat::AttachTo, Result<opencode_kit::model::Attachment, String>),
     Update(self_update::Update),
+    /// What the folders of sessions without a checkout hold.
+    SessionFolders(session_folders::Usage),
+    /// What a purge of them did.
+    Purged(session_folders::Purged),
 }
 
 /// The UI's end of the worker.
@@ -460,6 +470,11 @@ impl Worker {
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
                     Some(Command::FreshMaster { old, model }) => self.agent_thread(move |store, emit| fresh_master(store, emit, &old, model)),
+                    Some(Command::ReadSessionFolders) => {
+                        let emit = self.emit.clone();
+                        tokio::task::spawn_blocking(move || emit.send(Event::SessionFolders(session_folders::usage())));
+                    }
+                    Some(Command::PurgeSessionFolders { keep }) => self.agent_thread(move |store, emit| purge_session_folders(store, emit, &keep)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
                         let emit = self.emit.clone();
@@ -1004,6 +1019,27 @@ fn resend_first_prompt(store: Result<Store, String>, emit: &dyn Fn(Event), sessi
         Err(e) => Err(format!("cache: {e}")),
     };
     first_prompt_result(&store, emit, session, sent);
+}
+
+/// Removes the folders of sessions without a checkout but `keep`, then the records of the
+/// sessions that worked in the ones removed: their folder is gone. OpenCode keeps the sessions,
+/// as Disconnect leaves them.
+fn purge_session_folders(store: Result<Store, String>, emit: &dyn Fn(Event), keep: &[String]) {
+    let mut purged = session_folders::purge(keep);
+    match store {
+        Ok(store) => {
+            let gone: Vec<AgentSession> = store.agent_sessions().unwrap_or_default().into_iter().filter(|a| !a.is_master() && purged.removed.contains(&a.directory)).collect();
+            for a in gone {
+                if let Err(e) = store.delete_agent_session(&a.id) {
+                    purged.errors.push(format!("forgetting {}: {e}", a.id));
+                }
+            }
+            emit_sessions(&store, emit);
+        }
+        Err(e) => purged.errors.push(format!("forgetting their sessions: {e}")),
+    }
+    emit(Event::Purged(purged));
+    emit(Event::SessionFolders(session_folders::usage()));
 }
 
 /// Only Junction's record goes: OpenCode keeps the session. A failed write is logged, and the

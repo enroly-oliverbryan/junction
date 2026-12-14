@@ -9,12 +9,12 @@ use rune_kit::{
     SidebarRow, Slider, SortableItem, SortableList, SortableState, Spinner, Switch, TextInput, glyphs,
 };
 
-use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, column_for_status};
+use crate::model::{Column, DEFAULT_COLUMNS, STATUS_COLUMNS, SessionState, column_for_status};
 use crate::settings::{Checkout, Settings, valid_project_key};
 use crate::sources::github::{self, Account};
 use crate::sources::google;
 use crate::sources::jira::{self, Site};
-use crate::sources::opencode_install;
+use crate::sources::{opencode_install, session_folders};
 use crate::sync::{Command, Source};
 use crate::theme::{self, Appearance};
 use crate::view::button;
@@ -101,7 +101,7 @@ impl SettingsPage {
             SettingsPage::GitHub => "gh account pull requests cli login",
             SettingsPage::Calendar => "meetings oauth client id secret sign in",
             SettingsPage::OpenCode => "service cli install update version start serve",
-            SettingsPage::Checkouts => "repositories repos folders order agents worktree",
+            SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
             SettingsPage::Models => "providers start agent picker show hide",
             SettingsPage::Master => "session model compaction threshold digest",
             SettingsPage::Usage => "claude code codex plan limits",
@@ -176,6 +176,14 @@ pub struct Form {
     pub opencode_installing: bool,
     /// Why the last install or update didn't take.
     pub opencode_install_error: Option<String>,
+    /// What the folders of sessions without a checkout hold; None until read.
+    pub session_folders: Option<session_folders::Usage>,
+    /// Purge's "are you sure" is open.
+    pub confirm_purge: bool,
+    /// A purge is under way.
+    pub purging: bool,
+    /// What the last purge did.
+    pub purged: Option<session_folders::Purged>,
 }
 
 impl Form {
@@ -204,6 +212,10 @@ impl Form {
             opencode_cli: None,
             opencode_installing: false,
             opencode_install_error: None,
+            session_folders: None,
+            confirm_purge: false,
+            purging: false,
+            purged: None,
         };
         form.show_accent(settings);
         form
@@ -359,6 +371,35 @@ impl State {
         if matches!(page, SettingsPage::Models | SettingsPage::Master) && self.settings.opencode {
             self.send(Command::ListModels);
         }
+        if page == SettingsPage::Checkouts {
+            self.form.confirm_purge = false;
+            self.send(Command::ReadSessionFolders);
+        }
+    }
+
+    /// Purge in Settings › Checkouts: every folder of a session without a checkout but those of
+    /// sessions running or waiting on me, and the records of the sessions in the ones removed.
+    fn purge_session_folders(&mut self) {
+        self.form.confirm_purge = false;
+        if self.form.purging {
+            return;
+        }
+        let keep: Vec<String> = self
+            .agents
+            .sessions
+            .iter()
+            .filter(|a| a.no_checkout() && self.agents.live.get(&a.id).is_some_and(|l| matches!(l.state, SessionState::Running | SessionState::WaitingApproval | SessionState::WaitingInput)))
+            .map(|a| a.directory.clone())
+            .collect();
+        self.form.purging = true;
+        self.form.purged = None;
+        self.send(Command::PurgeSessionFolders { keep });
+    }
+
+    /// The worker purged them.
+    pub(crate) fn purged_session_folders(&mut self, purged: session_folders::Purged) {
+        self.form.purging = false;
+        self.form.purged = Some(purged);
     }
 
     /// Enter in the sidebar's search: its first match becomes the picked page.
@@ -647,7 +688,7 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::GitHub => vec![github_section(s, k, layer)],
         SettingsPage::Calendar => vec![calendar_section(s, k)],
         SettingsPage::OpenCode => vec![opencode_section(s, k)],
-        SettingsPage::Checkouts => vec![checkouts_section(s, k)],
+        SettingsPage::Checkouts => vec![checkouts_section(s, k), session_folders_section(s, k, layer)],
         SettingsPage::Models => models_sections(s, k),
         SettingsPage::Master => vec![crate::master::settings_section(s, k, layer)],
         SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
@@ -1128,6 +1169,63 @@ fn checkouts_section(s: &State, k: &Kit) -> El {
         n => format!("{n} checkouts"),
     };
     section("setup-checkouts", "Checkouts", Some((count, k.c.text_muted)), k).child(checkouts(s, k, false))
+}
+
+/// Settings › Checkouts' sessions without a checkout: where their folders are, what they hold,
+/// and Purge, which asks first in a popover on the button.
+fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let usage = s.form.session_folders;
+    let state = usage.map(|u| match u.folders {
+        0 => "None".to_owned(),
+        1 => format!("1 folder, {}", session_folders::bytes_label(u.bytes)),
+        n => format!("{n} folders, {}", session_folders::bytes_label(u.bytes)),
+    });
+    let mut sec = section("setup-session-folders", "Sessions without a checkout", state.map(|l| (l, k.c.text_muted)), k).child(note(
+        format!("A session started with No checkout works in a new empty folder of its own, in {}.", session_folders::root_label()),
+        k,
+    ));
+    let empty = usage.is_some_and(|u| u.folders == 0);
+    let close = |s: &mut State| s.form.confirm_purge = false;
+    let trigger = button(if s.form.purging { "Purging…" } else { "Purge standalone session data" })
+        .disabled(s.form.purging || empty)
+        .on_press(|s: &mut State| s.form.confirm_purge = !s.form.confirm_purge)
+        .build(k)
+        .key("purge-session-folders");
+    let pop = rune_kit::Popover::new("purge-session-folders-pop")
+        .trigger(trigger)
+        .title("Purge standalone session data?")
+        .placement(rune_kit::Placement::BottomStart)
+        .open(s.form.confirm_purge)
+        .on_close(close);
+    let purge = if s.form.confirm_purge {
+        let about = "Deletes every folder of a session without a checkout, with the files in it, and those sessions leave Junction's Sessions (they stay in OpenCode). Sessions running or waiting on you keep theirs.";
+        let actions = row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(button("Cancel").on_press(close).build(k).key("purge-cancel"))
+            .child(button("Purge").variant(rune_kit::ButtonVariant::Danger).on_press(|s: &mut State| s.purge_session_folders()).build(k).key("purge-confirm"));
+        let body = col().w_full().gap(16.0).child(text(about).font(k.ty.small).color(k.c.text_base).wrap()).child(actions);
+        crate::view::popover(pop.padding(12.0).child(body), &crate::theme::popover_kit(k, 200.0, 360.0), layer)
+    } else {
+        crate::view::popover(pop, k, layer)
+    };
+    sec = sec.child(left(purge));
+    if let Some(p) = &s.form.purged {
+        let mut said = match p.removed.len() {
+            0 => "Nothing to purge".to_owned(),
+            1 => format!("Purged 1 folder ({})", session_folders::bytes_label(p.bytes)),
+            n => format!("Purged {n} folders ({})", session_folders::bytes_label(p.bytes)),
+        };
+        if p.kept > 0 {
+            said.push_str(&format!("; kept {} in use", p.kept));
+        }
+        sec = sec.child(note(format!("{said}."), k).key("purged"));
+        for e in &p.errors {
+            sec = sec.child(error(e.clone(), k));
+        }
+    }
+    sec
 }
 
 /// The checkouts an agent can start in: a grip, a name field, the path and Remove for each, then

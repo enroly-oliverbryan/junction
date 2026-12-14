@@ -64,14 +64,24 @@ call the `junction` MCP's `install_build` tool (in code mode: `tools.junction.in
 Junction builds this checkout as it is on disk and offers me a restart onto it. \
 Don't run `scripts/install-app`: it restarts Junction under me.";
 
+/// In place of `BRIEFING` and the pull request and retract lines for a session started without a
+/// checkout (`session_folders`): there's no repository to commit to.
+const NO_CHECKOUT_BRIEFING: &str = "## Working in Junction\n\n\
+You're running in Junction, started without a checkout: this folder is a new empty one of your own, with no git repository. \
+Keep the files you make here. There's nothing to commit, so don't suggest commits or pull requests.";
+
 /// Between the briefing and the prompt in first prompts older Junctions sent.
 const BRIEFING_END: &str = "\n\n---\n\n";
 
 /// The briefing for a session in `dir`: `BRIEFING`, the other tools' lines (`react`'s while
-/// `reactions` are on), and `BUILD_BRIEFING` when `dir` is a Junction checkout.
+/// `reactions` are on), and `BUILD_BRIEFING` when `dir` is a Junction checkout. A folder without
+/// a checkout gets `NO_CHECKOUT_BRIEFING` and the master's and `react`'s lines.
 fn briefing(dir: &Path, reactions: bool) -> String {
-    let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
     let react = if reactions { REACT_BRIEFING } else { "" };
+    if super::session_folders::owns(&dir.to_string_lossy()) {
+        return format!("{NO_CHECKOUT_BRIEFING}{MASTER_BRIEFING}{react}");
+    }
+    let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
     format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{MASTER_BRIEFING}{react}{build}")
 }
 
@@ -214,6 +224,15 @@ pub(crate) mod tests {
         assert!(p.contains("tools.junction.retract_suggestion"), "{p}");
         assert!(p.contains("tools.junction.tell_master") && p.contains("blocked"), "{p}");
         assert!(!p.contains("install_build"), "only a Junction checkout builds: {p}");
+    }
+
+    #[test]
+    fn a_session_without_a_checkout_isnt_briefed_on_commits() {
+        let dir = super::super::session_folders::root().join("briefed-no-checkout");
+        let p = briefing(&dir, true);
+        assert!(p.starts_with("## Working in Junction") && p.contains("no git repository"), "{p}");
+        assert!(!p.contains("tools.junction.suggest_commit") && !p.contains("tools.junction.suggest_pr"), "{p}");
+        assert!(p.contains("tools.junction.tell_master") && p.contains("tools.junction.react"), "{p}");
     }
 
     #[test]

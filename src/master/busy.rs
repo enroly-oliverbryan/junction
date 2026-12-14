@@ -191,7 +191,11 @@ impl World {
     /// Why `dir` is busy, reading its git status. Blocking.
     pub fn folder(&self, dir: &str) -> Vec<Reason> {
         let path = normalise(dir);
-        let status = git::status(&path);
+        let status = match git::status(&path) {
+            // A session folder without a checkout has no repository (unless its agent made one).
+            Err(_) if crate::sources::session_folders::owns(dir) => Ok(Vec::new()),
+            status => status,
+        };
         let commits = self.commits.iter().filter(|c| overlaps(&normalise(&c.directory), &path)).count();
         reasons(&path, &self.sessions, status, commits)
     }

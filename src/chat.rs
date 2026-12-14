@@ -767,25 +767,28 @@ impl State {
     }
 }
 
-/// The chat header's Push and Disconnect, after `top`'s other buttons.
+/// The chat header's Push (not for a session without a checkout: it has no repository) and
+/// Disconnect, after `top`'s other buttons.
 fn push_and_disconnect(s: &State, a: &crate::model::AgentSession, mut top: El, k: &Kit, layer: &mut Vec<El>) -> El {
-    let pushing = s.agents.commits.pushing.contains(&a.id);
-    let nothing = s.nothing_to_push(&a.id);
-    let push_id = a.id.clone();
-    let push_help = match (pushing, nothing) {
-        (true, _) => "Pushing…",
-        (false, true) => "Nothing to push",
-        (false, false) => "Push the branch this session's folder is on",
-    };
-    top = top.child(
-        IconButton::new(&PUSH)
-            .label(if pushing { "Pushing…" } else { "Push" })
-            .disabled(pushing || nothing)
-            .help(push_help)
-            .on_press(move |s: &mut State| s.push_session(&push_id))
-            .build(k)
-            .key("push-chat"),
-    );
+    if !a.no_checkout() {
+        let pushing = s.agents.commits.pushing.contains(&a.id);
+        let nothing = s.nothing_to_push(&a.id);
+        let push_id = a.id.clone();
+        let push_help = match (pushing, nothing) {
+            (true, _) => "Pushing…",
+            (false, true) => "Nothing to push",
+            (false, false) => "Push the branch this session's folder is on",
+        };
+        top = top.child(
+            IconButton::new(&PUSH)
+                .label(if pushing { "Pushing…" } else { "Push" })
+                .disabled(pushing || nothing)
+                .help(push_help)
+                .on_press(move |s: &mut State| s.push_session(&push_id))
+                .build(k)
+                .key("push-chat"),
+        );
+    }
     let id = a.id.clone();
     let disconnect = IconButton::new(&UNLINK)
         .label("Disconnect")

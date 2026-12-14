@@ -91,7 +91,8 @@ and its sessions (id, title, live state, folder, and whether the folder is busy 
         McpTool::new(
             START,
             "Start a session with a prompt, on a ticket or none. Give either `directory` (an existing folder, such as a ticket session's, for work on its branch) \
-or `checkout` (a checkout's name from Junction's settings, with `worktree: true` for a new worktree of it). \
+or `checkout` (a checkout's name from Junction's settings, with `worktree: true` for a new worktree of it), \
+or `no_checkout: true` for work that needs no repository (research, a draft, a one-off script): a new empty folder of its own, with nothing to commit. \
 Refused when the folder is busy (a session there running or waiting, uncommitted changes, or commit suggestions waiting): message that session with `message_session` instead.",
             json!({
                 "type": "object",
@@ -100,7 +101,8 @@ Refused when the folder is busy (a session there running or waiting, uncommitted
                     "ticket": { "type": "string", "description": "The ticket's key, to start it on the ticket (it reads the ticket first)." },
                     "directory": { "type": "string", "description": "An existing folder to work in." },
                     "checkout": { "type": "string", "description": "A checkout's name (or path) from Junction's settings." },
-                    "worktree": { "type": "boolean", "description": "With `checkout`: work in a new worktree of it (default false)." }
+                    "worktree": { "type": "boolean", "description": "With `checkout`: work in a new worktree of it (default false)." },
+                    "no_checkout": { "type": "boolean", "description": "Instead of `directory` or `checkout`: a new empty folder of its own, no repository." }
                 },
                 "required": ["prompt"]
             }),
@@ -454,19 +456,24 @@ pub fn render_transcript(s: &AgentSession, messages: &[Message]) -> String {
     o.trim_end().to_owned()
 }
 
-/// Where `start_session` would work: a folder given, or a checkout (a new worktree of it).
+/// Where `start_session` would work: a folder given, a checkout (a new worktree of it), or a new
+/// folder of its own (`session_folders`).
 #[derive(Debug, PartialEq)]
 enum Place {
     Folder { checkout: Checkout },
     Checkout { checkout: Checkout, worktree: bool },
+    NoCheckout,
 }
 
 /// The place `args` asks for, against the settings' checkouts.
 fn place(args: &Value, checkouts: &[Checkout]) -> Result<Place, String> {
     let s = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    let none = args["no_checkout"].as_bool().unwrap_or(false);
     match (s("directory"), s("checkout")) {
         (Some(_), Some(_)) => Err("Give `directory` or `checkout`, not both.".into()),
-        (None, None) => Err("Give `directory` (an existing folder) or `checkout` (a checkout's name).".into()),
+        (Some(_), None) | (None, Some(_)) if none => Err("`no_checkout` starts in a new folder: give it without `directory` or `checkout`.".into()),
+        (None, None) if none => Ok(Place::NoCheckout),
+        (None, None) => Err("Give `directory` (an existing folder), `checkout` (a checkout's name) or `no_checkout: true`.".into()),
         (Some(dir), None) => {
             if !Path::new(dir).is_dir() {
                 return Err(format!("{dir} isn't a folder."));
@@ -509,10 +516,10 @@ fn start(args: &Value, store: &Store, sessions: &[AgentSession], env: &Env, effe
         None => None,
         Some(key) => Some(ticket(&env.reads, store, &key.to_uppercase())?),
     };
-    // A new worktree is a fresh folder: nobody's in it.
+    // A new worktree or folder is a fresh one: nobody's in it.
     let checked = match &place {
         Place::Folder { checkout } | Place::Checkout { checkout, worktree: false } => Some(checkout.path.clone()),
-        Place::Checkout { worktree: true, .. } => None,
+        Place::Checkout { worktree: true, .. } | Place::NoCheckout => None,
     };
     if let Some(dir) = checked {
         let path = busy::normalise(&dir);
@@ -524,8 +531,9 @@ fn start(args: &Value, store: &Store, sessions: &[AgentSession], env: &Env, effe
         }
     }
     let (checkout, worktree) = match place {
-        Place::Folder { checkout } => (checkout, false),
-        Place::Checkout { checkout, worktree } => (checkout, worktree),
+        Place::Folder { checkout } => (Some(checkout), false),
+        Place::Checkout { checkout, worktree } => (Some(checkout), worktree),
+        Place::NoCheckout => (None, false),
     };
     let req = StartRequest { ticket, checkout, worktree, instructions: prompt.to_owned(), model: settings.agent_model.clone(), files: Vec::new(), paths: Vec::new() };
     let recorded = |store: &Store| {
@@ -693,6 +701,8 @@ mod tests {
         );
         assert!(place(&json!({"checkout": "nope"}), &checkouts).unwrap_err().contains("lumen"), "names the checkouts");
         assert!(place(&json!({}), &checkouts).is_err());
+        assert_eq!(place(&json!({"no_checkout": true}), &checkouts), Ok(Place::NoCheckout));
+        assert!(place(&json!({"no_checkout": true, "checkout": "lumen"}), &checkouts).is_err(), "a new folder or a checkout, not both");
         assert!(place(&json!({"directory": here, "checkout": "lumen"}), &checkouts).is_err());
     }
 
