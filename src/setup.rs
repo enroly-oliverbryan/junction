@@ -628,7 +628,7 @@ pub fn dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if shown.is_none() {
         nav = nav.child(el().w_full().px(8.0).pt(8.0).child(note("No settings match", k)));
     }
-    let nav = nav.footer(note("Changes apply straight away.", k)).build(k);
+    let nav = nav.build(k);
 
     let panel = col().key(PANEL).w_full().padding(20.0).gap(16.0);
     let panel = match shown {
