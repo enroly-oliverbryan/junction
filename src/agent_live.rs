@@ -54,6 +54,9 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
             .separator();
     }
     menu = menu.item(Item::new("copy-id", "Copy Session ID")).item(Item::new("copy-title", "Copy Title")).item(Item::new("export", "Export…"));
+    if !master {
+        menu = menu.separator().item(Item::new("delete", "Delete…"));
+    }
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
         Some("unread") => s.set_marked_unread(&id, true),
@@ -66,6 +69,7 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
         Some("copy-id") => s.copy_session(&id, false, tx),
         Some("copy-title") => s.copy_session(&id, true, tx),
         Some("export") => s.export_session(&id, tx),
+        Some("delete") => s.ask_delete(&id),
         _ => {}
     });
 }
@@ -1021,7 +1025,8 @@ mod tests {
         assert!(s.agents.live.generating.contains(&id));
         s.generate_title(&id);
         assert_eq!(s.agents.live.generating.len(), 1, "a second press joins the first");
-        s.apply(crate::sync::Event::TitleGenerated(id.clone()));
+        s.apply(crate::sync::Event::TitleGenerated { session: id.clone(), result: Ok("Archived tags".into()) });
         assert!(s.agents.live.generating.is_empty());
+        assert_eq!(s.toasts.current().map(|t| t.title.as_str()), Some("Title regenerated"));
     }
 }

@@ -35,6 +35,11 @@ pub struct Agents {
     /// The session whose Disconnect is asking "are you sure", and which of its Disconnect buttons
     /// the popover hangs from (`disconnect`).
     pub confirm_disconnect: Option<(String, DisconnectFrom)>,
+    /// The session the Delete dialog asks about (the session menu's Delete…).
+    pub confirm_delete: Option<String>,
+    /// Sessions deleted from their menu, off every list while their Undo toast shows (by its
+    /// stack id); the delete is sent when it goes (`State::toast_closed`).
+    pub deleting: Vec<(u64, AgentSession)>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
     /// The service's sessions, as last listed for Connect existing (each switch to it asks
@@ -326,12 +331,49 @@ impl State {
 
     /// The worker recorded a session or a first prompt's result. A read older than one already
     /// applied is dropped: agent threads answer in any order.
-    pub fn got_agent_sessions(&mut self, seq: u64, sessions: Vec<AgentSession>) {
+    pub fn got_agent_sessions(&mut self, seq: u64, mut sessions: Vec<AgentSession>) {
         if seq <= self.agents.sessions_seq {
             return;
         }
         self.agents.sessions_seq = seq;
+        // One waiting on its Undo stays off the lists until its delete goes.
+        sessions.retain(|a| !self.agents.deleting.iter().any(|(_, d)| d.id == a.id));
         self.set_agent_sessions(sessions);
+    }
+
+    /// The session menu's Delete…: the dialog asks first.
+    pub fn ask_delete(&mut self, id: &str) {
+        if self.agents.sessions.iter().any(|a| a.id == id && !a.is_master()) {
+            self.agents.confirm_delete = Some(id.to_owned());
+        }
+    }
+
+    /// The dialog's Delete: the session goes off every list at once, with an Undo toast; its
+    /// delete (OpenCode's session and Junction's record) is sent only when the toast goes.
+    pub fn delete_session(&mut self, id: &str) {
+        self.agents.confirm_delete = None;
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id && !a.is_master()).cloned() else { return };
+        let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
+        self.set_agent_sessions(rest);
+        let toast = self.toast_undo("Session deleted", a.short_title().to_owned(), crate::toasts::Action::UndoDelete(a.id.clone()));
+        self.agents.deleting.push((toast, a));
+    }
+
+    /// Undo on a deleted session's toast: it's back, nothing sent.
+    pub fn undo_delete(&mut self, id: &str) {
+        let Some(i) = self.agents.deleting.iter().position(|(_, a)| a.id == id) else { return };
+        let (_, a) = self.agents.deleting.remove(i);
+        let mut all = self.agents.sessions.clone();
+        all.push(a);
+        all.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        self.set_agent_sessions(all);
+    }
+
+    /// A toast went: a deleted session's sends its delete.
+    pub fn toast_closed(&mut self, toast: u64) {
+        let Some(i) = self.agents.deleting.iter().position(|(t, _)| *t == toast) else { return };
+        let (_, a) = self.agents.deleting.remove(i);
+        self.send(Command::DeleteAgent { session: a.id });
     }
 
     /// Shows `sessions` as the recorded ones. A newly recorded session ends its ticket's start in
@@ -914,6 +956,24 @@ fn choose_folder_button(k: &Kit) -> El {
         })
         .build(k)
         .key("start-choose-folder")
+}
+
+/// The session menu's Delete… asking first: the session and its messages go from OpenCode for
+/// good (its worktree stays), though its toast offers Undo for a few seconds.
+pub fn delete_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(a) = s.agents.confirm_delete.as_deref().and_then(|id| s.agents.sessions.iter().find(|a| a.id == id)) else { return };
+    let id = a.id.clone();
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .padding(16.0)
+        .pt(0.0)
+        .child(text(format!("“{}” and its messages are deleted from OpenCode. Its folder and any worktree stay.", a.short_title())).font(k.ty.body).color(k.c.text_base).wrap())
+        .child(actions(vec![
+            button("Cancel").on_press(|s: &mut State| s.agents.confirm_delete = None).build(k).key("delete-cancel"),
+            button("Delete").variant(rune_kit::ButtonVariant::Danger).on_press(move |s: &mut State| s.delete_session(&id)).build(k).key("delete-confirm"),
+        ]));
+    Dialog::new("delete-session", "Delete session?").width(400.0).fit().open(true).on_close(|s: &mut State| s.agents.confirm_delete = None).child(body).build(k, layer);
 }
 
 fn actions(buttons: Vec<El>) -> El {

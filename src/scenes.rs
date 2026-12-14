@@ -74,6 +74,7 @@ pub const ALL: &[Scene] = &[
     ("agent-reactions", scene_agent_reactions),
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
+    ("agent-delete", scene_agent_delete),
     ("agent-disconnect", scene_agent_disconnect),
     ("agent-disconnect-widget", scene_agent_disconnect_widget),
     ("agent-accent", scene_agent_accent),
@@ -590,11 +591,16 @@ pub(crate) fn scene_agent_standalone(s: &mut State) {
     s.agents.live.paths.clear();
 }
 
-/// A standalone session's branch just pushed.
+/// The session menu's Delete… asking first.
+pub(crate) fn scene_agent_delete(s: &mut State) {
+    scene_agent_chat(s);
+    s.agents.confirm_delete = s.agents.live.focused.clone();
+}
+
+/// A standalone session's branch just pushed: its toast.
 pub(crate) fn scene_agent_pushed(s: &mut State) {
     scene_agent_standalone(s);
-    let id = s.agents.sessions[0].id.clone();
-    s.agents.commits.pushed.insert(id, (Ok("junction-copy-link to origin".into()), std::time::Instant::now()));
+    s.toast_succeed("Pushed", "junction-copy-link to origin");
     // An editor with a mark, so the header's Open in shows it.
     s.settings.editor = Some("vscode".into());
 }

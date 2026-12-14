@@ -1418,7 +1418,7 @@ mod tests {
         struct Cleanup(String, String, std::path::PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                let _ = opencode::delete_session(&self.0);
+                let _ = opencode::delete(&self.0);
                 if let Ok((server, _)) = opencode::connect()
                     && let Ok(loc) = server.resolve_location(&self.1)
                     && let Err(e) = server.remove_worktree(&loc.project_id, &self.1)
@@ -1594,7 +1594,7 @@ mod tests {
         handle.send(LiveCommand::Viewed { session: id.clone(), idle: chrono::Utc::now().timestamp_millis() });
         drop(handle);
         println!("states {:?}, permissions {}, questions {}, failures {:?}", seen.states, seen.permissions, seen.forms, seen.failures);
-        opencode::delete_session(&id).unwrap();
+        opencode::delete(&id).unwrap();
         let (server, _) = opencode::connect().unwrap();
         assert!(server.get(&format!("/api/session/{id}")).is_err(), "deleted");
         assert!(seen.failures.is_empty(), "{:?}", seen.failures);

@@ -110,8 +110,29 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !opencode_ui::keymap::Bind::AutoAccept.matches(ev) || s.agents.live.focused.is_none() {
         return false;
     }
-    aa::toggle_auto_accept(s, tx);
+    toggle(s, tx);
     true
+}
+
+/// Desktop's toggle (`auto_accept::toggle_auto_accept`), saying "checkout" where it says
+/// "project": the focused session's checkout takes its own choice, back to the default when they
+/// match; with no checkout, the default changes. A toast says what it did.
+pub fn toggle(s: &mut State, tx: &mut Tx) {
+    tx.instant();
+    let on = !aa::auto_accepting(s);
+    let checkout = s.agents.live.focused.as_deref().and_then(|id| s.project_id_for_session(id)).map(str::to_owned);
+    let default = s.settings.auto_accept;
+    match &checkout {
+        Some(c) => aa::set_project_auto_accept(s, c, (on != default).then_some(on)),
+        None => aa::set_auto_accept(s, on),
+    }
+    let (title, description) = match (on, &checkout) {
+        (false, Some(c)) => ("Auto-accept off".to_owned(), format!("Permissions in {c} wait for you again")),
+        (false, None) => ("Auto-accept off".to_owned(), "Permissions wait for you again".to_owned()),
+        (true, Some(c)) => (format!("Auto-accepting permissions in {c}"), "Its sessions' permission requests are approved without asking".to_owned()),
+        (true, None) => ("Auto-accepting permissions".to_owned(), "Permission requests are approved without asking".to_owned()),
+    };
+    opencode_ui::toast::say(s, title, description);
 }
 
 /// The composer's Auto-accept pill, while the focused session auto-accepts: a press turns it off.
@@ -135,7 +156,7 @@ pub fn pill(s: &State, p: &Pal) -> Option<El> {
             .press(p.pressed)
             .child(icon(&SHIELD, 14.0).color(p.text))
             .child(text("Auto-accept").font(session_view::style::UI).color(p.text))
-            .on_press(|s: &mut State, tx: &mut Tx| aa::toggle_auto_accept(s, tx)),
+            .on_press(|s: &mut State, tx: &mut Tx| toggle(s, tx)),
     )
 }
 
@@ -160,13 +181,14 @@ mod tests {
         assert!(s.agents.live.answered.is_empty(), "off by default");
 
         let mut tx = Tx::default();
-        aa::toggle_auto_accept(&mut s, &mut tx);
+        toggle(&mut s, &mut tx);
         assert_eq!(s.settings.auto_accept_checkouts.get(&checkout), Some(&true), "set for the session's checkout");
+        assert_eq!(s.toasts.current().map(|t| t.title.clone()), Some(format!("Auto-accepting permissions in {checkout}")));
         assert!(s.agents.live.answered.contains("per_a"), "the waiting one is answered");
         assert!(!s.agents.live.answered.contains("per_r"), "a required one still waits");
         assert!(pill(&s, &crate::chat::palette(&crate::theme::kit(&s.settings.look()))).is_some());
 
-        aa::toggle_auto_accept(&mut s, &mut tx);
+        toggle(&mut s, &mut tx);
         assert_eq!(s.settings.auto_accept_checkouts.get(&checkout), None, "back to the default, which is off");
         assert!(!s.auto_accepts(&id));
     }

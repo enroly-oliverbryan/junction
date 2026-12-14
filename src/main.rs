@@ -34,6 +34,7 @@ mod storage;
 mod store;
 mod sync;
 mod theme;
+mod toasts;
 mod update;
 mod usage;
 mod view;
@@ -71,6 +72,8 @@ pub struct State {
     pub inspector: PaneState,
     /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
     pub copied: Option<(String, std::time::Instant)>,
+    /// The toast stack at the window's bottom right (`toasts.rs`).
+    pub toasts: opencode_ui::toast::StatusToast<toasts::Action>,
     pub jira: SourceStatus,
     pub github: SourceStatus,
     /// Today's calendar events, by start.
@@ -243,9 +246,18 @@ impl State {
             Event::OpenCodeCli(cli) => self.form.opencode_cli = Some(cli),
             Event::OpenCodeInstalled(result) => self.opencode_installed(result),
             Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
-            Event::TitleGenerated(session) => {
+            Event::TitleGenerated { session, result } => {
                 self.agents.live.generating.remove(&session);
+                match result {
+                    Ok(title) => self.toast_succeed("Title regenerated", title),
+                    Err(e) => self.toast_fail("Couldn't regenerate the title", e),
+                }
             }
+            Event::Exported(result) => match result {
+                Ok(path) => self.toast_saved("Session exported", &path),
+                Err(e) => self.toast_fail("Couldn't export the session", e),
+            },
+            Event::DeleteFailed { title, error } => self.toast_fail(format!("Couldn't delete {title}"), error),
             Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
             Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
@@ -349,6 +361,7 @@ fn init() -> State {
         prs: Vec::new(),
         selected: None,
         copied: None,
+        toasts: Default::default(),
         // Wide enough for the chat under the ticket's detail.
         inspector: PaneState::new(640.0).range(440.0, 1100.0).collapsed(),
         jira: SourceStatus::default(),
@@ -465,7 +478,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx) | update::poll(s, tx);
+    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | commits::expire(s, tx) | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -507,7 +520,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.shortcuts_open = false;
         return true;
     }
-    if chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) {
+    if toasts::key(s, ev, tx) || chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) {
         return true;
     }
     if ev.is_command(',') {

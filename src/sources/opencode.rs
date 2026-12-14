@@ -513,10 +513,9 @@ pub fn rename(session: &str, title: &str) -> Result<(), String> {
 }
 
 /// Deletes a session on the service, with its messages. One the service no longer has counts as
-/// deleted. Its worktree, if it had one, stays. The live tests clean up with it; Junction itself
-/// deletes only the sessions of the folders a purge removes (`delete_sessions_in`).
-#[cfg(test)]
-pub fn delete_session(session: &str) -> Result<(), String> {
+/// deleted. Its worktree, if it had one, stays. The session menu's Delete… (`sync::delete_agent`),
+/// a purge's folders (`delete_sessions_in`) and the live tests' clean-up use it.
+pub fn delete(session: &str) -> Result<(), String> {
     let (server, _) = connect()?;
     delete_on(&server, session)
 }
@@ -787,8 +786,8 @@ mod tests {
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));
-        delete_session(id).unwrap();
-        delete_session(id).expect("a session already gone counts as deleted");
+        delete(id).unwrap();
+        delete(id).expect("a session already gone counts as deleted");
         let info = info.unwrap();
         let info = info.get("data").unwrap_or(&info);
         assert_eq!(info["title"], "ENROLY-1: Junction live test");

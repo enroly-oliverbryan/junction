@@ -243,6 +243,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(&borderless(&k));
     crate::agent::dialog(s, &k, &mut layer);
+    crate::agent::delete_dialog(s, &k, &mut layer);
     crate::setup::dialog(s, &k, &mut layer);
     crate::shortcuts::dialog(s, &k, &mut layer);
     let overlays = crate::chat::overlays(s, &k, cx);
@@ -252,6 +253,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         layer.extend(opencode_ui::popup::view(s, &crate::chat::palette(&k)));
     }
     layer.extend(overlays);
+    layer.extend(crate::toasts::view(s, &k));
     rune_kit::root(shell, layer)
 }
 
