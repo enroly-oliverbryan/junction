@@ -9,6 +9,9 @@
 #                               tree as a whole isn't rustfmt-formatted, so it's off by default)
 #   scripts/check -- <filter>   passes the rest to cargo test (a test name filter)
 #
+# Its lines are already a summary, written so the usual greps still match: diagnostics start with
+# `error: ` or `warning: `, failed tests with `FAILED: `, and the totals are a `test result:` line.
+#
 # The copy is kept in ~/Library/Caches/Junction/check/wt and synced by content, and builds go to
 # ~/Library/Caches/Junction/check/target (CHECK_DIR overrides the folder), so checks are
 # incremental. Prints clippy's diagnostics one per line and the test totals and failures; the
@@ -73,7 +76,8 @@ real=$(echo "$diags" | grep -v 'large size difference' | sed '/^$/d')
 if [[ $clippy != 0 || -n "$real" ]]; then
   failed=1
   echo "clippy: $(echo "$real" | grep -c ': error') errors, $(echo "$real" | grep -c ': warning') warnings"
-  echo "$real" | head -40 | sed 's/^/  /'
+  # `error: path:line:col: message`, so greps for ^error / ^warning match.
+  echo "$real" | head -40 | sed -E 's/^([^ ]+:[0-9]+:[0-9]+): (warning|error)(\[[^]]*\])?: /\2\3: \1: /'
   [[ $clippy != 0 && -z "$real" ]] && tail -20 "$dir/clippy.log" | sed 's/^/  /'
 else
   echo "clippy: ok"
@@ -88,11 +92,13 @@ if [[ $clippy == 0 ]]; then
     sed -nE 's/^test result: .*\. ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored.*/\1 \2 \3/p' "$dir/test.log")
   if [[ $tests != 0 ]]; then
     failed=1
-    echo "tests: FAILED - $passed passed, $failures failed, $ignored ignored"
-    grep -E '^test .* FAILED$' "$dir/test.log" | sed 's/^test /  /; s/ \.\.\. FAILED$//'
-    grep -E "panicked at|^error(\[|:)" "$dir/test.log" | head -10 | sed 's/^/  /'
+    echo "tests: FAILED"
+    echo "test result: FAILED. $passed passed; $failures failed; $ignored ignored"
+    grep -E '^test .* FAILED$' "$dir/test.log" | sed 's/^test /FAILED: /; s/ \.\.\. FAILED$//'
+    grep -E "panicked at|^error(\[|:)" "$dir/test.log" | head -10
   else
-    echo "tests: ok - $passed passed, $ignored ignored"
+    echo "tests: ok"
+    echo "test result: ok. $passed passed; 0 failed; $ignored ignored"
   fi
 else
   echo "tests: skipped (clippy didn't compile)"
