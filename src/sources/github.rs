@@ -8,6 +8,7 @@ use std::time::Instant;
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 
+use crate::master::feedback::Feedback;
 use crate::model::{Ci, PullRequest, Review, ticket_keys};
 
 /// How far back merged pull requests stay attached to their tickets (unreleased work).
@@ -209,6 +210,8 @@ fn page_size(alias: &str) -> usize {
     if alias == "mine" { 25 } else { 50 }
 }
 const MIN_PAGE: usize = 5;
+/// My open pull requests whose feedback one query reads.
+const FEEDBACK_PER_QUERY: usize = 5;
 
 /// GitHub's gateway gave up on a query (502 or 504): a smaller page may get through.
 #[derive(Debug)]
@@ -323,9 +326,56 @@ impl GitHub {
         Ok((alias, json!({ "nodes": nodes })))
     }
 
+    /// Review feedback on my open pull requests (`master::feedback`), a few to a query: the pull
+    /// requests read in full, and their feedback. A query that fails leaves its pull requests out
+    /// (logged), so they're neither forgotten nor marked old.
+    pub async fn feedback(&self, prs: &[PullRequest]) -> (Vec<String>, Vec<Feedback>) {
+        let mine: Vec<&PullRequest> = prs.iter().filter(|p| p.mine && !p.merged).collect();
+        let (mut watched, mut items) = (Vec::new(), Vec::new());
+        for chunk in mine.chunks(FEEDBACK_PER_QUERY) {
+            let parts: Vec<String> = chunk
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let (owner, name) = p.repo.split_once('/')?;
+                    Some(format!("p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ {} }} }}", json!(owner), json!(name), p.number, crate::master::feedback::FIELDS))
+                })
+                .collect();
+            let data = match self.post("feedback", &format!("query {{ {} }}", parts.join(" "))).await {
+                Ok(v) => v["data"].clone(),
+                Err(e) => {
+                    crate::log::error(format_args!("GitHub feedback: {e}"));
+                    continue;
+                }
+            };
+            for (i, p) in chunk.iter().enumerate() {
+                let node = &data[format!("p{i}")]["pullRequest"];
+                if node.is_object() {
+                    watched.push(p.id.clone());
+                    items.extend(crate::master::feedback::parse(&p.id, node, &self.account));
+                }
+            }
+        }
+        (watched, items)
+    }
+
     /// A GraphQL query's `data.s`. Errors beside data (a node GitHub couldn't resolve) are
     /// logged and the data kept; errors without it fail the search.
     async fn graphql(&self, alias: &str, query: &str) -> Result<Value, Error> {
+        let v = self.post(alias, query).await?;
+        let errors = v["errors"].as_array().filter(|e| !e.is_empty());
+        let first = || errors.and_then(|e| e[0]["message"].as_str()).unwrap_or("query failed").to_string();
+        if v["data"]["s"].is_null() {
+            return Err(first().into());
+        }
+        if errors.is_some() {
+            crate::log::error(format_args!("GitHub {alias} search, partly: {}", first()));
+        }
+        Ok(v["data"]["s"].clone())
+    }
+
+    /// A GraphQL query's whole answer, once GitHub took it.
+    async fn post(&self, alias: &str, query: &str) -> Result<Value, Error> {
         let res = self
             .http
             .post("https://api.github.com/graphql")
@@ -347,15 +397,7 @@ impl GitHub {
             }
             return Err(format!("HTTP {status}: {message}").into());
         }
-        let errors = v["errors"].as_array().filter(|e| !e.is_empty());
-        let first = || errors.and_then(|e| e[0]["message"].as_str()).unwrap_or("query failed").to_string();
-        if v["data"]["s"].is_null() {
-            return Err(first().into());
-        }
-        if errors.is_some() {
-            crate::log::error(format_args!("GitHub {alias} search, partly: {}", first()));
-        }
-        Ok(v["data"]["s"].clone())
+        Ok(v)
     }
 }
 

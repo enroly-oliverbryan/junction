@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::master::feedback::Feedback;
 use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Role, Ticket};
 
 pub struct Store {
@@ -186,6 +187,23 @@ const MIGRATIONS: &[&str] = &[
          created_at INTEGER NOT NULL,
          PRIMARY KEY (message_id, emoji)
      );",
+    // Review feedback on my open pull requests (`master/feedback.rs`), by GitHub's node id:
+    // 'old' (there when its pull request was first watched), 'new' (to send), 'delivered' (to
+    // `session_id`), 'unrouted' (no session worked on it) or 'dropped' (its pull request left).
+    // `pr_feedback_watch` holds the pull requests watched, so one's first look marks what it has
+    // as old.
+    "CREATE TABLE IF NOT EXISTS pr_feedback (
+         id         TEXT PRIMARY KEY,
+         pr         TEXT NOT NULL,
+         data       TEXT NOT NULL,
+         state      TEXT NOT NULL,
+         session_id TEXT,
+         seen_at    INTEGER NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS pr_feedback_watch (
+         pr    TEXT PRIMARY KEY,
+         since INTEGER NOT NULL
+     );",
 ];
 
 impl Store {
@@ -226,6 +244,55 @@ impl Store {
     pub fn replace_prs(&mut self, prs: &[PullRequest], now: i64) -> rusqlite::Result<()> {
         let rows = prs.iter().map(|p| (p.id.as_str(), serde_json::to_string(p).expect("PullRequest serialises")));
         self.replace("prs", "id", "github", rows, now)
+    }
+
+    /// Records a fetch of review feedback: `watched` are the pull requests it read in full. One
+    /// watched for the first time has what it has marked old; after that, an item not seen before
+    /// is new. Pull requests no longer watched (merged, closed) are forgotten.
+    pub fn record_feedback(&mut self, watched: &[String], items: &[Feedback], now: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        let known: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT pr FROM pr_feedback_watch")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        for pr in known.iter().filter(|k| !watched.contains(k)) {
+            tx.execute("DELETE FROM pr_feedback WHERE pr = ?1", [pr])?;
+            tx.execute("DELETE FROM pr_feedback_watch WHERE pr = ?1", [pr])?;
+        }
+        {
+            let mut ins = tx.prepare("INSERT OR IGNORE INTO pr_feedback (id, pr, data, state, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+            for pr in watched {
+                let state = if known.contains(pr) { "new" } else { "old" };
+                for f in items.iter().filter(|f| f.pr == *pr) {
+                    ins.execute(params![f.id, f.pr, serde_json::to_string(f).expect("Feedback serialises"), state, now])?;
+                }
+            }
+        }
+        for pr in watched.iter().filter(|w| !known.contains(w)) {
+            tx.execute("INSERT INTO pr_feedback_watch (pr, since) VALUES (?1, ?2)", params![pr, now])?;
+        }
+        tx.commit()
+    }
+
+    /// Feedback waiting to be sent, by pull request, oldest seen first.
+    pub fn new_feedback(&self) -> rusqlite::Result<Vec<Feedback>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM pr_feedback WHERE state = 'new' ORDER BY pr, seen_at, id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
+    }
+
+    pub fn settle_feedback(&self, ids: &[&str], state: &str, session: Option<&str>) -> rusqlite::Result<()> {
+        let mut stmt = self.conn.prepare("UPDATE pr_feedback SET state = ?2, session_id = ?3 WHERE id = ?1")?;
+        for id in ids {
+            stmt.execute(params![id, state, session])?;
+        }
+        Ok(())
+    }
+
+    /// Forgets every watched pull request and its feedback: with the master off nothing is
+    /// fetched, and turning it on again starts from what's there then.
+    pub fn forget_feedback(&self) -> rusqlite::Result<()> {
+        self.conn.execute_batch("DELETE FROM pr_feedback; DELETE FROM pr_feedback_watch;")
     }
 
     fn replace<'a>(
@@ -771,5 +838,29 @@ mod tests {
         s.replace_tickets(&[], 100).unwrap();
         s.record_error("jira", "HTTP 500").unwrap();
         assert_eq!(s.sync_state("jira").unwrap(), SyncState { last_ok: Some(100), last_error: Some("HTTP 500".into()) });
+    }
+
+    #[test]
+    fn feedback_is_new_only_after_its_pull_requests_first_look() {
+        let mut s = Store::in_memory().unwrap();
+        let f = |id: &str, pr: &str| Feedback { id: id.into(), pr: pr.into(), author: "thomas".into(), ..Default::default() };
+        let watched = vec!["x/y#1".to_owned()];
+        s.record_feedback(&watched, &[f("a", "x/y#1")], 1).unwrap();
+        assert!(s.new_feedback().unwrap().is_empty(), "there on the first look: old");
+        // A pull request with nothing on it at first still has its later feedback count.
+        let watched = vec!["x/y#1".to_owned(), "x/y#2".to_owned()];
+        s.record_feedback(&watched, &[f("a", "x/y#1")], 2).unwrap();
+        s.record_feedback(&watched, &[f("a", "x/y#1"), f("b", "x/y#1"), f("c", "x/y#2")], 3).unwrap();
+        let ids = |s: &Store| s.new_feedback().unwrap().into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert_eq!(ids(&s), ["b", "c"]);
+        s.settle_feedback(&["b"], "delivered", Some("ses_1")).unwrap();
+        s.record_feedback(&watched, &[f("b", "x/y#1"), f("c", "x/y#2")], 4).unwrap();
+        assert_eq!(ids(&s), ["c"], "settled once, never again");
+        // Merged: forgotten.
+        s.record_feedback(&["x/y#1".to_owned()], &[], 5).unwrap();
+        assert!(ids(&s).is_empty());
+        s.forget_feedback().unwrap();
+        s.record_feedback(&["x/y#1".to_owned()], &[f("d", "x/y#1")], 6).unwrap();
+        assert!(ids(&s).is_empty(), "after forgetting, a first look again");
     }
 }

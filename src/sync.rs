@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::master::feedback::Feedback;
 use crate::master::signals::{self, Change, Snapshot};
 use crate::model::{AgentSession, CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
@@ -217,6 +218,7 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 service_tried: None,
                 round: None,
                 round_again: false,
+                feedback_sending: Arc::new(AtomicBool::new(false)),
                 baseline,
                 first_round: true,
                 rebaseline_next: false,
@@ -304,7 +306,9 @@ enum Outcome<T> {
 
 /// A source task's result, for the worker to apply.
 enum Done {
-    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>> },
+    /// `feedback`: the review feedback on my open pull requests, when it was read
+    /// (`GitHub::feedback`, with the master on): the pull requests read in full and their items.
+    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>>, feedback: Option<(Vec<String>, Vec<Feedback>)> },
     Jira { client: Option<Jira>, generation: u64, outcome: Outcome<Vec<Ticket>> },
     Calendar { client: Option<Calendar>, generation: u64, outcome: Outcome<Vec<CalEvent>> },
     /// What the OpenCode probe found, and whether to start the service if it's down.
@@ -337,6 +341,8 @@ struct Worker {
     round: Option<Round>,
     /// A round was asked for while one was under way: it's the next one.
     round_again: bool,
+    /// Review feedback is being sent (`round_finished`).
+    feedback_sending: Arc<AtomicBool>,
     /// The board as the last round left it (at launch, as the store kept it), to tell what the
     /// next round changed (`Event::Round`).
     baseline: Snapshot,
@@ -585,20 +591,48 @@ impl Worker {
             }
         };
         let away = std::mem::replace(&mut self.first_round, false);
-        let changes = if std::mem::take(&mut self.rebaseline_this) { Vec::new() } else { signals::diff(&self.baseline, &after) };
-        self.send(Event::Round { changes, away });
+        let mut changes = if std::mem::take(&mut self.rebaseline_this) { Vec::new() } else { signals::diff(&self.baseline, &after) };
         self.baseline = after;
+        // New review feedback goes to its sessions first, on a thread (git and OpenCode block),
+        // and the round's event says where it went. One send at a time: a round ending meanwhile
+        // leaves its feedback for the next.
+        if !self.feedback_on() || self.feedback_sending.swap(true, Ordering::AcqRel) {
+            return self.send(Event::Round { changes, away });
+        }
+        let sending = self.feedback_sending.clone();
+        self.agent_thread(move |store, emit| {
+            match store {
+                Ok(store) => changes.extend(crate::master::feedback::deliver(&store, &opencode::server(&opencode::endpoint().0))),
+                Err(e) => crate::log::error(format_args!("sending PR feedback: {e}")),
+            }
+            sending.store(false, Ordering::Release);
+            emit(Event::Round { changes, away });
+        });
+    }
+
+    /// Review feedback is read and sent while the master is on.
+    fn feedback_on(&self) -> bool {
+        self.settings.master && self.settings.opencode
     }
 
     /// Applies a source task's result: the store and the UI hear of it here, and a run asked
     /// for meanwhile (or made stale by a settings change) starts.
     fn finished(&mut self, d: Done) {
         match d {
-            Done::GitHub { client, generation, outcome } => {
+            Done::GitHub { client, generation, outcome, feedback } => {
                 let (current, again) = self.github.finish(client, generation);
                 if current {
                     if let Outcome::Fetched(prs) = &outcome {
                         self.involved = involved_keys(prs);
+                        let recorded = match feedback {
+                            Some((watched, items)) if self.feedback_on() => self.store.record_feedback(&watched, &items, chrono::Utc::now().timestamp()),
+                            Some(_) => Ok(()),
+                            None if self.feedback_on() => Ok(()),
+                            None => self.store.forget_feedback(),
+                        };
+                        if let Err(e) = recorded {
+                            crate::log::error(format_args!("recording PR feedback: {e}"));
+                        }
                     }
                     self.apply(Source::GitHub, outcome, |store, prs, at| store.replace_prs(prs, at), |prs, at| Event::Prs { prs, at });
                 }
@@ -681,6 +715,7 @@ impl Worker {
     fn sync_github(&mut self) -> bool {
         let Some(account) = self.settings.github_account.clone() else { return false };
         let project = self.settings.jira_project.clone();
+        let feedback = self.feedback_on();
         let Some((client, generation)) = self.github.start() else { return true };
         let (emit, done) = (self.emit.clone(), self.done.clone());
         tokio::spawn(async move {
@@ -694,15 +729,18 @@ impl Worker {
                     .await
                     .unwrap_or_else(|e| Err(format!("GitHub: {e}"))),
             };
-            let (client, outcome) = match client {
+            let (client, outcome, feedback) = match client {
                 Ok(g) => match g.pull_requests().await {
-                    Ok(prs) => (Some(g), Outcome::Fetched(prs)),
+                    Ok(prs) => {
+                        let read = if feedback { Some(g.feedback(&prs).await) } else { None };
+                        (Some(g), Outcome::Fetched(prs), read)
+                    }
                     // Fetch a fresh token next time (it may have been rotated by `gh auth refresh`).
-                    Err(e) => (None, Outcome::Failed(e.to_string())),
+                    Err(e) => (None, Outcome::Failed(e.to_string()), None),
                 },
-                Err(e) => (None, Outcome::Failed(e)),
+                Err(e) => (None, Outcome::Failed(e), None),
             };
-            let _ = done.send(Done::GitHub { client, generation, outcome });
+            let _ = done.send(Done::GitHub { client, generation, outcome, feedback });
         });
         true
     }

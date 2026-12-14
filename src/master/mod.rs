@@ -6,6 +6,7 @@
 
 pub mod busy;
 pub mod digest;
+pub mod feedback;
 pub mod folder;
 pub mod quiet;
 pub mod reset;

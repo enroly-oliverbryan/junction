@@ -48,6 +48,9 @@ pub enum PrChange {
     ReadyForReview,
     /// A new head commit.
     Pushed,
+    /// New comments or reviews (`feedback.rs`), `count` of them by `authors`: sent to `to` (a
+    /// session, as the digest names it), or to no one when no session works on it.
+    Feedback { count: usize, authors: Vec<String>, to: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -191,6 +194,13 @@ impl Change {
                     PrChange::ReviewRequested => "review requested of you".to_owned(),
                     PrChange::ReadyForReview => "ready for review".to_owned(),
                     PrChange::Pushed => "new commits pushed".to_owned(),
+                    PrChange::Feedback { count, authors, to } => {
+                        let sent = match to {
+                            Some(s) => format!("sent to {s}"),
+                            None => "no session works on it, so it went nowhere".to_owned(),
+                        };
+                        format!("{count} new comment(s) or review(s) from {}, {sent}", authors.join(", "))
+                    }
                 };
                 format!("PR #{number} {title}: {said}")
             }
@@ -229,6 +239,7 @@ impl Change {
                 PrChange::ReviewRequested => "review requested",
                 PrChange::ReadyForReview => "ready for review",
                 PrChange::Pushed => "pushed",
+                PrChange::Feedback { .. } => "review feedback",
             }
             .to_owned(),
             What::Ticket { change, .. } => match change {
