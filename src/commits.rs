@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use std::path::Path;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune_kit::diff::{DiffState, DiffView};
 use rune_kit::{Field, IconButton, IconButtonVariant, Kit, Placement, Popover, Spinner, TextArea, TextInput, glyphs};
 
 use crate::State;
@@ -33,6 +34,8 @@ pub struct Commits {
     pub errors: HashMap<i64, String>,
     /// The Commit popover, while open.
     pub form: Option<CommitForm>,
+    /// The open popover's diff, as last read (`CommitForm::shown`).
+    pub diff: DiffState,
     /// The last commit made here, per session: its short hash and subject, and when, for
     /// `LAST_FOR` (`expire`).
     pub last: HashMap<String, (String, String, Instant)>,
@@ -54,6 +57,9 @@ pub struct CommitForm {
     pub branch: Option<Result<Option<String>, String>>,
     /// The branch to create first, when HEAD is detached.
     pub new_branch: TextEdit,
+    /// The diff the popover shows (`Commits::diff`): None until read, then its fingerprint, which
+    /// the commit must still have, or why it couldn't be read.
+    pub shown: Option<Result<String, String>>,
     pub committing: bool,
     pub error: Option<String>,
 }
@@ -63,6 +69,9 @@ pub struct CommitForm {
 pub enum GitJob {
     /// Whether each suggestion's files still hold what was suggested.
     Check(Vec<(i64, String, Vec<String>, String)>),
+    /// A suggestion's diff as it is now, for the Commit popover, and its freshness against the
+    /// fingerprint suggested.
+    Diff { id: i64, dir: String, files: Vec<String>, fingerprint: String },
     Branch { id: i64, dir: String },
     /// Opens the folder in `editor`, then the files with changes (None: Finder, then each
     /// file's default app).
@@ -84,6 +93,8 @@ pub enum GitJob {
 #[derive(Debug)]
 pub enum GitDone {
     Checked(Vec<(i64, Result<Freshness, String>)>),
+    /// The diff's text.
+    Diff { id: i64, result: Result<(Freshness, String), String> },
     Branch { id: i64, result: Result<Option<String>, String> },
     Opened { id: i64, result: Result<(), String> },
     Committed { id: i64, result: Result<String, String> },
@@ -98,6 +109,7 @@ pub enum GitDone {
 pub fn run(job: GitJob) -> GitDone {
     match job {
         GitJob::Check(items) => GitDone::Checked(items.into_iter().map(|(id, dir, files, fp)| (id, git::freshness(Path::new(&dir), &files, &fp))).collect()),
+        GitJob::Diff { id, dir, files, fingerprint } => GitDone::Diff { id, result: git::review(Path::new(&dir), &files, &fingerprint) },
         GitJob::Branch { id, dir } => GitDone::Branch { id, result: git::branch(Path::new(&dir)) },
         GitJob::Open { id, dir, files, editor } => {
             let dir = Path::new(&dir);
@@ -251,13 +263,19 @@ impl State {
         }
     }
 
-    /// Opens the Commit popover on `id`, reading its branch and freshness again.
+    /// Opens the Commit popover on `id`, reading its branch and its diff (with its freshness).
     pub fn open_commit(&mut self, id: i64) {
         let Some(c) = self.commit(id).cloned() else { return };
         let ticket = self.agents.sessions.iter().find(|a| a.id == c.session).map(|a| a.ticket_key.clone()).unwrap_or_default();
-        self.agents.commits.form = Some(CommitForm { id, message: TextEdit::new(c.message.clone()), branch: None, new_branch: TextEdit::new(ticket), committing: false, error: None });
+        self.agents.commits.form = Some(CommitForm { id, message: TextEdit::new(c.message.clone()), branch: None, new_branch: TextEdit::new(ticket), shown: None, committing: false, error: None });
+        self.agents.commits.diff = DiffState::default();
         self.send(Command::Git(GitJob::Branch { id, dir: c.directory.clone() }));
-        self.send(Command::Git(GitJob::Check(vec![(id, c.directory, c.files, c.fingerprint)])));
+        self.read_diff(&c);
+    }
+
+    /// Reads `c`'s diff again for the popover.
+    fn read_diff(&mut self, c: &CommitSuggestion) {
+        self.send(Command::Git(GitJob::Diff { id: c.id, dir: c.directory.clone(), files: c.files.clone(), fingerprint: c.fingerprint.clone() }));
     }
 
     pub fn close_commit(&mut self) {
@@ -276,6 +294,7 @@ impl State {
         }
         match &f.branch {
             None => Some("Reading the branch"),
+            _ if f.shown.is_none() => Some("Reading the diff"),
             Some(Ok(None)) if f.new_branch.text.trim().is_empty() => Some("Name the branch"),
             _ if matches!(self.agents.commits.fresh.get(&f.id), Some(Ok(Freshness::Clean))) => Some("Nothing left to commit"),
             _ => None,
@@ -289,8 +308,12 @@ impl State {
         }
         let Some(c) = self.commit(f.id) else { return };
         let branch = matches!(f.branch, Some(Ok(None))).then(|| f.new_branch.text.trim().to_owned());
-        // Shown as unchanged: commit only if it still is. Shown as changed, the user chose to.
-        let expect = matches!(self.agents.commits.fresh.get(&c.id), Some(Ok(Freshness::Same))).then(|| c.fingerprint.clone());
+        // Commit only the diff the popover shows. Unread, as before: only if it's unchanged since
+        // it was suggested.
+        let expect = match &f.shown {
+            Some(Ok(fp)) => Some(fp.clone()),
+            _ => matches!(self.agents.commits.fresh.get(&c.id), Some(Ok(Freshness::Same))).then(|| c.fingerprint.clone()),
+        };
         let job = GitJob::Commit { id: c.id, dir: c.directory.clone(), files: c.files.clone(), message: f.message.text.clone(), branch, expect };
         if let Some(f) = &mut self.agents.commits.form {
             f.committing = true;
@@ -310,6 +333,22 @@ impl State {
                 for (id, r) in results {
                     if commits.list.iter().any(|c| c.id == id) {
                         commits.fresh.insert(id, r);
+                    }
+                }
+            }
+            GitDone::Diff { id, result } => {
+                if commits.list.iter().any(|c| c.id == id) {
+                    commits.fresh.insert(id, result.as_ref().map(|(fresh, _)| *fresh).map_err(Clone::clone));
+                }
+                let Some(f) = commits.form.as_mut().filter(|f| f.id == id) else { return };
+                match result {
+                    Ok((_, text)) => {
+                        f.shown = Some(Ok(git::fingerprint(&text)));
+                        commits.diff = DiffState::new(rune_kit::diff::parse(&text));
+                    }
+                    Err(e) => {
+                        f.shown = Some(Err(e));
+                        commits.diff = DiffState::default();
                     }
                 }
             }
@@ -369,10 +408,12 @@ impl State {
                         f.committing = false;
                         f.error = Some(e);
                     }
-                    // A refused commit may be one whose files changed: show it.
-                    if let Some(c) = commits.list.iter().find(|c| c.id == id) {
-                        let item = (id, c.directory.clone(), c.files.clone(), c.fingerprint.clone());
-                        self.send(Command::Git(GitJob::Check(vec![item])));
+                    // A refused commit may be one whose files changed: show them as they are now.
+                    if let Some(c) = commits.list.iter().find(|c| c.id == id).cloned() {
+                        if let Some(f) = self.agents.commits.form.as_mut().filter(|f| f.id == id) {
+                            f.shown = None;
+                        }
+                        self.read_diff(&c);
                     }
                 }
             },
@@ -563,7 +604,7 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
         .on_edit(|s: &mut State| &mut s.agents.commits.form.as_mut().expect("form open while editing").message)
         .build(k)
         .key("commit-message");
-    let mut body = col().w_full().gap(12.0).child(message).child(text(sug.files.join("\n")).font(k.ty.small).color(c.text_faint).wrap().max_lines(8).key("commit-files"));
+    let mut body = col().w_full().gap(12.0).child(diff_view(s, sug, f, k)).child(message);
     match &f.branch {
         None => body = body.child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text("Reading the branch").font(k.ty.small).color(c.text_muted))),
         Some(Ok(Some(b))) => body = body.child(text(format!("On {b}")).font(k.ty.small).color(c.text_muted).key("commit-branch")),
@@ -581,7 +622,7 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
         Some(Err(e)) => body = body.child(text(format!("Couldn't read the branch: {e}")).font(k.ty.small).color(red(k)).wrap()),
     }
     if matches!(s.agents.commits.fresh.get(&f.id), Some(Ok(Freshness::Changed))) {
-        body = body.child(text("These files changed since it was suggested: the commit takes them as they are now.").font(k.ty.small).color(amber(k)).wrap());
+        body = body.child(text("These files changed since it was suggested: the diff shows them as they are now, as the commit takes them.").font(k.ty.small).color(amber(k)).wrap());
     }
     if let Some(e) = &f.error {
         // A hook's output can run long.
@@ -591,9 +632,48 @@ fn popover(s: &State, sug: &CommitSuggestion, trigger: El, k: &Kit, layer: &mut 
     let go = button(if f.committing { "Committing" } else { "Commit" }).disabled(blocked.is_some()).on_press(|s: &mut State| s.confirm_commit()).build(k).key("commit-confirm");
     let cancel = button("Cancel").disabled(f.committing).on_press(|s: &mut State| s.close_commit()).build(k).key("commit-cancel");
     body = body.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
-    // Wider than a popover's default 320 points, for the message.
-    let wide = crate::theme::popover_kit(k, 420.0, 420.0);
+    // Wide for the diff: it reaches over the board, left of the side pane.
+    let wide = crate::theme::popover_kit(k, POPOVER_W, POPOVER_W);
     crate::view::popover(pop.child(body), &wide, layer)
+}
+
+/// The Commit popover's width.
+const POPOVER_W: f32 = 720.0;
+/// The most the popover's diff takes before it scrolls.
+const DIFF_MAX_H: f32 = 360.0;
+
+/// The popover's diff: the suggestion's files as the commit takes them (`Commits::diff`), each
+/// folding from its header. While it's read, and if it can't be, the files' names instead.
+fn diff_view(s: &State, sug: &CommitSuggestion, f: &CommitForm, k: &Kit) -> El {
+    let c = &k.c;
+    let files = || text(sug.files.join("\n")).font(k.ty.small).color(c.text_faint).wrap().max_lines(8).key("commit-files");
+    match &f.shown {
+        None => col()
+            .w_full()
+            .gap(8.0)
+            .child(row().gap(8.0).center_y().child(Spinner::new().size(12.0).build(k)).child(text("Reading the diff").font(k.ty.small).color(c.text_muted)))
+            .child(files()),
+        Some(Err(e)) => col().w_full().gap(8.0).child(text(format!("Couldn't read the diff: {e}")).font(k.ty.small).color(red(k)).wrap()).child(files()),
+        Some(Ok(_)) if s.agents.commits.diff.files().is_empty() => text("Nothing left to commit in these files.").font(k.ty.small).color(c.text_muted).key("commit-diff-empty"),
+        Some(Ok(_)) => {
+            let d = &s.agents.commits.diff;
+            col()
+                .key("commit-diff")
+                .w_full()
+                .h(diff_height(d))
+                .radius(k.radius.sm)
+                .border(1.0, c.border_muted)
+                .clip_rounded(k.radius.sm)
+                .child(DiffView::new(|s: &State| &s.agents.commits.diff, |s: &mut State| &mut s.agents.commits.diff).key("commit-diff-view").build(s, k))
+        }
+    }
+}
+
+/// The diff's height: its rows at the view's line height, up to `DIFF_MAX_H`.
+fn diff_height(d: &DiffState) -> f32 {
+    // Rows are 20 points, a file's header 44; its folds a little more than a line.
+    let rows = d.row_count() as f32 * 20.0 + d.files().len() as f32 * 24.0 + 2.0;
+    rows.clamp(80.0, DIFF_MAX_H)
 }
 
 #[cfg(test)]
@@ -674,12 +754,24 @@ mod tests {
         assert_eq!(f.new_branch.text, "LUM-268", "a detached HEAD's branch defaults to the ticket");
         assert_eq!(s.commit_blocked(f), Some("Reading the branch"));
         s.got_git(GitDone::Branch { id: ids[1], result: Ok(None) });
+        assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), Some("Reading the diff"));
+        let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        s.got_git(GitDone::Diff { id: ids[1], result: Ok((Freshness::Changed, patch.into())) });
         s.agents.commits.form.as_mut().unwrap().new_branch = TextEdit::new(" ");
         assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), Some("Name the branch"));
         s.got_git(GitDone::Branch { id: ids[1], result: Ok(Some("main".into())) });
         assert_eq!(s.commit_blocked(s.agents.commits.form.as_ref().unwrap()), None);
+        assert_eq!(s.agents.commits.diff.files().len(), 1, "the popover's diff");
+        assert_eq!(s.agents.commits.fresh.get(&ids[1]), Some(&Ok(Freshness::Changed)));
 
+        let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        s.link = Some(crate::sync::Link { commands, events: std::sync::mpsc::channel().1 });
         s.confirm_commit();
+        let expect = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|c| match c {
+            Command::Git(GitJob::Commit { expect, .. }) => Some(expect),
+            _ => None,
+        });
+        assert_eq!(expect, Some(Some(git::fingerprint(patch))), "commits only the diff shown, though it changed since it was suggested");
         assert!(s.agents.commits.form.as_ref().unwrap().committing);
         s.close_commit();
         assert!(s.agents.commits.form.is_some(), "not closed mid-commit");
@@ -766,6 +858,11 @@ mod tests {
         let c = crate::sources::commit_tool::suggest(&dir, "ses_2", &serde_json::json!({"message": "Change a", "files": ["a.txt"]}), 1).unwrap();
         let GitDone::Checked(fresh) = run(GitJob::Check(vec![(7, dir.clone(), c.files.clone(), c.fingerprint.clone())])) else { panic!() };
         assert_eq!(fresh, [(7, Ok(Freshness::Same))]);
+        let GitDone::Diff { result, .. } = run(GitJob::Diff { id: 7, dir: dir.clone(), files: c.files.clone(), fingerprint: c.fingerprint.clone() }) else { panic!() };
+        let (fresh, text) = result.expect("the diff");
+        assert_eq!(fresh, Freshness::Same);
+        assert_eq!(git::fingerprint(&text), c.fingerprint, "the diff suggested");
+        assert_eq!(rune_kit::diff::parse(&text).len(), 1);
         let GitDone::Branch { result, .. } = run(GitJob::Branch { id: 7, dir: dir.clone() }) else { panic!() };
         assert_eq!(result, Ok(Some("main".into())));
         let GitDone::Committed { result, .. } = run(GitJob::Commit { id: 7, dir: dir.clone(), files: c.files.clone(), message: "Change a (edited)".into(), branch: None, expect: None }) else { panic!() };

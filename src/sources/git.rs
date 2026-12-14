@@ -74,14 +74,20 @@ pub fn fingerprint(diff: &str) -> String {
 
 /// Whether `files`' diff is still the one fingerprinted.
 pub fn freshness(dir: &Path, files: &[String], was: &str) -> Result<Freshness, String> {
+    review(dir, files, was).map(|(fresh, _)| fresh)
+}
+
+/// `files`' diff as it is now, and whether it's still the one fingerprinted `was`.
+pub fn review(dir: &Path, files: &[String], was: &str) -> Result<(Freshness, String), String> {
     let (text, changed) = diff(dir, files)?;
-    Ok(if changed.is_empty() {
+    let fresh = if changed.is_empty() {
         Freshness::Clean
     } else if fingerprint(&text) == was {
         Freshness::Same
     } else {
         Freshness::Changed
-    })
+    };
+    Ok((fresh, text))
 }
 
 /// The branch HEAD is on; None when it's detached.

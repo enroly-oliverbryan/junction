@@ -881,18 +881,57 @@ pub(crate) fn scene_agent_commits(s: &mut State) {
         t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
     use sources::git::Freshness;
-    s.agents.commits.fresh.insert(2, Ok(Freshness::Changed));
-    s.agents.commits.fresh.insert(3, Ok(Freshness::Clean));
+    // Without a store the suggestions' ids are Junction's own (negative): take them from the list.
+    let ids: Vec<i64> = s.agents.commits.list.iter().map(|c| c.id).collect();
+    s.agents.commits.fresh.insert(ids[1], Ok(Freshness::Changed));
+    s.agents.commits.fresh.insert(ids[2], Ok(Freshness::Clean));
     s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into(), std::time::Instant::now()));
 }
 
-/// Commit's popover open on a worktree's detached HEAD: the message, the files and a branch to
+/// Commit's popover open on a worktree's detached HEAD: the diff, the message and a branch to
 /// create.
 pub(crate) fn scene_agent_commit(s: &mut State) {
     scene_agent_commits(s);
-    s.open_commit(1);
-    s.got_git(commits::GitDone::Branch { id: 1, result: Ok(None) });
+    let id = s.agents.commits.list[0].id;
+    s.open_commit(id);
+    s.got_git(commits::GitDone::Branch { id, result: Ok(None) });
+    s.got_git(commits::GitDone::Diff { id, result: Ok((sources::git::Freshness::Same, COMMIT_DIFF.into())) });
 }
+
+/// The first suggestion's diff in `scene_agent_commit`.
+const COMMIT_DIFF: &str = "\
+diff --git a/packages/tags/src/bulk-apply-menu.ts b/packages/tags/src/bulk-apply-menu.ts
+index 3f1c2aa..8b90d4e 100644
+--- a/packages/tags/src/bulk-apply-menu.ts
++++ b/packages/tags/src/bulk-apply-menu.ts
+@@ -12,9 +12,9 @@ export async function bulkApplyOptions(venueId: string): Promise<MenuOption[]> {
+-  const tags = await TagService.list({ venueId, orderBy: { field: \"name\", direction: \"asc\" } });
++  const tags = await TagService.list({ venueId, includeArchived: false, orderBy: { field: \"name\", direction: \"asc\" } });
+   return tags.map((tag) => ({
+     id: tag.id,
+     label: tag.name,
+     colour: tag.colour,
+   }));
+ }
+diff --git a/packages/tags/src/tag-query.ts b/packages/tags/src/tag-query.ts
+index 51d0e7c..c2a4f19 100644
+--- a/packages/tags/src/tag-query.ts
++++ b/packages/tags/src/tag-query.ts
+@@ -4,6 +4,8 @@ export interface TagQuery {
+   venueId: string;
++  /** Archived tags are left out unless this is true. */
++  includeArchived?: boolean;
+   orderBy?: { field: keyof Tag; direction: \"asc\" | \"desc\" };
+ }
+ 
+@@ -21,5 +23,8 @@ export function toWhere(query: TagQuery): Where<Tag> {
+   const where: Where<Tag> = { venueId: query.venueId };
++  if (!query.includeArchived) {
++    where.archivedAt = null;
++  }
+   return where;
+ }
+";
 
 /// The agent's run finished with its commits made and a pull request suggested.
 pub(crate) fn scene_agent_pr(s: &mut State) {
