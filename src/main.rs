@@ -192,6 +192,13 @@ impl State {
         self.sync_agent_focus();
     }
 
+    /// A press on a ticket's card or list row: `select`, then its chat's composer takes focus.
+    /// The arrow keys' walk selects without it, so they keep walking the board.
+    pub fn press_ticket(&mut self, key: &str) {
+        self.select(key);
+        self.focus_composer();
+    }
+
     /// Whether a sync worker runs (not in headless runs and tests).
     pub fn has_worker(&self) -> bool {
         self.link.is_some()

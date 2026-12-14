@@ -336,7 +336,7 @@ impl State {
     }
 
     /// Opens the side pane on `session`: under its ticket's detail when the ticket is on the
-    /// board, else alone.
+    /// board, else alone, with its composer focused for typing.
     pub fn open_chat(&mut self, session: &str) {
         let Some(a) = self.agents.sessions.iter().find(|a| a.id == session) else { return };
         let ticket = a.ticket().filter(|k| self.tickets.iter().any(|t| t.key == *k)).map(str::to_owned);
@@ -348,6 +348,7 @@ impl State {
         self.set_marked_unread(session, false);
         self.inspector.set_open(true);
         self.sync_agent_focus();
+        self.focus_composer();
         // The composer's model picker lists the service's models.
         if self.agents.live.pickers.catalog.models.is_empty() {
             self.send(crate::sync::Command::ListModels);
@@ -393,6 +394,13 @@ impl State {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Focuses the chat's composer, when the side pane shows a chat, so typing goes to it.
+    pub fn focus_composer(&mut self) {
+        if self.agents.live.focused.is_some() {
+            self.agents.live.composer.focused = true;
         }
     }
 
@@ -822,6 +830,23 @@ mod tests {
         s.open_chat("ses_2");
         s.open_chat("ses_1");
         assert_eq!(s.agents.live.composer.text, "", "a cleared box stays cleared");
+    }
+
+    #[test]
+    fn pressing_a_session_or_a_ticket_focuses_the_composer_and_the_arrows_dont() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        s.open_chat("ses_2");
+        assert!(s.agents.live.composer.focused, "a session's chat opens ready to type");
+        s.close_chat();
+        s.agents.live.composer.focused = false;
+        s.press_ticket("LUM-268");
+        assert!(s.agents.live.composer.focused, "so does a ticket's");
+        s.agents.live.composer.focused = false;
+        s.step_selection(1, 0);
+        assert!(!s.agents.live.composer.focused, "the arrows keep walking the board");
+        s.press_ticket("LUM-890");
+        assert!(!s.agents.live.composer.focused, "a ticket without sessions has no composer to focus");
     }
 
     #[test]

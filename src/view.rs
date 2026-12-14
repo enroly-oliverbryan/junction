@@ -918,7 +918,7 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         .fill(if selected { c.layer_02 } else { Color::TRANSPARENT })
         .child(el().pt(2.0).child(key))
         .child(col().grow(1.0).shrink().w(0.0).gap(3.0).child(head).child(meta))
-        .on_press(move |s: &mut State| s.select(&id));
+        .on_press(move |s: &mut State| s.press_ticket(&id));
     // An accent outline marks the selection, as on a card; a muted bar marks my tickets among others'.
     if selected {
         body = body.radius(k.radius.md).border(1.5, c.bg_accent);
@@ -994,7 +994,7 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
             if selected || outline.is_some() { 1.5 } else { 1.0 },
             if selected { c.bg_accent } else { outline.unwrap_or(c.border_muted) },
         )
-        .on_press(move |s: &mut State| s.select(&id_));
+        .on_press(move |s: &mut State| s.press_ticket(&id_));
     k.interactive(body)
 }
 
