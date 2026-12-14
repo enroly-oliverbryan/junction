@@ -19,6 +19,9 @@ use crate::sources::opencode_live::{LiveCommand, LiveEvent, LiveSession};
 use crate::sync::Command;
 use crate::view::{red, session_color, state_dot};
 
+/// A reply's inline code paths and the files they name (`chat`'s `code_links`).
+pub type CodeLinks = std::rc::Rc<HashMap<String, Option<String>>>;
+
 pub struct AgentLive {
     /// The session the side pane's chat shows (`State::pane_chat`).
     pub chat: Option<String>,
@@ -94,7 +97,7 @@ pub struct AgentLive {
     pub menus: crate::composer::Menus,
     pub dismissed: HashSet<(String, i64)>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
-    pub code_links: std::cell::RefCell<HashMap<u64, std::rc::Rc<HashMap<String, Option<String>>>>>,
+    pub code_links: std::cell::RefCell<HashMap<u64, CodeLinks>>,
     /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
     /// session-view's `"{row}:{block}"` key. Kept while Junction runs.
     pub code_wrap: HashMap<String, bool>,
