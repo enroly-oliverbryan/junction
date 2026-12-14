@@ -892,7 +892,6 @@ pub(crate) fn scene_agent_commits(s: &mut State) {
     let ids: Vec<i64> = s.agents.commits.list.iter().map(|c| c.id).collect();
     s.agents.commits.fresh.insert(ids[1], Ok(Freshness::Changed));
     s.agents.commits.fresh.insert(ids[2], Ok(Freshness::Clean));
-    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Add includeArchived to TagService.list".into(), std::time::Instant::now()));
 }
 
 /// Commit's popover open on a worktree's detached HEAD: the diff, the message and a branch to
@@ -977,7 +976,6 @@ pub(crate) fn scene_agent_pr(s: &mut State) {
     if let Some(t) = &mut s.agents.live.transcript {
         t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
-    s.agents.commits.last.insert("ses_2".into(), ("4f2c91a".into(), "Test that archived tags stay out of the bulk-apply menu".into(), std::time::Instant::now()));
 }
 
 /// The pull request's popover open, on the session's branch.

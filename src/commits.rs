@@ -9,7 +9,7 @@
 //! suggestions until they're committed or dismissed.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::path::Path;
 
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
@@ -36,9 +36,6 @@ pub struct Commits {
     pub form: Option<CommitForm>,
     /// The open popover's diff, as last read (`CommitForm::shown`).
     pub diff: DiffState,
-    /// The last commit made here, per session: its short hash and subject, and when, for
-    /// `LAST_FOR` (`expire`).
-    pub last: HashMap<String, (String, String, Instant)>,
     /// Sessions whose folder is being pushed. What went, or why not, is a toast.
     pub pushing: HashSet<String>,
     /// How many commits a push of each session's folder would send, as last read
@@ -396,7 +393,6 @@ impl State {
                         _ => None,
                     });
                     let subject = self::subject(&message).to_owned();
-                    commits.last.insert(session.clone(), (sha.clone(), subject.clone(), Instant::now()));
                     self.settle_commit(id, CommitState::Committed(sha.clone()));
                     let on = branch.map(|b| format!(" on `{b}`")).unwrap_or_default();
                     let text = format!(
@@ -404,6 +400,7 @@ impl State {
                          Those changes are in git now: don't suggest them again."
                     );
                     self.tell_agent(&session, "committed", format!("Committed {sha}: {subject}"), text);
+                    self.toast_succeed("Committed", format!("{sha} {subject}"));
                     // Its siblings may have shared a file.
                     self.check_commits(&session);
                 }
@@ -427,27 +424,20 @@ impl State {
     }
 }
 
-/// How long "Committed <sha>" and "Opened pull request" under the tray show.
+/// How long "Opened pull request" under the tray shows.
 pub(crate) const LAST_FOR: Duration = Duration::from_secs(3);
 
-/// Drops "Committed <sha>" and "Opened pull request" lines shown for `LAST_FOR`, and wakes when
-/// the next one is due. From `poll`; whether any went.
+/// Drops "Opened pull request" lines shown for `LAST_FOR`, and wakes when the next one is due.
+/// From `poll`; whether any went.
 pub fn expire(s: &mut State, tx: &mut rune::Tx) -> bool {
-    let (c, prs) = (&mut s.agents.commits, &mut s.agents.prs);
-    let count = |c: &Commits, prs: &crate::pr_suggest::Prs| c.last.len() + prs.opened.len();
-    let before = count(c, prs);
-    c.last.retain(|_, (_, _, at)| at.elapsed() < LAST_FOR);
+    let prs = &mut s.agents.prs;
+    let before = prs.opened.len();
     // One with a note stays until dismissed or replaced.
     prs.opened.retain(|_, o| o.note.is_some() || o.at.elapsed() < LAST_FOR);
-    let shown = c
-        .last
-        .values()
-        .map(|(_, _, at)| (at, LAST_FOR))
-        .chain(prs.opened.values().filter(|o| o.note.is_none()).map(|o| (&o.at, LAST_FOR)));
-    if let Some(left) = shown.map(|(at, for_)| for_.saturating_sub(at.elapsed())).min() {
+    if let Some(left) = prs.opened.values().filter(|o| o.note.is_none()).map(|o| LAST_FOR.saturating_sub(o.at.elapsed())).min() {
         tx.wake_after(left);
     }
-    count(c, prs) != before
+    prs.opened.len() != before
 }
 
 /// Whether a timeline tool call is `suggest_commit`: `junction.suggest_commit` as code mode's
@@ -506,14 +496,13 @@ pub fn row_action_version(s: &State) -> u64 {
     h.finish()
 }
 
-/// The tray over the chat's composer: the session's pending suggestions, the last commit made
-/// here, then its pull request suggestion (`pr_suggest`). None when there's none of these.
+/// The tray over the chat's composer: the session's pending suggestions, then its pull request
+/// suggestion (`pr_suggest`). None when there's none of these.
 pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El> {
     let c = &k.c;
     let mine: Vec<&CommitSuggestion> = s.commits_for(session).collect();
-    let last = s.agents.commits.last.get(session);
     let pr = crate::pr_suggest::tray_rows(s, k, session, layer);
-    if mine.is_empty() && last.is_none() && pr.is_empty() {
+    if mine.is_empty() && pr.is_empty() {
         return None;
     }
     let mut list = col().key("commit-tray").w_full().px(16.0).pb(8.0).gap(6.0);
@@ -523,9 +512,6 @@ pub fn tray(s: &State, k: &Kit, session: &str, layer: &mut Vec<El>) -> Option<El
         // A long list scrolls rather than squeezing the timeline.
         let rows = mine.into_iter().fold(col().key("commit-rows").w_full().gap(6.0).max_h(220.0).scroll(ScrollSpec { stick_bottom: false }), |rows, sug| rows.child(suggestion_row(s, sug, k, layer)));
         list = list.child(rows);
-    }
-    if let Some((sha, subject, _)) = last {
-        list = list.child(text(format!("Committed {sha}: {subject}")).font(k.ty.small).color(c.text_muted).truncate().key("commit-last"));
     }
     Some(list.children(pr))
 }
@@ -797,13 +783,8 @@ mod tests {
         s.got_git(GitDone::Committed { id: ids[1], result: Ok("1a2b3c4".into()) });
         assert_eq!(s.commits_for("ses_2").count(), 0);
         assert!(s.agents.commits.form.is_none());
-        let (sha, subject, _) = s.agents.commits.last.get("ses_2").unwrap();
-        assert_eq!((sha.as_str(), subject.as_str()), ("1a2b3c4", "Hide archived tags in the bulk-apply menu"));
-        let mut tx = rune::Tx::default();
-        assert!(!expire(&mut s, &mut tx), "still showing");
-        s.agents.commits.last.get_mut("ses_2").unwrap().2 = Instant::now() - LAST_FOR;
-        assert!(expire(&mut s, &mut tx), "gone after LAST_FOR");
-        assert!(s.agents.commits.last.is_empty());
+        let toast = s.toasts.current().map(|t| (t.title.clone(), t.description.clone()));
+        assert_eq!(toast, Some(("Committed".into(), Some("1a2b3c4 Hide archived tags in the bulk-apply menu".into()))));
     }
 
     #[test]
