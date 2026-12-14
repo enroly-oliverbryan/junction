@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Checks what's staged (or the working tree): clippy on every target and cargo test, in a copy of
+# the checkout with its own target directory, so a commit is checked as it will land and the
+# checkout's own builds and files are left alone.
+#
+#   scripts/check               the index (what `git commit` would take)
+#   scripts/check --worktree    the working tree, untracked files included (ignored ones not)
+#   scripts/check --fmt         also rustfmt --check the .rs files changed against HEAD (the
+#                               tree as a whole isn't rustfmt-formatted, so it's off by default)
+#   scripts/check -- <filter>   passes the rest to cargo test (a test name filter)
+#
+# The copy is kept in ~/Library/Caches/Junction/check/wt and synced by content, and builds go to
+# ~/Library/Caches/Junction/check/target (CHECK_DIR overrides the folder), so checks are
+# incremental. Prints clippy's diagnostics one per line and the test totals and failures; the
+# full output is in the folder's clippy.log and test.log. Clippy's large_enum_variant ("large
+# size difference") warnings are counted but don't fail the check.
+# Exit 0 when everything passed, 1 otherwise.
+set -uo pipefail
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+dir="${CHECK_DIR:-$HOME/Library/Caches/Junction/check}"
+worktree=0 fmt=0 filter=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --worktree) worktree=1 ;;
+    --fmt) fmt=1 ;;
+    --) shift; filter=("$@"); break ;;
+    -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) echo "check: unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+mkdir -p "$dir/wt" "$dir/target"
+fresh="$(mktemp -d)"
+trap 'rm -rf "$fresh"' EXIT
+cd "$repo"
+if [[ $worktree == 1 ]]; then
+  what="working tree"
+  git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+    [[ -e "$f" ]] && printf '%s\0' "$f"
+  done | rsync -a --from0 --files-from=- ./ "$fresh/"
+else
+  what="index"
+  git checkout-index -a --prefix="$fresh/"
+fi
+# Only changed files get new mtimes, so cargo rebuilds what changed.
+rsync -a --checksum --delete --exclude=/.git "$fresh/" "$dir/wt/"
+# Tests that run git in the crate's folder need a repository: a throwaway one, never the checkout's.
+[[ -d "$dir/wt/.git" ]] || git -C "$dir/wt" init -q -b "$(git branch --show-current || echo master)"
+echo "checking the $what of $repo ($(git rev-parse --short HEAD), in $dir/wt)"
+
+failed=0
+cd "$dir/wt"
+export CARGO_TARGET_DIR="$dir/target"
+
+if [[ $fmt == 1 ]]; then
+  if [[ $worktree == 1 ]]; then changed=$(git -C "$repo" diff --name-only HEAD -- '*.rs'; git -C "$repo" ls-files --others --exclude-standard -- '*.rs')
+  else changed=$(git -C "$repo" diff --cached --name-only HEAD -- '*.rs'); fi
+  changed=$(echo "$changed" | sort -u | while read -r f; do [[ -n "$f" && -f "$f" ]] && echo "$f"; done)
+  if [[ -z "$changed" ]]; then echo "fmt: no changed .rs files"
+  elif out=$(echo "$changed" | xargs rustfmt --check --edition "$(sed -nE 's/^edition = "([0-9]+)"/\1/p' Cargo.toml | head -1)" 2>&1); then echo "fmt: ok ($(echo "$changed" | wc -l | tr -d ' ') files)"
+  else
+    failed=1
+    echo "fmt: needs formatting:"; echo "$out" | grep '^Diff in' | sed 's/^Diff in /  /; s/ at line / /' | sort -u | head -20
+  fi
+fi
+
+cargo clippy --all-targets --message-format=short >"$dir/clippy.log" 2>&1
+clippy=$?
+diags=$(grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error)|^(warning|error)(\[|:)' "$dir/clippy.log" | grep -vE '^warning: .* generated [0-9]+ warnings?|^error: could not compile|^warning: build failed' | sort -u)
+known=$(echo "$diags" | grep -c 'large size difference')
+real=$(echo "$diags" | grep -v 'large size difference' | sed '/^$/d')
+if [[ $clippy != 0 || -n "$real" ]]; then
+  failed=1
+  echo "clippy: $(echo "$real" | grep -c ': error') errors, $(echo "$real" | grep -c ': warning') warnings"
+  echo "$real" | head -40 | sed 's/^/  /'
+  [[ $clippy != 0 && -z "$real" ]] && tail -20 "$dir/clippy.log" | sed 's/^/  /'
+else
+  echo "clippy: ok"
+fi
+[[ $known != 0 ]] && echo "  ($known large_enum_variant warnings, ignored)"
+
+if [[ $clippy == 0 ]]; then
+  cargo test ${filter[@]+"${filter[@]}"} >"$dir/test.log" 2>&1
+  tests=$?
+  passed=0 failures=0 ignored=0
+  while read -r p f i; do passed=$((passed + p)) failures=$((failures + f)) ignored=$((ignored + i)); done < <(
+    sed -nE 's/^test result: .*\. ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored.*/\1 \2 \3/p' "$dir/test.log")
+  if [[ $tests != 0 ]]; then
+    failed=1
+    echo "tests: FAILED - $passed passed, $failures failed, $ignored ignored"
+    grep -E '^test .* FAILED$' "$dir/test.log" | sed 's/^test /  /; s/ \.\.\. FAILED$//'
+    grep -E "panicked at|^error(\[|:)" "$dir/test.log" | head -10 | sed 's/^/  /'
+  else
+    echo "tests: ok - $passed passed, $ignored ignored"
+  fi
+else
+  echo "tests: skipped (clippy didn't compile)"
+fi
+
+echo "logs: $dir/clippy.log $dir/test.log"
+exit $failed

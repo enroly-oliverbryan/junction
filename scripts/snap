@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Renders headless scenes (src/scenes.rs, scenes::ALL) to PNGs from a debug build of the working
+# tree, and prints each PNG's path. Check the scene names before building.
+#
+#   scripts/snap <scene> [options] [-- <more junction args>]
+#   scripts/snap --all [options]          every scene, into the output folder
+#   scripts/snap board agents [options]   several scenes
+#   scripts/snap --list                   the scene names
+#
+#   --size WxH      window size (default 1600x1000)
+#   --at SECONDS    when to take the frame (default 1.2; mark:<name> waits for a mark)
+#   --scale N       pixel scale (default 1)
+#   --theme NAME    light or dark
+#   --script FILE   scripted input (JSON) before the frame
+#   -o PATH         output PNG, for one scene (default <dir>/<scene>.png)
+#   --dir DIR       output folder (default target/snap)
+# Anything after -- goes to junction as is (e.g. --crop, --window).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+size=1600x1000 at=1.2 scale=1 theme="" script="" out="" dir=target/snap all=0 list=0
+scenes=() extra=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --size) size="$2"; shift ;;
+    --at) at="$2"; shift ;;
+    --scale) scale="$2"; shift ;;
+    --theme) theme="$2"; shift ;;
+    --script) script="$2"; shift ;;
+    -o|--out) out="$2"; shift ;;
+    --dir) dir="$2"; shift ;;
+    --all) all=1 ;;
+    --list) list=1 ;;
+    --) shift; extra=("$@"); break ;;
+    -h|--help) sed -n '2,/^set /p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "snap: unknown option $1" >&2; exit 2 ;;
+    *) scenes+=("$1") ;;
+  esac
+  shift
+done
+
+# The names in scenes::ALL, read from the source so a typo fails before the build.
+known=$(sed -n '/^pub const ALL: &\[Scene\] = &\[/,/^\];/p' src/scenes.rs | sed -nE 's/^ *\("([^"]+)",.*/\1/p')
+[[ -n "$known" ]] || { echo "snap: no scenes found in src/scenes.rs's ALL" >&2; exit 1; }
+if [[ $list == 1 ]]; then echo "$known"; exit 0; fi
+if [[ $all == 1 ]]; then while read -r s; do scenes+=("$s"); done <<<"$known"; fi
+[[ ${#scenes[@]} -gt 0 ]] || { echo "snap: name a scene, or --all (--list shows them)" >&2; exit 2; }
+for s in "${scenes[@]}"; do
+  grep -qxF "$s" <<<"$known" || {
+    close="" q="$s"
+    while [[ -z "$close" && ${#q} -ge 3 ]]; do close=$(grep -iF "$q" <<<"$known" || true); q="${q%?}"; done
+    echo "snap: no scene '$s'. ${close:+Close: $(head -8 <<<"$close" | tr '\n' ' ')}(--list shows all)" >&2
+    exit 2
+  }
+done
+[[ -z "$out" || ${#scenes[@]} == 1 ]] || { echo "snap: -o takes one scene; use --dir for several" >&2; exit 2; }
+[[ -z "$script" || -f "$script" ]] || { echo "snap: no script file $script" >&2; exit 2; }
+
+build_log=$(cargo build -q 2>&1) || { echo "$build_log" >&2; exit 1; }
+bin="${CARGO_TARGET_DIR:-target}/debug/junction"
+mkdir -p "$dir"
+args=(--size "$size" --at "$at" --scale "$scale")
+[[ -n "$theme" ]] && args+=(--theme "$theme")
+[[ -n "$script" ]] && args+=(--script "$script")
+failed=0
+for s in "${scenes[@]}"; do
+  png="${out:-$dir/$s.png}"
+  mkdir -p "$(dirname "$png")"
+  if log=$("$bin" --scene "$s" --snap "$png" "${args[@]}" ${extra[@]+"${extra[@]}"} 2>&1) && [[ -s "$png" ]]; then
+    echo "$(cd "$(dirname "$png")" && pwd)/$(basename "$png")"
+  else
+    failed=1
+    echo "snap: $s failed: $(echo "$log" | grep -iE 'error|panic' | head -3)" >&2
+  fi
+done
+exit $failed
