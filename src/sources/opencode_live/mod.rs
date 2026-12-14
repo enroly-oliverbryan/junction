@@ -50,6 +50,26 @@ fn unbriefed(mut t: Transcript) -> Transcript {
     t
 }
 
+/// The cursor to the page after `page` (newest first: older messages), read off its `cursor.next`;
+/// None when it has none, or `page` held fewer than a page's messages: the session's first is in it.
+fn older_cursor(page: &Value) -> Option<String> {
+    if page["data"].as_array().map_or(0, Vec::len) < TRANSCRIPT_PAGE {
+        return None;
+    }
+    page["cursor"]["next"].as_str().filter(|c| !c.is_empty()).map(str::to_owned)
+}
+
+/// `s` percent-encoded for a query string (the server's cursors are base64url, so this is
+/// mostly a guard).
+fn query_value(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// A transcript of `session` holding `messages` (its other fields are opencode-kit's own).
 pub fn transcript(session: impl Into<String>, messages: Vec<Message>) -> Transcript {
     let mut t = Transcript::default();
@@ -107,6 +127,10 @@ pub enum LiveCommand {
     Watch(Vec<String>),
     /// The session whose transcript to keep, or none.
     Focus(Option<String>),
+    /// Read the focused transcript's next page of older messages, as the chat scrolls near its
+    /// top (`TimelineHost::on_timeline_near_top`); answered by `LiveEvent::Transcript` and
+    /// `LiveEvent::MoreAbove`.
+    LoadOlder(String),
     /// `decision`: `once`, `always` or `reject`.
     Reply { session: String, request: String, decision: String },
     Answer { session: String, form: String, answer: Value },
@@ -164,6 +188,9 @@ pub enum LiveEvent {
     /// Ok when the stream is open, else why not.
     Online(Result<(), String>),
     Transcript(Option<Transcript>),
+    /// The focused session when the server has messages older than its transcript holds, else
+    /// None; sent with each `Transcript`.
+    MoreAbove(Option<String>),
     /// A request the UI made failed.
     Failed { session: String, error: String },
     /// A prompt didn't send: its echo (message `id`) goes and its draft comes back.
@@ -295,6 +322,9 @@ struct Runner {
     live: Live,
     focus: Option<String>,
     transcript: Option<Transcript>,
+    /// The server's cursor to the page of messages older than `transcript` holds; None once
+    /// it has the session's first message.
+    older: Option<String>,
     /// Suggest the next prompt after a run (`LiveCommand::Suggest`), and the run each session's
     /// last was asked for, by the time it went idle.
     suggest: bool,
@@ -344,6 +374,7 @@ impl Runner {
             live: Live::default(),
             focus: None,
             transcript: None,
+            older: None,
             inbox: Inbox::default(),
             suggest: false,
             suggested: HashMap::new(),
@@ -402,6 +433,7 @@ impl Runner {
         }
         if self.transcript_dirty {
             (self.emit)(LiveEvent::Transcript(self.transcript.clone().map(unbriefed)));
+            (self.emit)(LiveEvent::MoreAbove(self.focus.clone().filter(|_| self.older.is_some())));
         }
         self.dirty = false;
         self.transcript_dirty = false;
@@ -623,11 +655,42 @@ impl Runner {
                 let fresh = parse_messages(&v);
                 match &mut self.transcript {
                     Some(t) if t.session == *id => t.merge(fresh),
-                    _ => self.transcript = Some(transcript(id.clone(), fresh)),
+                    // A first read: what's older than this page is read as the chat scrolls up.
+                    _ => {
+                        self.older = older_cursor(&v);
+                        self.transcript = Some(transcript(id.clone(), fresh));
+                    }
                 }
                 self.transcript_dirty = true;
             }
             Err(e) => (self.emit)(LiveEvent::Failed { session: id.clone(), error: format!("reading the transcript: {e}") }),
+        }
+    }
+
+    /// The focused transcript's next page of older messages, put before what it holds.
+    fn read_older(&mut self, session: &str) {
+        // Answered whatever happens (`LiveEvent::MoreAbove`), so the UI isn't left waiting.
+        self.transcript_dirty = true;
+        let (Some(server), Some(cursor)) = (&self.server, &self.older) else { return };
+        if self.focus.as_deref() != Some(session) || self.transcript.as_ref().is_none_or(|t| t.session != session) {
+            return;
+        }
+        // A cursor carries its order; the server refuses both together.
+        let path = format!("/api/session/{session}/message?limit={TRANSCRIPT_PAGE}&cursor={}", query_value(cursor));
+        match server.read(&path) {
+            Ok(v) => {
+                let page = parse_messages(&v);
+                self.older = older_cursor(&v);
+                if let Some(t) = &mut self.transcript {
+                    let page: Vec<Message> = page.into_iter().filter(|m| !t.contains_id(m.id())).collect();
+                    t.prepend_hot_messages(page);
+                }
+            }
+            Err(e) => {
+                // Not tried again until the chat is refocused: a failing read would loop.
+                self.older = None;
+                (self.emit)(LiveEvent::Failed { session: session.to_owned(), error: format!("reading older messages: {e}") });
+            }
         }
     }
 
@@ -660,6 +723,7 @@ impl Runner {
                 if id != self.focus {
                     self.focus = id;
                     self.transcript = None;
+                    self.older = None;
                     self.inbox = Inbox::default();
                     self.transcript_dirty = true;
                     // Drop the kit's per-message stores for transcripts no longer shown.
@@ -677,6 +741,7 @@ impl Runner {
                 });
             }
             LiveCommand::ReadRun(session) => self.read_run(session),
+            LiveCommand::LoadOlder(session) => self.read_older(&session),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
                 let tx = self.stream_tx.clone();
@@ -793,7 +858,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => {}
             };
         };
         let (session, result) = match cmd {
@@ -855,7 +920,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1124,6 +1189,65 @@ mod tests {
         assert_eq!(l.state("ses_root"), SessionState::Idle, "answered while the stream was down");
     }
 
+    #[test]
+    fn a_full_page_with_a_cursor_has_older_messages_and_a_short_one_doesnt() {
+        let full = json!({ "data": vec![json!({}); TRANSCRIPT_PAGE], "cursor": { "next": "eyJpZCI6Im1zZ18xIn0" } });
+        assert_eq!(older_cursor(&full).as_deref(), Some("eyJpZCI6Im1zZ18xIn0"));
+        let short = json!({ "data": vec![json!({}); 3], "cursor": { "next": "eyJpZCI6Im1zZ18xIn0" } });
+        assert_eq!(older_cursor(&short), None, "the session's first message is in it");
+        assert_eq!(older_cursor(&json!({ "data": vec![json!({}); TRANSCRIPT_PAGE], "cursor": { "next": null } })), None);
+        assert_eq!(query_value("eyJp_Z-C9.~"), "eyJp_Z-C9.~");
+        assert_eq!(query_value("a+b/c="), "a%2Bb%2Fc%3D");
+    }
+
+    /// Focuses a long session (`JUNCTION_LIVE_SESSION`) and reads its older pages until there
+    /// are none: the transcript ends up holding every message, oldest first. Read-only; needs a
+    /// running service: `JUNCTION_LIVE_SESSION=ses_… cargo test live_older_pages -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_older_pages() {
+        let id = std::env::var("JUNCTION_LIVE_SESSION").expect("JUNCTION_LIVE_SESSION");
+        let (tx, rx) = mpsc::channel();
+        let handle = spawn(context_tool::Reads::none(), move |e| {
+            let _ = tx.send(e);
+        });
+        handle.send(LiveCommand::Watch(vec![id.clone()]));
+        handle.send(LiveCommand::Focus(Some(id.clone())));
+        let (mut transcript, mut pages) = (None::<Transcript>, 0);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(LiveEvent::Transcript(Some(t))) => transcript = Some(t),
+                Ok(LiveEvent::MoreAbove(Some(s))) if s == id => {
+                    pages += 1;
+                    handle.send(LiveCommand::LoadOlder(id.clone()));
+                }
+                Ok(LiveEvent::MoreAbove(None)) if transcript.is_some() => break,
+                _ => {}
+            }
+        }
+        drop(handle);
+        let t = transcript.expect("a transcript");
+        println!("{} messages after {pages} older pages", t.messages.len());
+        assert!(t.messages.len() > TRANSCRIPT_PAGE, "a long session's older pages were read");
+        // The whole session read in one go, ordered as a page is (`parse_messages`).
+        let (server, _) = connect().unwrap();
+        let (mut all, mut path) = (Vec::new(), format!("/api/session/{id}/message?limit=200&order=asc"));
+        loop {
+            let v = server.read(&path).unwrap();
+            all.extend(v["data"].as_array().cloned().unwrap_or_default());
+            match v["cursor"]["next"].as_str() {
+                Some(c) if v["data"].as_array().is_some_and(|d| !d.is_empty()) => path = format!("/api/session/{id}/message?limit=200&cursor={}", query_value(c)),
+                _ => break,
+            }
+        }
+        let want: Vec<String> = parse_messages(&json!({ "data": all })).iter().map(|m| m.id().to_owned()).collect();
+        let got: Vec<String> = t.messages.iter().map(|m| m.id().to_owned()).collect();
+        assert_eq!(got, want, "every message, in the server's order");
+        let ids: HashSet<&str> = t.messages.iter().map(Message::id).collect();
+        assert_eq!(ids.len(), t.messages.len(), "no message twice");
+    }
+
     /// Watches and focuses a fresh, unprompted session in this repository (no agent runs), then
     /// deletes it. Needs a running service: `cargo test live_stream -- --ignored --nocapture`.
     #[test]
@@ -1387,7 +1511,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_)) => {}
                 }
             }
         };

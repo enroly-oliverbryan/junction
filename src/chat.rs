@@ -131,6 +131,25 @@ impl TimelineHost for State {
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(session)
     }
+    /// The live thread reads the newest page of a transcript; older pages come as the timeline
+    /// nears its top (`State::load_older`).
+    fn more_above(&self, session: &str) -> bool {
+        self.agents.live.more_above.as_deref() == Some(session)
+    }
+    fn loading_older(&self, session: &str) -> bool {
+        self.agents.live.loading_older.as_deref() == Some(session)
+    }
+    fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
+        let live = &mut self.agents.live;
+        let was = live.near_top.as_deref() == Some(session);
+        if near_top == was {
+            return false;
+        }
+        live.near_top = near_top.then(|| session.to_owned());
+        let loading = live.loading_older.is_some();
+        self.load_older();
+        loading != self.agents.live.loading_older.is_some()
+    }
     /// A recorded session's folder, else a subagent's.
     fn session_directory(&self, session: &str) -> Option<&str> {
         let recorded = self.agents.sessions.iter().find(|a| a.id == session).map(|a| a.directory.as_str());

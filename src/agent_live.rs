@@ -34,6 +34,13 @@ pub struct AgentLive {
     pub transcript: Option<Transcript>,
     /// Goes up whenever `transcript` changes, for what caches on it (the todos' plan).
     pub transcript_version: u64,
+    /// The transcript's session while the server has older messages than it holds
+    /// (`LiveEvent::MoreAbove`), the session whose older page was asked for and not yet read,
+    /// and the session whose timeline is scrolled near its top: what reads older pages
+    /// (`State::load_older`).
+    pub more_above: Option<String>,
+    pub loading_older: Option<String>,
+    pub near_top: Option<String>,
     /// The todos pill's list is open, and its finishing ticks (`chat_features.rs`).
     pub todo_open: bool,
     pub todo_ticks: opencode_feature_timeline_extras::todos::Ticks,
@@ -126,6 +133,9 @@ impl Default for AgentLive {
             online: None,
             transcript: None,
             transcript_version: 0,
+            more_above: None,
+            loading_older: None,
+            near_top: None,
             todo_open: false,
             todo_ticks: Default::default(),
             find: Default::default(),
@@ -201,6 +211,18 @@ impl AgentLive {
 impl State {
     pub(crate) fn live(&mut self, cmd: LiveCommand) {
         self.send(Command::Live(cmd));
+    }
+
+    /// Asks for the shown transcript's next page of older messages while its timeline is near
+    /// its top, the server has more and no page is on its way.
+    pub(crate) fn load_older(&mut self) {
+        let live = &self.agents.live;
+        let Some(id) = live.shown().map(str::to_owned) else { return };
+        let wanted = live.near_top.as_deref() == Some(id.as_str()) && live.more_above.as_deref() == Some(id.as_str()) && live.loading_older.is_none();
+        if wanted {
+            self.agents.live.loading_older = Some(id.clone());
+            self.live(LiveCommand::LoadOlder(id));
+        }
     }
 
     /// Tells the live thread which sessions to follow, when that changed, and what to focus.
@@ -422,6 +444,12 @@ impl State {
                     live.transcript = t;
                     live.transcript_version += 1;
                 }
+            }
+            LiveEvent::MoreAbove(more) => {
+                live.more_above = more;
+                live.loading_older = None;
+                // Still near the top (a page shorter than the view): the next one.
+                self.load_older();
             }
             LiveEvent::Suggestion { session, idle, text } => {
                 live.suggestions.insert(session, (idle, text));
