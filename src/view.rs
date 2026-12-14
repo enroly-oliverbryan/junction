@@ -728,10 +728,9 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .on_press(|s: &mut State| s.open_settings())
         .build(k)
         .key("open-settings");
-    // The status sits in the leading slot, the one the toolbar shrinks, so a narrow toolbar
-    // (zoomed in) truncates the sync time instead of drawing it over the switch. The slot only
-    // takes its content's width, so the row asks for more than any window and shrinks to fit.
-    // Icon-only segments: the layout's name is each one's tooltip and accessible name.
+    // The status sits in the leading slot, after the switches. With a centre slot the toolbar
+    // keeps the centre clear of the sides and shrinks it first, so the sides take their content's
+    // width. Icon-only segments: the layout's name is each one's tooltip and accessible name.
     let tight = square_segments(k);
     let mut layout = SegmentedControl::new(&BoardLayout::ALL.map(|_| ""), BoardLayout::ALL.iter().position(|l| *l == s.settings.board))
         .label("Board layout")
@@ -745,17 +744,24 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .build(&tight)
         .key("board-layout");
     // `pl` keeps the switch clear of the traffic lights.
-    let leading =
-        row().w(10_000.0).shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(el().grow(1.0)).child(status);
+    let leading = row().shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(status);
     let trailing = row().center_y().gap(10.0).child(sync);
-    let bar = Toolbar::new().leading(leading).trailing(trailing.child(settings));
-    // The update button sits in the middle of the window. The toolbar spans the board's panel
-    // only, so the button moves right by half the detail pane's width, springing as it does.
-    // With nothing to say, it names the running build while hovered.
+    // The update button sits in the middle of the window, whether the detail is open or not. The
+    // toolbar spans the board's panel only, and its centre slot can't reach past it, so the
+    // button is an overlay across the window at the toolbar's height (presses on the row's blank
+    // space reach the toolbar under it). With nothing to say, it names the running build while
+    // hovered.
     let update = crate::update::toolbar_button(s, k, layer);
-    let detail = if s.inspector.is_open() { (s.inspector.shown_width() - FRAME_INSET).max(0.0) } else { 0.0 };
-    let spring = rune_kit::shell::PaneMotion::new().spring_for(k, s.inspector.width());
-    bar.center(row().key("update-slot").center_y().child(el().key("update-offset").w(detail).motion(spring)).child(update))
+    layer.insert(
+        0,
+        row()
+            .key("update-slot")
+            .pin(Some(0.0), Some(FRAME_INSET), Some(0.0), None)
+            .h(rune_kit::shell::toolbar_height(k))
+            .center()
+            .child(update),
+    );
+    Toolbar::new().leading(leading).trailing(trailing.child(settings))
 }
 
 /// The window's frame around the board's panel (`SplitView::frame_inset`). An open detail pane

@@ -290,6 +290,16 @@ impl RewindHost for State {
     fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
         apply(self, session, draft);
     }
+    /// One OpenCode service: no server to tell rewinds apart by.
+    fn rewind_server(&self) -> &str {
+        ""
+    }
+    /// Junction doesn't take a stopped prompt back into the composer (Desktop's `take_back`):
+    /// with no revision a Stop never arms one, so `remember_prompt` isn't reached either.
+    fn clear_draft_revision(&self, _session: &str) -> Option<u64> {
+        None
+    }
+    fn remember_prompt(&mut self, _session: &str, _draft: SavedDraft) {}
     /// Headless runs and tests have no live thread: their writes act as if the server agreed.
     fn is_simulated(&self) -> bool {
         self.link.is_none()

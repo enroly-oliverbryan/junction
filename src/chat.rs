@@ -147,8 +147,8 @@ impl TimelineHost for State {
     fn can_open_subagent(&self) -> bool {
         true
     }
-    fn resolve_subagent<'a>(&'a self, parent: &str, session: Option<&'a str>, title: &str) -> Option<&'a str> {
-        opencode_feature_subagents::child_of(self, parent, session, title)
+    fn resolve_subagent<'a>(&'a self, parent: &str, target: session_view::activity::events::SubagentTarget<'a>) -> Option<&'a str> {
+        opencode_feature_subagents::resolve_target(self, parent, target)
     }
     fn open_subagent(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
         opencode_feature_subagents::open_child(self, parent, child, title, agent, tx);
@@ -185,7 +185,7 @@ impl TimelineHost for State {
     }
     /// Inline code in a finished reply that names a file in the session's folder: those draw as
     /// links (OpenCode Desktop's file paths in code). Cached per reply, so it reads the disk once.
-    fn code_links(&self, session: &str, body: &str, live: bool) -> Option<std::rc::Rc<HashMap<String, Option<String>>>> {
+    fn code_links(&self, session: &str, body: &str, live: bool) -> Option<crate::agent_live::CodeLinks> {
         if live {
             return None;
         }

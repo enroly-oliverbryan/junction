@@ -262,7 +262,9 @@ mod tests {
         let mut s = state();
         let mut tx = Tx::default();
         assert!(s.can_open_subagent());
-        assert_eq!(s.resolve_subagent("ses_2", Some("ses_c1"), "Find every caller"), Some("ses_c1"));
+        use session_view::activity::events::SubagentTarget;
+        assert_eq!(s.resolve_subagent("ses_2", SubagentTarget::Confirmed("ses_c1")), Some("ses_c1"));
+        assert_eq!(s.resolve_subagent("ses_2", SubagentTarget::ByTitle("Find every caller")), Some("ses_c1"), "before the call names it, by its title");
         s.open_subagent("ses_2", "ses_c1", "Find every caller of TagService.list", "explore", &mut tx);
         assert_eq!(s.agents.live.focused.as_deref(), Some("ses_2"), "the chat stays the recorded session's");
         assert_eq!(s.agents.live.shown(), Some("ses_c1"));

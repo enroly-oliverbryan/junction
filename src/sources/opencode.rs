@@ -62,6 +62,7 @@ fn status(url: &str, registered: bool, info: Result<probe::ServerInfo, RequestEr
                 RequestError::Transport(_) => "nothing is listening".into(),
                 RequestError::Timeout => "it didn't answer in time".into(),
                 RequestError::Status(code) => format!("it answered {code}"),
+                RequestError::Intercepted(_) => "a proxy or sign-in page answered instead of OpenCode".into(),
                 RequestError::Body(_) => "it doesn't answer as OpenCode".into(),
             };
             Status::NotRunning { url, registered, reason }
