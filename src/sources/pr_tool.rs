@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn an_update_pushes_its_own_head_only_from_it() {
-        let refs = github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into() };
+        let refs = github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into(), ..Default::default() };
         let t = |branch: Option<&str>, pr: Option<github::PrRefs>| Target { branch: branch.map(str::to_owned), pr };
         assert_eq!(t(Some("feature/x"), None).pushes(), Some("feature/x"), "a new one pushes the folder's branch");
         assert_eq!(t(Some("audit-m2"), Some(refs.clone())).pushes(), Some("audit-m2"));

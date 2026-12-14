@@ -120,18 +120,21 @@ pub fn open_pr(dir: &std::path::Path, r: &PrRequest) -> Result<String, String> {
     }
 }
 
-/// An open pull request's branches, read before updating it: its own head (what's pushed) and
-/// the base it has (sent again only when it changes).
-#[derive(Clone, Debug, PartialEq)]
+/// An open pull request as it is, read before updating it: its own head (what's pushed), the
+/// base it has (sent again only when it changes), and its title and description (what the
+/// update's diff is against).
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrRefs {
     pub head: String,
     pub base: String,
+    pub title: String,
+    pub body: String,
 }
 
-/// Pull request `number`'s branches in `dir`'s repository, as `account`. Errors for one that
-/// isn't open. Blocking.
+/// Pull request `number`'s branches, title and description in `dir`'s repository, as `account`.
+/// Errors for one that isn't open. Blocking.
 pub fn pr_refs(dir: &std::path::Path, account: &str, number: u64) -> Result<PrRefs, String> {
-    let out = gh_in(dir, account, &["pr", "view", &number.to_string(), "--json", "headRefName,baseRefName,state"], None)?;
+    let out = gh_in(dir, account, &["pr", "view", &number.to_string(), "--json", "headRefName,baseRefName,state,title,body"], None)?;
     let v: Value = serde_json::from_str(&out).map_err(|e| format!("reading #{number}: {e}"))?;
     parse_refs(number, &v)
 }
@@ -143,7 +146,8 @@ fn parse_refs(number: u64, v: &Value) -> Result<PrRefs, String> {
         None => return Err(format!("GitHub didn't say whether #{number} is open.")),
     }
     let field = |k: &str| v[k].as_str().map(str::to_owned).filter(|s| !s.is_empty()).ok_or_else(|| format!("GitHub didn't give #{number}'s {k}."));
-    Ok(PrRefs { head: field("headRefName")?, base: field("baseRefName")? })
+    let free = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    Ok(PrRefs { head: field("headRefName")?, base: field("baseRefName")?, title: free("title"), body: free("body") })
 }
 
 /// Whether `gh` said GitHub refused a base change because the pull request is in a stack.
@@ -719,8 +723,10 @@ mod tests {
 
     #[test]
     fn an_open_prs_branches_are_read_and_a_stack_refusal_recognised() {
-        let v = json!({"state": "OPEN", "headRefName": "audit-m2", "baseRefName": "audit-m1"});
-        assert_eq!(parse_refs(9, &v), Ok(PrRefs { head: "audit-m2".into(), base: "audit-m1".into() }));
+        let v = json!({"state": "OPEN", "headRefName": "audit-m2", "baseRefName": "audit-m1", "title": "Audit log", "body": "Adds it."});
+        assert_eq!(parse_refs(9, &v), Ok(PrRefs { head: "audit-m2".into(), base: "audit-m1".into(), title: "Audit log".into(), body: "Adds it.".into() }));
+        let v = json!({"state": "OPEN", "headRefName": "a", "baseRefName": "b", "title": "T", "body": null});
+        assert_eq!(parse_refs(9, &v).map(|r| r.body), Ok(String::new()), "no description reads as empty");
         assert!(parse_refs(9, &json!({"state": "MERGED", "headRefName": "a", "baseRefName": "b"})).unwrap_err().contains("#9 is merged"));
         assert!(parse_refs(9, &json!({"state": "OPEN", "headRefName": "a"})).unwrap_err().contains("baseRefName"));
         assert!(refused_for_stack("GraphQL: Cannot change the base branch because the pull request is part of a stack. (updatePullRequest)"));

@@ -419,6 +419,9 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
         (Some(Err(e)), Some(n)) => col_ = col_.child(note(format!("Couldn't read #{n}: {e}"), red(k))),
         (Some(Err(e)), None) => col_ = col_.child(note(format!("Couldn't read the branch: {e}"), red(k))),
         (Some(Ok(t)), Some(n)) => {
+            if let Some(pr) = &t.pr {
+                col_ = col_.child(changes_view(&changes(pr, &f.title.text, &f.body.text, &f.base.text), n, k));
+            }
             let head = t.head().unwrap_or_default();
             let line = match (t.pushes(), t.branch.as_deref()) {
                 (Some(b), _) => format!("Pushes {b}, then updates #{n} on GitHub{account}"),
@@ -452,8 +455,128 @@ fn popover(s: &State, p: &PrSuggestion, trigger: El, k: &Kit, layer: &mut Vec<El
     let go = button(go_label).disabled(blocked.is_some()).on_press(|s: &mut State| s.confirm_pr()).build(k).key("pr-confirm");
     let cancel = button("Cancel").disabled(f.opening).on_press(|s: &mut State| s.close_pr_form()).build(k).key("pr-cancel");
     col_ = col_.child(row().w_full().justify_end().gap(8.0).child(cancel).child(go));
-    let wide = crate::theme::popover_kit(k, 480.0, 480.0);
+    // An update's diff wants the room.
+    let w = if p.number.is_some() { 560.0 } else { 480.0 };
+    let wide = crate::theme::popover_kit(k, w, w);
     crate::view::popover(pop.child(col_), &wide, layer)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Same,
+    Added,
+    Removed,
+    /// Unchanged lines left out between two hunks.
+    Gap,
+}
+
+/// A line of an update's diff, with the byte ranges of it that changed against its pair.
+#[derive(Debug, PartialEq)]
+struct DiffRow {
+    kind: Kind,
+    text: String,
+    changes: Vec<std::ops::Range<usize>>,
+}
+
+/// What an update changes on the pull request as it is now: each part's diff, empty when it
+/// stays as it is.
+#[derive(Debug, Default, PartialEq)]
+struct Changes {
+    title: Vec<DiffRow>,
+    /// The base it has and the one asked for.
+    base: Option<(String, String)>,
+    body: Vec<DiffRow>,
+}
+
+impl Changes {
+    fn none(&self) -> bool {
+        self.title.is_empty() && self.base.is_none() && self.body.is_empty()
+    }
+}
+
+/// The popover's title, description and base against `pr`'s, as the update would send them
+/// (`gh pr edit` trims the title; an empty base keeps the one it has).
+fn changes(pr: &crate::sources::github::PrRefs, title: &str, body: &str, base: &str) -> Changes {
+    let mut out = Changes::default();
+    let (old, new) = (pr.title.trim(), title.trim());
+    if old != new {
+        let (a, b) = rune_kit::diff::word_diff(old, new);
+        out.title.push(DiffRow { kind: Kind::Removed, text: old.to_owned(), changes: a.into_iter().collect() });
+        out.title.push(DiffRow { kind: Kind::Added, text: new.to_owned(), changes: b.into_iter().collect() });
+    }
+    let base = base.trim();
+    if !base.is_empty() && base != pr.base {
+        out.base = Some((pr.base.clone(), base.to_owned()));
+    }
+    // GitHub hands descriptions written in its editor back with CRLFs.
+    let (old, new) = (pr.body.replace("\r\n", "\n"), body.replace("\r\n", "\n"));
+    if old.trim_end() != new.trim_end() {
+        // Both ending in one newline, so a last line followed by more isn't read as changed.
+        let (old, new) = (format!("{}\n", old.trim_end()), format!("{}\n", new.trim_end()));
+        let diff = rune_kit::diff::FileDiff::from_texts_with_context("description", &old, &new, 2);
+        for (i, h) in diff.hunks.iter().enumerate() {
+            if i > 0 {
+                out.body.push(DiffRow { kind: Kind::Gap, text: String::new(), changes: Vec::new() });
+            }
+            for l in &h.lines {
+                let kind = match l.kind {
+                    rune_kit::diff::LineKind::Context => Kind::Same,
+                    rune_kit::diff::LineKind::Added => Kind::Added,
+                    rune_kit::diff::LineKind::Removed => Kind::Removed,
+                };
+                out.body.push(DiffRow { kind, text: l.text.clone(), changes: l.changes.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// The update's changes under the fields: the title's and description's lines red and green,
+/// with the words changed lit, and the base's move.
+fn changes_view(ch: &Changes, n: u64, k: &Kit) -> El {
+    let c = &k.c;
+    let mut out = col().w_full().gap(6.0).key("pr-changes");
+    if ch.none() {
+        return out.child(text(format!("Nothing changes on #{n}: its title, description and base stay as they are.")).font(k.ty.small).color(c.text_muted).wrap());
+    }
+    let label = |t: &str| text(t.to_owned()).font(k.ty.small_medium).color(c.text_faint);
+    out = out.child(label(&format!("Changes to #{n}")));
+    let frame = |key: &str| col().key(key.to_owned()).w_full().radius(k.radius.sm).border(1.0, c.border_muted).clip_rounded(k.radius.sm);
+    if !ch.title.is_empty() {
+        out = out.child(ch.title.iter().fold(frame("pr-changes-title"), |f, r| f.child(diff_row(r, k))));
+    }
+    if let Some((from, to)) = &ch.base {
+        out = out.child(text(format!("Base: {from} → {to}")).font(k.ty.small).color(c.text_muted).wrap().key("pr-changes-base"));
+    }
+    if !ch.body.is_empty() {
+        let rows = ch.body.iter().fold(col().w_full(), |f, r| f.child(diff_row(r, k)));
+        out = out.child(frame("pr-changes-body").max_h(240.0).scroll(ScrollSpec { stick_bottom: false }).child(rows));
+    }
+    out
+}
+
+fn diff_row(r: &DiffRow, k: &Kit) -> El {
+    let c = &k.c;
+    let font = rune::TextStyle { size: 11.0, line_height: 16.0, ..k.ty.mono };
+    if r.kind == Kind::Gap {
+        return row().w_full().px(8.0).fill(c.layer_01).child(text("⋯").font(font).color(c.text_faint));
+    }
+    let (sign, tint) = match r.kind {
+        Kind::Added => ("+", Some(crate::view::green(k))),
+        Kind::Removed => ("-", Some(red(k))),
+        _ => (" ", None),
+    };
+    // An empty line still takes a line's height.
+    let line = if r.text.is_empty() { " ".to_owned() } else { r.text.clone() };
+    let mut body = text(line).font(font).color(if tint.is_some() { c.text_base } else { c.text_muted }).wrap().grow(1.0).shrink().min_w(0.0);
+    if let Some(t) = tint {
+        body = body.text_highlights(r.changes.iter().map(|ch| rune::TextHighlight::new(ch.clone(), t.alpha(0.35))));
+    }
+    let mut out = row().w_full().px(8.0).gap(8.0).child(text(sign).font(font).color(tint.unwrap_or(c.text_faint))).child(body);
+    if let Some(t) = tint {
+        out = out.fill(t.alpha(0.12));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -536,7 +659,7 @@ mod tests {
         s.open_pr_form(id);
         let blocked = |s: &State| s.pr_blocked(s.agents.prs.form.as_ref().unwrap());
         assert_eq!(blocked(&s), Some("Reading the pull request"));
-        let pr = crate::sources::github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into() };
+        let pr = crate::sources::github::PrRefs { head: "audit-m2".into(), base: "audit-m1".into(), ..Default::default() };
         // The folder on another branch, or none: the update doesn't push, and isn't blocked.
         s.got_pr_git(GitDone::PrBranch { id, result: Ok(Target { branch: None, pr: Some(pr.clone()) }) });
         assert_eq!(blocked(&s), None);
@@ -554,6 +677,23 @@ mod tests {
         s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
         assert!(!crate::commits::expire(&mut s, &mut rune::Tx::default()));
         assert!(s.agents.prs.opened.get("ses_2").is_some_and(|o| o.update && o.note.is_some()));
+    }
+
+    #[test]
+    fn an_updates_diff_is_against_the_pull_request_as_it_is() {
+        let pr = crate::sources::github::PrRefs { head: "a".into(), base: "main".into(), title: "Audit log".into(), body: "One\r\nTwo\r\nThree\r\n".into() };
+        // The same, give or take a trailing newline, CRLFs and a blank base: nothing changes.
+        assert!(changes(&pr, " Audit log ", "One\nTwo\nThree", "").none());
+        let ch = changes(&pr, "Audit log, part 2", "One\nTwo, edited\nThree", "dev");
+        let kinds: Vec<(Kind, &str)> = ch.title.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert_eq!(kinds, [(Kind::Removed, "Audit log"), (Kind::Added, "Audit log, part 2")]);
+        assert_eq!(ch.base, Some(("main".into(), "dev".into())));
+        let body: Vec<(Kind, &str)> = ch.body.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert_eq!(body, [(Kind::Same, "One"), (Kind::Removed, "Two"), (Kind::Added, "Two, edited"), (Kind::Same, "Three")]);
+        assert!(!ch.body[2].changes.is_empty(), "the words changed are lit");
+        // A line added after the last one leaves that one unchanged.
+        let body: Vec<Kind> = changes(&pr, "Audit log", "One\nTwo\nThree\nFour", "").body.iter().map(|r| r.kind).collect();
+        assert_eq!(body, [Kind::Same, Kind::Same, Kind::Added]);
     }
 
     #[test]

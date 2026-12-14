@@ -938,7 +938,13 @@ pub(crate) fn scene_agent_pr_update(s: &mut State) {
     s.got_pr(model::PrSuggestion { base: String::new(), number: Some(412), ..p });
     let id = s.pr_for("ses_2").map(|p| p.id).unwrap_or_default();
     s.open_pr_form(id);
-    let pr = crate::sources::github::PrRefs { head: "lum-268-archived-tags-2".into(), base: "lum-268-archived-tags-1".into() };
+    // What #412 says now: the update changes its title, a section and a test line.
+    let pr = crate::sources::github::PrRefs {
+        head: "lum-268-archived-tags-2".into(),
+        base: "lum-268-archived-tags-1".into(),
+        title: "LUM-268: Hide archived tags".into(),
+        body: "## What\n\nArchived tags are hidden.\n\n## Why\n\nLUM-268: archived tags were being applied to new posts.\n\n## Testing\n\n- Unit test for the menu's query".into(),
+    };
     let target = crate::sources::pr_tool::Target { branch: Some("lum-268-hide-archived-tags".into()), pr: Some(pr) };
     s.got_git(commits::GitDone::PrBranch { id, result: Ok(target) });
 }
