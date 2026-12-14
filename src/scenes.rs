@@ -769,9 +769,9 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
     scene_agent_chat(s);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
-    // Its run started 11 minutes ago: "Running 11m".
+    // Its run started 42 seconds ago: "Running 42s".
     for l in s.agents.live.sessions.iter_mut() {
-        l.busy = Some((s.now - 11 * 60) * 1000);
+        l.busy = Some((s.now - 42) * 1000);
     }
     let task = |id: &str, child: &str, agent: &str, about: &str, status: ToolStatus| {
         let metadata = serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }});

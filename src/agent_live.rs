@@ -597,12 +597,13 @@ impl State {
         Some((self.now - l.busy? / 1000).max(0))
     }
 
-    /// Each running session's run time in whole minutes, and how long until the first of them
+    /// Each running session's run time as shown, and how long until the first of them
     /// next moves: `poll` redraws then, not on the wall clock's minute.
-    pub(crate) fn run_minutes(&self) -> (Vec<i64>, Option<std::time::Duration>) {
+    pub(crate) fn run_times(&self) -> (Vec<String>, Option<std::time::Duration>) {
         let secs: Vec<i64> = self.agents.live.sessions.iter().filter_map(|l| self.run_secs(&l.id)).collect();
-        let next = secs.iter().map(|t| std::time::Duration::from_secs((60 - t % 60) as u64)).min();
-        (secs.iter().map(|t| t / 60).collect(), next)
+        // Seconds tick under a minute; after that the minute turns.
+        let next = secs.iter().map(|&t| std::time::Duration::from_secs(if t < 60 { 1 } else { (60 - t % 60) as u64 })).min();
+        (secs.into_iter().map(crate::model::run_time).collect(), next)
     }
 }
 
@@ -633,11 +634,12 @@ mod tests {
     }
 
     #[test]
-    fn a_run_time_reads_in_minutes_then_hours() {
+    fn a_run_time_reads_in_seconds_then_minutes_then_hours() {
         use crate::model::run_time;
-        assert_eq!(run_time(59), None, "nothing under a minute");
-        assert_eq!(run_time(11 * 60 + 30).as_deref(), Some("11m"));
-        assert_eq!(run_time(3600 + 5 * 60).as_deref(), Some("1h 05m"));
+        assert_eq!(run_time(0), "0s");
+        assert_eq!(run_time(59), "59s", "seconds under a minute");
+        assert_eq!(run_time(11 * 60 + 30), "11m");
+        assert_eq!(run_time(3600 + 5 * 60), "1h 05m");
     }
 
     #[test]

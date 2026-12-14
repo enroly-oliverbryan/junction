@@ -54,7 +54,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Its state as shown: "Running 11m" once a run has gone a minute (`run_time`).
+    /// Its state as shown: "Running 12s", "Running 11m" while a run goes (`run_time`).
     pub fn state_label(&self) -> String {
         state_label(self.state, self.run_secs)
     }
@@ -62,19 +62,19 @@ impl Session {
 
 /// A state's label with the run time after it, "Running 11m", when it has one.
 pub fn state_label(state: SessionState, run_secs: Option<i64>) -> String {
-    match run_secs.and_then(run_time) {
+    match run_secs.map(run_time) {
         Some(t) => format!("{} {t}", state.label()),
         None => state.label().to_owned(),
     }
 }
 
-/// A run time as shown after "Running": none under a minute, "11m", "1h 05m".
-pub fn run_time(secs: i64) -> Option<String> {
+/// A run time as shown after "Running": "12s" under a minute, then "11m", "1h 05m".
+pub fn run_time(secs: i64) -> String {
     let m = secs / 60;
     match m {
-        0 => None,
-        1..60 => Some(format!("{m}m")),
-        _ => Some(format!("{}h {:02}m", m / 60, m % 60)),
+        0 => format!("{}s", secs.max(0)),
+        1..60 => format!("{m}m"),
+        _ => format!("{}h {:02}m", m / 60, m % 60),
     }
 }
 
