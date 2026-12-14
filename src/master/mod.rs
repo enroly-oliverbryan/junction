@@ -138,9 +138,10 @@ impl State {
     }
 
     /// One of the master's runs, read after it ended (`LiveEvent::MasterRun`): it counts as
-    /// unread when it said something or acted, unless its chat is on show; its tokens go on to
+    /// unread when it said something or acted, unless its chat is on show. A quiet run is
+    /// marked seen in OpenCode, so the circle shows no Finished dot for it. Its tokens go on to
     /// the compaction check.
-    pub(crate) fn master_run(&mut self, session: &str, tokens: Option<u64>, said: bool) {
+    pub(crate) fn master_run(&mut self, session: &str, tokens: Option<u64>, said: bool, idle: Option<i64>) {
         if !self.master_session().is_some_and(|a| a.id == session) {
             return;
         }
@@ -148,6 +149,13 @@ impl State {
         let acted = std::mem::take(&mut self.master.acted);
         if (said || acted) && !shown {
             self.master.unread += 1;
+        }
+        if !said && !acted
+            && let Some(idle) = idle
+            && self.agents.live.viewed.get(session) != Some(&idle)
+        {
+            self.agents.live.viewed.insert(session.to_owned(), idle);
+            self.live(LiveCommand::Viewed { session: session.to_owned(), idle });
         }
         if let Some(tokens) = tokens {
             self.master_tokens(session, tokens);
@@ -435,20 +443,23 @@ mod tests {
         crate::scene_master(&mut s);
         let id = s.master_session().map(|a| a.id.clone()).expect("the scene has a master");
         s.master.unread = 0;
-        let run = |said| LiveEvent::MasterRun { session: id.clone(), tokens: None, said };
-        s.got_live(run(false));
+        let run = |said, idle: i64| LiveEvent::MasterRun { session: id.clone(), tokens: None, said, idle: Some(idle) };
+        s.got_live(run(false, 1));
         assert_eq!(s.master.unread, 0, "NO_REPLY");
-        s.got_live(run(true));
+        assert_eq!(s.agents.live.viewed.get(&id), Some(&1), "a quiet run is marked seen: no Finished dot");
+        s.got_live(run(true, 2));
         assert_eq!(s.master.unread, 1, "it said something");
+        assert_eq!(s.agents.live.viewed.get(&id), Some(&1), "left unseen");
         s.got_live(LiveEvent::MasterActed);
-        s.got_live(run(false));
+        s.got_live(run(false, 3));
         assert_eq!(s.master.unread, 2, "it acted, then said NO_REPLY");
-        s.got_live(run(false));
+        assert_eq!(s.agents.live.viewed.get(&id), Some(&1));
+        s.got_live(run(false, 4));
         assert_eq!(s.master.unread, 2, "the act counted once");
-        s.got_live(LiveEvent::MasterRun { session: "ses_other".into(), tokens: None, said: true });
+        s.got_live(LiveEvent::MasterRun { session: "ses_other".into(), tokens: None, said: true, idle: None });
         assert_eq!(s.master.unread, 2, "not the master's");
         s.open_master();
-        s.got_live(run(true));
+        s.got_live(run(true, 5));
         assert_eq!(s.master.unread, 0, "its chat on show");
     }
 

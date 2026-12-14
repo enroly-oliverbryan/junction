@@ -202,8 +202,9 @@ pub enum LiveEvent {
     /// The master answered compact or fresh (`recommend_reset`).
     ResetRecommended { choice: String, reason: String },
     /// A `LiveCommand::ReadRun`'s answer: the tokens in the session's context, when its messages
-    /// say, and whether the run's turn said something other than `NO_REPLY`.
-    MasterRun { session: String, tokens: Option<u64>, said: bool },
+    /// say, whether the run's turn said something other than `NO_REPLY` (or failed), and when
+    /// the session went idle (Unix ms), for marking a quiet run seen.
+    MasterRun { session: String, tokens: Option<u64>, said: bool, idle: Option<i64> },
     /// The master acted: one of its `message_session`, `start_session` or `stop_session` calls
     /// went through.
     MasterActed,
@@ -701,7 +702,8 @@ impl Runner {
                 let messages = parse_messages(&v);
                 let tokens = crate::master::reset::context_tokens(&messages);
                 let said = crate::master::quiet::said(&messages);
-                (self.emit)(LiveEvent::MasterRun { session, tokens, said });
+                let idle = server.get(&format!("/api/session/{session}")).ok().and_then(|v| parse_session(v.get("data").unwrap_or(&v)).idle.get());
+                (self.emit)(LiveEvent::MasterRun { session, tokens, said, idle });
             }
             Err(e) => crate::log::error(format_args!("reading {session}'s last run: {e}")),
         }

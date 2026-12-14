@@ -75,7 +75,7 @@ pub struct AgentLive {
     /// Requests answered here whose answer the stream hasn't confirmed yet.
     pub answered: HashSet<String>,
     /// The idle time each session was last marked seen at, so it's sent once.
-    viewed: HashMap<String, i64>,
+    pub(crate) viewed: HashMap<String, i64>,
     /// The session view's own state: its disclosures, media, scroll ends and composer.
     pub view: session_view::ViewState,
     /// `session_view::poll` is running: its copy-tick upkeep isn't a copy (`chat.rs`'s
@@ -485,7 +485,7 @@ impl State {
             LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
             LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
-            LiveEvent::MasterRun { session, tokens, said } => self.master_run(&session, tokens, said),
+            LiveEvent::MasterRun { session, tokens, said, idle } => self.master_run(&session, tokens, said, idle),
             LiveEvent::MasterActed => self.master.acted = true,
             LiveEvent::Context { session, key, result } => self.got_context(session, key, result),
             LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),

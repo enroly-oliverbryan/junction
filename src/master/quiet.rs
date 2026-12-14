@@ -2,7 +2,7 @@
 //! alone (`prompt.md`), and the chat shows nothing for that turn. A model can't be relied on to
 //! end a turn without text, so it says the marker and Junction hides the turn.
 
-use opencode_kit::model::{Message, Part, Transcript};
+use opencode_kit::model::{Message, Notice, NoticeKind, Part, Transcript};
 
 /// The whole of a reply that says nothing.
 pub const MARKER: &str = "NO_REPLY";
@@ -33,12 +33,16 @@ pub fn hide(t: &mut Transcript) {
 }
 
 /// Whether the newest turn among `messages` (oldest first) said something: its steps end in
-/// text that isn't the marker. A turn with no text (or no turn yet) said nothing.
+/// text that isn't the marker, or one failed. A turn with no text (or no turn yet) said
+/// nothing. The idle notice OpenCode puts after a turn is passed over.
 pub fn said(messages: &[Message]) -> bool {
+    let end = messages.iter().rposition(|m| !matches!(m, Message::Notice(Notice { kind: NoticeKind::Idle, .. }))).map_or(0, |i| i + 1);
+    let messages = &messages[..end];
     let start = messages.iter().rposition(|m| !matches!(m, Message::Assistant(_))).map_or(0, |i| i + 1);
     let steps = &messages[start..];
+    let failed = steps.iter().any(|m| matches!(m, Message::Assistant(a) if a.error().is_some()));
     let text = steps.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank()))));
-    text && !quiet(steps)
+    failed || (text && !quiet(steps))
 }
 
 /// Whether a turn's assistant steps end in the marker, or in text still streaming towards it.
@@ -61,7 +65,7 @@ fn quiet(steps: &[Message]) -> bool {
 mod tests {
     use super::*;
     use crate::sources::opencode_live::transcript;
-    use opencode_kit::model::{Assistant, Notice, NoticeKind};
+    use opencode_kit::model::Assistant;
 
     fn notice(id: &str) -> Message {
         Message::Notice(Notice { id: id.into(), kind: NoticeKind::Text("digest".into()) })
@@ -107,7 +111,11 @@ mod tests {
         assert!(said(&[notice("d1"), reply("r0", true, vec![reasoning()]), spoke.clone()]));
         assert!(!said(&[notice("d1"), spoke.clone(), notice("d2"), reply("r2", true, vec![text("NO_REPLY")])]), "the newest turn was quiet");
         assert!(!said(&[notice("d1"), reply("r1", true, vec![reasoning()])]), "no text");
-        assert!(!said(&[spoke, notice("d2")]), "no reply yet");
+        assert!(!said(&[spoke.clone(), notice("d2")]), "no reply yet");
+        // OpenCode 2.5 ends each turn with an idle notice.
+        let idle = |id: &str| Message::Notice(Notice { id: id.into(), kind: NoticeKind::Idle });
+        assert!(said(&[notice("d1"), spoke, idle("i1")]));
+        assert!(!said(&[notice("d1"), reply("r1", true, vec![text("NO_REPLY")]), idle("i1")]));
     }
 
     #[test]

@@ -341,15 +341,15 @@ mod tests {
         s.got_live(ended);
         assert!(sent(&mut rx).iter().any(|c| matches!(c, Command::Live(LiveCommand::ReadRun(x)) if *x == id)));
 
-        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(120_000), said: false });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(120_000), said: false, idle: None });
         assert_eq!(s.master.tokens, Some(120_000));
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "under the threshold");
 
-        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(412_000), said: false });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(412_000), said: false, idle: None });
         let asks: Vec<_> = sent(&mut rx).iter().filter_map(synthetic_kind).collect();
         assert_eq!(asks, [(id.clone(), "reset-ask".to_owned())]);
         assert!(s.master.asked_at.is_some());
-        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(430_000), said: false });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(430_000), said: false, idle: None });
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "not again while outstanding");
 
         // An ask that didn't go is asked again next time.
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(s.master.outbox.len(), 1);
         assert!(s.master.outbox.sending().is_none(), "not sent to the old one");
         s.got_live(LiveEvent::ResetRecommended { choice: "fresh".into(), reason: "again".into() });
-        s.got_live(LiveEvent::MasterRun { session: old.clone(), tokens: Some(900_000), said: false });
+        s.got_live(LiveEvent::MasterRun { session: old.clone(), tokens: Some(900_000), said: false, idle: None });
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "no ask while it's under way");
         s.master.reset = None;
 
