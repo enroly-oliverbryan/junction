@@ -193,25 +193,32 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let sessions = s.board_sessions();
     let columns = board(&s.tickets, &s.prs, &sessions, s.settings.show_others, &s.settings.columns);
     let on_board = on_board(&columns);
+    let mut layer = Vec::new();
+    let widget = widget(s, &sessions, &on_board, &k, &mut layer);
+    // Where the widget floats, the board ends above it, so nothing on the board is under it.
+    let room = if widget.is_some() && s.widget_h > 0.0 { s.widget_h + WIDGET_GAP } else { 0.0 };
+    let n = columns.len();
     let board = match s.settings.board {
         BoardLayout::Columns => columns
             .into_iter()
+            .enumerate()
             // Scrolls sideways when zoomed in (or narrow) past the columns' minimum width.
-            .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (col_, cards)| {
-                r.child(column(s, col_, &cards, &k))
+            .fold(row().key("board").w_full().h_full().gap(12.0).padding(16.0).scroll_x(), |r, (i, (col_, cards))| {
+                let room = if under_widget(s.board_w, i, n) { room } else { 0.0 };
+                r.child(column(s, col_, &cards, room, &k))
             }),
         BoardLayout::List => {
             let mut list = col().key("board").w_full().h_full().gap(14.0).padding(16.0).scroll(ScrollSpec { stick_bottom: false });
             if first_sync(s) {
                 list = list.child(loading("Loading", &k));
             }
-            columns.into_iter().fold(list, |l, (col_, cards)| l.child(list_section(s, col_, &cards, &k)))
+            let list = columns.into_iter().fold(list, |l, (col_, cards)| l.child(list_section(s, col_, &cards, &k)));
+            col().w_full().h_full().pb(room).child(list)
         }
     };
-    let mut layer = Vec::new();
-    // The widget floats over the board's bottom-left corner; the board scrolls under it.
-    let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().child(board);
-    if let Some(w) = widget(s, &sessions, &on_board, &k, &mut layer) {
+    // The widget floats over the board's bottom-left corner.
+    let mut area = el().key("board-area").w(0.0).grow(1.0).shrink().h_full().on_layout(|s: &mut State, r| s.board_w = r[2]).child(board);
+    if let Some(w) = widget {
         area = area.child(w.pin(Some(16.0), None, None, Some(16.0)));
     }
     let main = row().w_full().h_full().fill(c.bg_base).child(area);
@@ -258,6 +265,21 @@ fn borderless(k: &Kit) -> Kit {
 }
 
 const WIDGET_WIDTH: f32 = 260.0;
+/// Between the widget and the board ending above it.
+const WIDGET_GAP: f32 = 12.0;
+
+/// Whether column `i` of `n` is under the widget, on a board `w` wide (0: not laid out yet,
+/// taken as the first column only). The columns share the width past the board's padding and
+/// their gaps, as `view` lays them out, down to `COLUMN_MIN`.
+fn under_widget(w: f32, i: usize, n: usize) -> bool {
+    let (pad, gap) = (16.0, 12.0);
+    let col_w = ((w - 2.0 * pad - gap * (n.max(1) - 1) as f32) / n.max(1) as f32).max(COLUMN_MIN);
+    if w <= 0.0 {
+        return i == 0;
+    }
+    // Its left edge, from the board's, against the widget's right edge (both 16 in).
+    i as f32 * (col_w + gap) < WIDGET_WIDTH
+}
 
 /// The card floating over the board's bottom-left corner: standalone sessions (with standalone
 /// starts under way or failed), after any ticket's session whose ticket has no card
@@ -281,7 +303,8 @@ fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: 
         .gap(10.0)
         .radius(k.radius.lg)
         .fill(c.layer_01)
-        .border(1.0, c.border_muted);
+        .border(1.0, c.border_muted)
+        .on_layout(|s: &mut State, r| s.widget_h = r[3]);
     if any_sessions {
         card = card.child(sessions_section(s, &linked, &standalone, &starting, failed, k, layer));
     }
@@ -776,7 +799,8 @@ fn layout_icon(l: BoardLayout) -> &'static Icon {
     }
 }
 
-fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
+/// A status column, ending `room` above the board's bottom (the widget's, `under_widget`).
+fn column(s: &State, col_: Column, cards: &[Card], room: f32, k: &Kit) -> El {
     let c = &k.c;
     let header = row()
         .w_full()
@@ -795,7 +819,7 @@ fn column(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
         let selected = s.shows_selected(&card.ticket.key);
         list = list.child(ticket_card(card, selected, s.settings.show_others, k));
     }
-    col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().gap(10.0).child(header).child(list)
+    col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().pb(room).gap(10.0).child(header).child(list)
 }
 
 fn empty_text(col_: Column) -> &'static str {
@@ -1431,4 +1455,21 @@ pub fn pr_fixtures() -> Vec<PullRequest> {
         PullRequest { approvals: 1, ..p(8777, "Run migrations in release phases", Ci::Passing, Review::Required) },
         draft,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_columns_under_the_widget_are_the_ones_it_reaches() {
+        // Wide: the first column alone (16 in, 370 wide, against the widget's 260).
+        assert!(under_widget(1950.0, 0, 5));
+        assert!(!under_widget(1950.0, 1, 5));
+        // Beside the side pane: two columns, 174 wide.
+        assert!(under_widget(952.0, 1, 5));
+        assert!(!under_widget(952.0, 2, 5));
+        // Not laid out yet: the first.
+        assert!(under_widget(0.0, 0, 5) && !under_widget(0.0, 1, 5));
+    }
 }

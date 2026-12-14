@@ -89,6 +89,10 @@ pub struct State {
     /// Meetings whose countdown card was dismissed, by event id: no card and no bells for them.
     /// Kept for the run.
     pub dismissed_meetings: std::collections::HashSet<String>,
+    /// The board's width and the widget's height, as last laid out: the board ends above the
+    /// widget where it would be under it (`view::under_widget`).
+    pub board_w: f32,
+    pub widget_h: f32,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -352,6 +356,8 @@ fn init() -> State {
         chime: chime::Chime::default(),
         bells: sounds::Bells::default(),
         dismissed_meetings: Default::default(),
+        board_w: 0.0,
+        widget_h: 0.0,
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
