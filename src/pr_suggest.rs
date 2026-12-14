@@ -211,8 +211,11 @@ impl State {
                     let title = prs.form.as_ref().filter(|f| f.id == id).map(|f| f.title.text.trim().to_owned());
                     let title = title.or_else(|| prs.list.iter().find(|p| p.id == id).map(|p| p.title.clone())).unwrap_or_default();
                     let url = opened.url;
+                    let text = opened_note(update, &url, &title, opened.note.as_deref());
+                    let description = format!("{} pull request: {title}", if update { "Updated" } else { "Opened" });
                     prs.opened.insert(session.clone(), OpenedPr { title, url: url.clone(), update, note: opened.note, at: Instant::now() });
                     self.settle_pr(id, PrState::Opened(url));
+                    self.tell_agent(&session, "pr-opened", description, text);
                     // The push moved the branch, and the board's pull requests have a new one.
                     self.check_commits(&session);
                     self.send(Command::Sync);
@@ -228,6 +231,13 @@ impl State {
             _ => {}
         }
     }
+}
+
+/// What the agent hears once its suggestion is opened or its update made (`State::tell_agent`).
+fn opened_note(update: bool, url: &str, title: &str, note: Option<&str>) -> String {
+    let did = if update { format!("updated pull request {url} as you suggested") } else { format!("pushed the branch and opened your pull request suggestion as {url}") };
+    let note = note.map(|n| format!("\n\nNot everything went as asked: {n}")).unwrap_or_default();
+    format!("The user {did}, titled \"{title}\".{note}")
 }
 
 /// Whether a timeline tool call is `suggest_pr`, as code mode or OpenCode names it.
@@ -544,6 +554,14 @@ mod tests {
         s.agents.prs.opened.get_mut("ses_2").unwrap().at = Instant::now() - crate::commits::LAST_FOR;
         assert!(!crate::commits::expire(&mut s, &mut rune::Tx::default()));
         assert!(s.agents.prs.opened.get("ses_2").is_some_and(|o| o.update && o.note.is_some()));
+    }
+
+    #[test]
+    fn the_agent_hears_its_pull_request_opened_or_updated() {
+        let opened = opened_note(false, "https://x/pull/12", "Copy button", None);
+        assert_eq!(opened, "The user pushed the branch and opened your pull request suggestion as https://x/pull/12, titled \"Copy button\".");
+        let updated = opened_note(true, "https://x/pull/9", "Audit log", Some("GitHub kept the base"));
+        assert!(updated.starts_with("The user updated pull request https://x/pull/9 as you suggested") && updated.ends_with("Not everything went as asked: GitHub kept the base"));
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub struct Commits {
     /// How many commits a push of each session's folder would send, as last read
     /// (`git::unpushed`), or why it couldn't be read. Push is off at 0; unread or unreadable, on.
     pub unpushed: HashMap<String, Result<usize, String>>,
+    /// The ids of notes on their way to agents (`tell_agent`), for their outcomes.
+    pub told: HashSet<String>,
 }
 
 pub struct CommitForm {
@@ -197,6 +199,29 @@ impl State {
         self.send(Command::Git(job));
     }
 
+    /// Tells the session's agent what the user did with its suggestion, so it knows the
+    /// repository's state: a synthetic message, read by its model as `text` and shown in the chat
+    /// as `description`. It doesn't wake the agent: it steers into a running turn, else goes with
+    /// the next prompt. The outcome comes back as `LiveEvent::SyntheticSent` (`told`).
+    pub(crate) fn tell_agent(&mut self, session: &str, kind: &str, description: String, text: String) {
+        let id = opencode_kit::client::message_id();
+        self.agents.commits.told.insert(id.clone());
+        let metadata = serde_json::json!({ "source": "junction", "kind": kind });
+        self.live(crate::sources::opencode_live::LiveCommand::Synthetic { session: session.to_owned(), id, text, description, metadata, resume: false, timeline: None });
+    }
+
+    /// A `tell_agent` note's outcome: whether `id` was one. A failed one is logged; the agent
+    /// still has `session_context` and `retract_suggestion` to find out.
+    pub(crate) fn told(&mut self, id: &str, result: &Result<(), String>) -> bool {
+        if !self.agents.commits.told.remove(id) {
+            return false;
+        }
+        if let Err(e) = result {
+            crate::log::error(format_args!("telling an agent about its suggestion ({id}): {e}"));
+        }
+        true
+    }
+
     pub fn dismiss_commit(&mut self, id: i64) {
         self.settle_commit(id, CommitState::Dismissed);
     }
@@ -317,10 +342,22 @@ impl State {
                         return self.persist(|db| db.settle_commit(id, &CommitState::Committed(sha)));
                     };
                     let session = c.session.clone();
-                    let subject = commits.form.as_ref().filter(|f| f.id == id).map_or(c.message.as_str(), |f| f.message.text.as_str());
-                    let subject = self::subject(subject).to_owned();
-                    commits.last.insert(session.clone(), (sha.clone(), subject, Instant::now()));
-                    self.settle_commit(id, CommitState::Committed(sha));
+                    let form = commits.form.as_ref().filter(|f| f.id == id);
+                    let message = form.map_or(c.message.as_str(), |f| f.message.text.as_str()).trim().to_owned();
+                    let branch = form.and_then(|f| match &f.branch {
+                        Some(Ok(Some(b))) => Some(b.clone()),
+                        Some(Ok(None)) => Some(f.new_branch.text.trim().to_owned()),
+                        _ => None,
+                    });
+                    let subject = self::subject(&message).to_owned();
+                    commits.last.insert(session.clone(), (sha.clone(), subject.clone(), Instant::now()));
+                    self.settle_commit(id, CommitState::Committed(sha.clone()));
+                    let on = branch.map(|b| format!(" on `{b}`")).unwrap_or_default();
+                    let text = format!(
+                        "The user committed your commit suggestion {id} as {sha}{on}, with this message:\n\n{message}\n\n\
+                         Those changes are in git now: don't suggest them again."
+                    );
+                    self.tell_agent(&session, "committed", format!("Committed {sha}: {subject}"), text);
                     // Its siblings may have shared a file.
                     self.check_commits(&session);
                 }
@@ -658,6 +695,33 @@ mod tests {
         s.agents.commits.last.get_mut("ses_2").unwrap().2 = Instant::now() - LAST_FOR;
         assert!(expire(&mut s, &mut tx), "gone after LAST_FOR");
         assert!(s.agents.commits.last.is_empty());
+    }
+
+    #[test]
+    fn a_commit_is_told_to_its_agent_without_waking_it() {
+        use crate::sources::opencode_live::{LiveCommand, LiveEvent};
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        s.link = Some(crate::sync::Link { commands, events: std::sync::mpsc::channel().1 });
+        s.got_commit(suggestion("/w"));
+        let id = s.commits_for("ses_2").next().unwrap().id;
+        s.open_commit(id);
+        s.got_git(GitDone::Branch { id, result: Ok(None) });
+        s.agents.commits.form.as_mut().unwrap().message = TextEdit::new("Hide archived tags (edited)");
+        s.got_git(GitDone::Committed { id, result: Ok("1a2b3c4".into()) });
+        let told = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|c| match c {
+            Command::Live(LiveCommand::Synthetic { session, id, text, description, metadata, resume, .. }) => Some((session, id, text, description, metadata, resume)),
+            _ => None,
+        });
+        let (session, msg, text, description, metadata, resume) = told.expect("a note to the agent");
+        assert_eq!((session.as_str(), metadata["kind"].as_str(), resume), ("ses_2", Some("committed"), false));
+        assert_eq!(description, "Committed 1a2b3c4: Hide archived tags (edited)");
+        assert!(text.contains(&format!("suggestion {id} as 1a2b3c4 on `LUM-268`")) && text.contains("Hide archived tags (edited)"), "{text}");
+        let unread = s.master.unread;
+        s.got_live(LiveEvent::SyntheticSent { id: msg, result: Ok(()) });
+        assert!(s.agents.commits.told.is_empty());
+        assert_eq!(s.master.unread, unread, "not the master's digest");
     }
 
     #[test]

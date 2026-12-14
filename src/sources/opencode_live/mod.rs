@@ -130,7 +130,8 @@ pub enum LiveCommand {
     /// `LiveEvent::Background`.
     Background(SubagentRequest),
     /// A synthetic message into `session` (`POST /api/session/{id}/synthetic`): shown in its
-    /// chat as `description`, read by its model as `text`; `resume` wakes it. `id` is a message
+    /// chat as `description`, read by its model as `text`; `resume` wakes it. Without `resume`
+    /// it steers: into a running turn, else with the next prompt (`synthetic_body`). `id` is a message
     /// id chosen beforehand, so sending it again returns the first copy. Answered as
     /// `LiveEvent::SyntheticSent`; once it's delivered, `timeline` goes in the master's.
     Synthetic { session: String, id: String, text: String, description: String, metadata: Value, resume: bool, timeline: Option<crate::master::timeline::Entry> },
@@ -825,7 +826,7 @@ impl Runner {
                 (session, r.and(cancelled))
             }
             LiveCommand::Synthetic { session, id, text, description, metadata, resume, timeline } => {
-                let body = serde_json::json!({ "id": id, "text": text, "description": description, "metadata": metadata, "resume": resume });
+                let body = synthetic_body(&id, &text, &description, metadata, resume);
                 let result = server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)).map(|_| ()).map_err(|e| e.to_string());
                 if result.is_ok()
                     && let Some(entry) = &timeline
@@ -901,6 +902,17 @@ fn read_root(server: &Server, root: &str) -> RootRead {
     RootRead { root: root.to_owned(), info, family, pending, complete }
 }
 
+/// A `LiveCommand::Synthetic`'s body. One that doesn't resume steers, as the briefing does
+/// (`commit_tool::briefing_body`): into a running turn, else promoted with the next prompt, so
+/// the model reads it then rather than after that prompt's run.
+fn synthetic_body(id: &str, text: &str, description: &str, metadata: Value, resume: bool) -> Value {
+    let mut body = serde_json::json!({ "id": id, "text": text, "description": description, "metadata": metadata, "resume": resume });
+    if !resume {
+        body["delivery"] = "steer".into();
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -910,6 +922,14 @@ mod tests {
 
     use super::suggest::suggestion;
     use super::*;
+
+    #[test]
+    fn a_synthetic_that_doesnt_resume_steers() {
+        let quiet = synthetic_body("msg_1", "t", "d", json!({}), false);
+        assert_eq!((quiet["resume"].as_bool(), quiet["delivery"].as_str()), (Some(false), Some("steer")));
+        let waking = synthetic_body("msg_2", "t", "d", json!({}), true);
+        assert_eq!((waking["resume"].as_bool(), waking.get("delivery")), (Some(true), None), "the server's default, as the master's digests had");
+    }
 
     fn live() -> Live {
         let mut l = Live::default();
