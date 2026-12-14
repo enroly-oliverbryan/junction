@@ -48,6 +48,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
                 ("Next prompt", Chat(Bind::MessageNext)),
                 ("Jump to message", Chat(Bind::JumpToMessage)),
                 ("Back from a subagent to its session", Caps(&["Esc"])),
+                ("Quote the selection without a comment", Caps(&["⌥", "Quote"])),
                 ("Choose a model", View(ViewBind::Model)),
                 ("Cycle the effort", View(ViewBind::Variant)),
             ],
@@ -60,6 +61,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
                 ("Mention a file, skill, agent or session", Caps(&["@"])),
                 ("Run a command", Caps(&["/"])),
                 ("Take the suggested prompt", Chords(&["tab"])),
+                ("Send a quote alone, from its comment", Chords(&["mod+enter"])),
             ],
         ),
     ]

@@ -143,6 +143,11 @@ pub struct AgentLive {
     pub pickers: session_view::pickers::Pickers,
     /// Whether OpenCode's own model prefs were read into `pickers` (once).
     pub prefs_loaded: bool,
+    /// Transcript quotes waiting in the composer, the Quote button and the comment editor
+    /// (`quotes.rs`).
+    pub quotes: opencode_feature_annotations::Quotes,
+    /// The quotes other sessions' composers held when the chat left them.
+    pub parked_quotes: HashMap<String, Vec<opencode_kit::model::PromptComment>>,
 }
 
 /// A sent prompt's draft, under the message id it went as.
@@ -151,6 +156,7 @@ pub struct Unsent {
     pub text: String,
     pub files: Vec<opencode_kit::model::Attachment>,
     pub paths: Vec<opencode_kit::client::PathAttachment>,
+    pub comments: Vec<opencode_kit::model::PromptComment>,
 }
 
 impl Default for AgentLive {
@@ -204,6 +210,8 @@ impl Default for AgentLive {
             unsent: None,
             pickers: Default::default(),
             prefs_loaded: false,
+            quotes: Default::default(),
+            parked_quotes: HashMap::new(),
         }
     }
 }
@@ -418,6 +426,7 @@ impl State {
         if want != self.agents.live.focused {
             if let Some(old) = self.agents.live.focused.clone() {
                 crate::history::leaving(self, &old);
+                self.park_quotes(&old);
             }
             let live = &mut self.agents.live;
             live.focused = want.clone();
@@ -432,6 +441,7 @@ impl State {
                 self.master_shown(&id);
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
+                self.unpark_quotes(&id);
                 self.check_commits(&id);
             }
         }
@@ -626,12 +636,16 @@ impl State {
                     && live.composer.text.is_empty()
                     && live.files.is_empty()
                     && live.paths.is_empty()
+                    && !live.quotes.any()
                 {
                     let focused = live.composer.focused;
                     live.composer = TextEdit::new(&u.text);
                     live.composer.focused = focused;
                     live.files = u.files;
                     live.paths = u.paths;
+                    for c in u.comments {
+                        live.quotes.push(c);
+                    }
                 }
                 live.errors.retain(|(s, _)| *s != session);
                 live.errors.push((session, format!("Your message didn't send: {error}")));

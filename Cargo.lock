@@ -2131,6 +2131,7 @@ dependencies = [
  "oauth2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "opencode-feature-annotations",
  "opencode-feature-composer-input",
  "opencode-feature-find",
  "opencode-feature-history",
@@ -2972,6 +2973,41 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opencode-code-view"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=2f3114d433a17e55a5221431f8d2b3cc1d746713#2f3114d433a17e55a5221431f8d2b3cc1d746713"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "serde_json",
+]
+
+[[package]]
+name = "opencode-feature-annotations"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=2f3114d433a17e55a5221431f8d2b3cc1d746713#2f3114d433a17e55a5221431f8d2b3cc1d746713"
+dependencies = [
+ "opencode-code-view",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-runtime",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-knobs",
+ "rune-theme-opencode",
+ "serde_json",
+ "session-view",
+]
 
 [[package]]
 name = "opencode-feature-composer-input"

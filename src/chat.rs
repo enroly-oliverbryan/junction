@@ -313,6 +313,10 @@ impl TimelineHost for State {
     fn user_status_version(&self, id: &str) -> u64 {
         crate::reactions::version(self, id)
     }
+    /// A settled selection offers its Quote button (`quotes.rs`).
+    fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
+        opencode_feature_annotations::quote::selection_changed(s, change, tx);
+    }
 }
 
 impl ComposerHost for State {
@@ -349,6 +353,8 @@ impl ComposerHost for State {
         self.agents.live.pickers.composer_hovered = hovered;
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // Typing leaves the timeline's selection, and its Quote button, behind.
+        opencode_feature_annotations::quote::typed(self, tx);
         self.menus_input(tx);
     }
     fn composer_active_option(&self) -> Option<String> {
@@ -359,7 +365,8 @@ impl ComposerHost for State {
     }
     /// A reply goes to the session now: while it runs, the server steers the run with it.
     /// Attached files go with it: inline ones in the prompt, by-path ones as `Attached file:`
-    /// lines the server reads, as OpenCode Desktop sends them.
+    /// lines the server reads, as OpenCode Desktop sends them. So do the quotes waiting in it:
+    /// as lines in the text and as the prompt's comments, which its bubble shows (`quotes.rs`).
     fn composer_send(&mut self, tx: &mut Tx) {
         // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
         // as the command and its arguments (`composer.rs`).
@@ -372,14 +379,20 @@ impl ComposerHost for State {
         // A model or effort picked for the session goes with it, switching the session first.
         let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
         // A staged revert is committed by the send: the messages it hid go first (`history.rs`).
+        // A command takes no quotes either: they wait for the next prompt.
+        let quotes = if command.is_none() { self.agents.live.quotes.quotes() } else { Vec::new() };
         let live = &self.agents.live;
-        let sending = live.focused.clone().filter(|_| !wire.text.is_empty() || !live.files.is_empty() || !live.paths.is_empty());
+        let empty = wire.text.is_empty() && live.files.is_empty() && live.paths.is_empty() && quotes.is_empty();
+        let sending = live.focused.clone().filter(|_| !empty);
         let from_revert = sending.is_some_and(|session| crate::history::commit_revert(self, &session));
         let live = &mut self.agents.live;
         let text = wire.display.trim().to_owned();
         let Some(session) = live.focused.clone() else { return };
-        if wire.text.is_empty() && live.files.is_empty() && live.paths.is_empty() {
+        if empty {
             return;
+        }
+        if command.is_none() {
+            live.quotes.take();
         }
         let files = std::mem::take(&mut live.files);
         // A command takes no path attachments: they wait for the next prompt.
@@ -392,6 +405,9 @@ impl ComposerHost for State {
         }
         if !paths.is_empty() {
             opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
+        }
+        if !quotes.is_empty() {
+            opencode_kit::quote::set_user_comments(&id, quotes.clone());
         }
         opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
         // A session started with nothing typed gets Junction's briefing with its first prompt.
@@ -409,6 +425,7 @@ impl ComposerHost for State {
             text: live.composer.text.clone(),
             files: files.clone(),
             paths: paths.clone(),
+            comments: quotes.clone(),
         });
         let focused = live.composer.focused;
         live.composer = TextEdit::new("");
@@ -416,7 +433,7 @@ impl ComposerHost for State {
         let briefing = first.then_some(dir);
         let body = match &command {
             Some((_, args)) => args.clone(),
-            None => attach::path_lines(&wire.text, &paths),
+            None => opencode_kit::quote::model_text(&attach::path_lines(&wire.text, &paths), &quotes),
         };
         let prompt = Prompt {
             id: Some(id.clone()),
@@ -427,6 +444,7 @@ impl ComposerHost for State {
             skills: wire.skills,
             attachments: paths,
             command: command.map(|(name, _)| name),
+            comments: quotes,
             agent,
             model,
             ..Prompt::default()
@@ -438,7 +456,10 @@ impl ComposerHost for State {
         tx.instant();
     }
     fn composer_has_extra_payload(&self) -> bool {
-        !self.agents.live.files.is_empty() || !self.agents.live.paths.is_empty()
+        !self.agents.live.files.is_empty() || !self.agents.live.paths.is_empty() || self.agents.live.quotes.any()
+    }
+    fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
+        crate::quotes::chips(self, p)
     }
     fn composer_attachments(&self) -> &[Attachment] {
         &self.agents.live.files
@@ -678,6 +699,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
         changed |= crate::subagents::poll(s, tx);
+        changed |= opencode_feature_annotations::quote::poll(s, now, tx);
         s.agents.live.view_polling = true;
         changed |= session_view::poll(s, now, tx);
         s.agents.live.view_polling = false;
@@ -697,6 +719,10 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         session_view::diagram::close(s, tx);
         return true;
     }
+    // The Quote button hides for its selection.
+    if crate::quotes::escape(s, ev, tx) {
+        return true;
+    }
     // The running list shuts, then a subagent's page goes back to its parent's.
     crate::subagents::escape(s, ev, tx)
 }
@@ -713,6 +739,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     layer.extend(crate::subagents::overlays(s, &p));
     layer.extend(crate::history::overlays(s, &p, cx));
     layer.extend(crate::pickers::overlays(s, &p));
+    layer.extend(crate::quotes::overlays(s, &p, cx));
     layer
 }
 

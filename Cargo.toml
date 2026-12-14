@@ -46,6 +46,8 @@ opencode-feature-find = { git = "https://github.com/anomalyco/opencode-rune", re
 opencode-feature-history = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
 opencode-feature-subagents = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
 opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+# Quoting the transcript into the composer with a comment (annotations).
+opencode-feature-annotations = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
 opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
 session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }

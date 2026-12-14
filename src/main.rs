@@ -19,6 +19,7 @@ mod model;
 mod notifications;
 mod pickers;
 mod pr_suggest;
+mod quotes;
 mod reactions;
 mod scenes;
 mod settings;
@@ -419,6 +420,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     s.agents.live.view.setup(wake.clone(), !live());
     s.agents.live.menus.set_waker(wake.clone());
     s.agents.live.find.set_waker(wake.clone());
+    s.agents.live.quotes.set_waker(wake.clone());
     s.agents.live.waker = Some(wake.clone());
     if !live() {
         return;

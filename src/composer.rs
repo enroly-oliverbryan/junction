@@ -38,13 +38,13 @@ impl Menus {
 }
 
 impl State {
-    fn focused_directory(&self) -> String {
+    pub(crate) fn focused_directory(&self) -> String {
         let Some(id) = self.agents.live.focused.as_deref() else { return String::new() };
         self.agents.sessions.iter().find(|a| a.id == id).map(|a| a.directory.clone()).unwrap_or_default()
     }
 
     /// The service as a client, for the menus' searches: none while OpenCode is off or not live.
-    fn menus_server(&self) -> Option<Server> {
+    pub(crate) fn menus_server(&self) -> Option<Server> {
         self.agents.live.menus.server.as_ref().map(|(_, s)| s.clone())
     }
 
