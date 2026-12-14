@@ -58,6 +58,11 @@ pub struct Settings {
     /// Agents react to my prompts with emoji (`react_tool`, shown by `reactions.rs`). Off, the
     /// `react` tool isn't served, briefings don't mention it and reactions aren't shown.
     pub reactions: bool,
+    /// Approve sessions' permissions without asking (`auto_accept.rs`): the default for a
+    /// checkout without its own choice.
+    pub auto_accept: bool,
+    /// Checkouts' own auto-accept choices (⇧⌘A in one of their sessions), by checkout name.
+    pub auto_accept_checkouts: BTreeMap<String, bool>,
     /// Which OpenCode events post a system notification while Junction isn't focused.
     pub notify: opencode_feature_notifications::Kinds,
     /// Which groups of sound effects play, and how loud (`sounds.rs`).
@@ -178,6 +183,8 @@ impl Default for Settings {
             wrap_diff: false,
             prompt_suggestions: true,
             reactions: true,
+            auto_accept: false,
+            auto_accept_checkouts: BTreeMap::new(),
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             sounds: crate::sounds::Sounds::default(),

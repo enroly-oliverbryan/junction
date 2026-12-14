@@ -342,7 +342,8 @@ impl ComposerHost for State {
             return true;
         }
         // The pickers' shortcuts: ⌘' opens the model's list, ⇧⌘D cycles the effort.
-        self.menus_key(ev, tx) || self.suggestion_key(ev) || crate::pickers::key(self, ev, tx)
+        // ↑ and ↓ then recall sent prompts.
+        self.menus_key(ev, tx) || self.suggestion_key(ev) || crate::pickers::key(self, ev, tx) || self.history_key(ev, tx)
     }
     /// The attach button, then the model and effort pickers (`pickers.rs`).
     fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
@@ -420,6 +421,10 @@ impl ComposerHost for State {
         }
         // The suggestion was for the run this reply follows.
         live.suggestions.remove(&session);
+        // ↑ in the empty composer recalls it.
+        if !live.composer.text.trim().is_empty() {
+            live.menus.prompts.add(session_view::composer::history::Entry::of(&live.composer), false);
+        }
         live.unsent = Some(crate::agent_live::Unsent {
             id: id.clone(),
             text: live.composer.text.clone(),
@@ -515,6 +520,10 @@ impl DockHost for State {
     /// page takes its own and those below it (`subagents::pending`).
     fn dock_pending(&self, id: &str) -> Vec<Pending> {
         crate::subagents::pending(self, id)
+    }
+    /// A permission auto-accept answers shows no card.
+    fn dock_auto_accept(&self, session: &str) -> bool {
+        self.auto_accepts(session)
     }
     fn dock_parent(&self, _id: &str) -> Option<String> {
         None
@@ -700,6 +709,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::history::poll(s, tx);
         changed |= crate::subagents::poll(s, tx);
         changed |= opencode_feature_annotations::quote::poll(s, now, tx);
+        changed |= crate::dropzone::poll(s, tx);
         s.agents.live.view_polling = true;
         changed |= session_view::poll(s, now, tx);
         s.agents.live.view_polling = false;
@@ -936,12 +946,15 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
     let commits = crate::commits::tray(s, k, id, layer);
     // Plan limits, over the composer's context indicator.
     crate::usage::popover(s, k, layer);
-    pane.child(head)
+    let pane = pane
+        .child(head)
         .child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline))
         .children(commits)
         .children(revert)
         .children(pills)
-        .child(session_view::composer::dock(s, p))
+        .child(session_view::composer::dock(s, p));
+    // Files dropped on it attach to the composer.
+    crate::dropzone::target(s, p, pane)
 }
 
 #[cfg(test)]

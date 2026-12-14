@@ -2142,6 +2142,7 @@ dependencies = [
  "opencode-feature-timeline-extras",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-platform",
  "opencode-ui",
  "reqwest",
  "resvg 0.45.1",

@@ -34,15 +34,38 @@ pub fn marked_unread(db: &crate::store::Store) -> HashSet<String> {
 /// unseen. Nothing while it runs or waits on me.
 pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     use opencode_ui::popup::{self, Item, Menu};
-    let item = match s.session_state(id) {
-        Some(SessionState::Idle) => Item::new("unread", "Mark as Unread"),
-        Some(SessionState::Finished | SessionState::Failed) => Item::new("read", "Mark as Read"),
-        _ => return,
+    let Some(a) = s.agents.sessions.iter().find(|a| a.id == id) else { return };
+    let master = a.is_master();
+    let mut menu = Menu::new("Session");
+    let read = match s.session_state(id) {
+        Some(SessionState::Idle) => Some(Item::new("unread", "Mark as Unread")),
+        Some(SessionState::Finished | SessionState::Failed) => Some(Item::new("read", "Mark as Read")),
+        _ => None,
     };
+    if let Some(item) = read {
+        menu = menu.item(item).separator();
+    }
+    // The master is "Master": no rename.
+    if !master {
+        let generating = s.agents.live.generating.contains(id);
+        menu = menu
+            .item(Item::new("rename", "Rename"))
+            .item(Item::new("generate", if generating { "Generating Title…" } else { "Regenerate Title" }).enabled(!generating))
+            .separator();
+    }
+    menu = menu.item(Item::new("copy-id", "Copy Session ID")).item(Item::new("copy-title", "Copy Title")).item(Item::new("export", "Export…"));
     let id = id.to_owned();
-    popup::open(s, Menu::new("Session").item(item), at, tx, move |s: &mut State, picked: Option<&str>, _: &mut rune::Tx| match picked {
+    popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
         Some("unread") => s.set_marked_unread(&id, true),
         Some("read") => s.mark_read(&id),
+        Some("rename") => {
+            s.open_chat(&id);
+            s.start_rename(&id);
+        }
+        Some("generate") => s.generate_title(&id),
+        Some("copy-id") => s.copy_session(&id, false, tx),
+        Some("copy-title") => s.copy_session(&id, true, tx),
+        Some("export") => s.export_session(&id, tx),
         _ => {}
     });
 }
@@ -148,6 +171,12 @@ pub struct AgentLive {
     pub quotes: opencode_feature_annotations::Quotes,
     /// The quotes other sessions' composers held when the chat left them.
     pub parked_quotes: HashMap<String, Vec<opencode_kit::model::PromptComment>>,
+    /// Every session's waiting requests in one list, for auto-accept (`auto_accept.rs`).
+    pub pending: Vec<Pending>,
+    /// The drop overlay over the chat while files are dragged onto it (`dropzone.rs`).
+    pub drop: opencode_feature_composer_input::dropzone::Dropzone,
+    /// Sessions whose title OpenCode is generating (the session menu's Regenerate Title).
+    pub generating: HashSet<String>,
 }
 
 /// A sent prompt's draft, under the message id it went as.
@@ -212,6 +241,9 @@ impl Default for AgentLive {
             prefs_loaded: false,
             quotes: Default::default(),
             parked_quotes: HashMap::new(),
+            pending: Vec::new(),
+            drop: Default::default(),
+            generating: HashSet::new(),
         }
     }
 }
@@ -247,6 +279,45 @@ impl AgentLive {
 }
 
 impl State {
+    /// The session menu's Regenerate Title: OpenCode titles the session from its conversation
+    /// (on the worker, `Command::GenerateTitle`).
+    pub(crate) fn generate_title(&mut self, id: &str) {
+        if self.agents.live.generating.insert(id.to_owned()) {
+            self.clear_agent_error(id);
+            self.send(Command::GenerateTitle { session: id.to_owned() });
+        }
+    }
+
+    /// The session menu's Copy Session ID and Copy Title.
+    pub(crate) fn copy_session(&mut self, id: &str, title: bool, tx: &mut rune::Tx) {
+        let text = match title {
+            false => id.to_owned(),
+            true => match self.agents.sessions.iter().find(|a| a.id == id) {
+                Some(a) => a.title.clone(),
+                None => return,
+            },
+        };
+        tx.copy(text);
+        self.sound(crate::sounds::Sound::Copy);
+    }
+
+    /// The session menu's Export…: where to save it, then OpenCode's JSON of it written there
+    /// (on the worker, `Command::ExportSession`).
+    pub(crate) fn export_session(&mut self, id: &str, tx: &mut rune::Tx) {
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id) else { return };
+        let name: String = a.short_title().chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '-' }).collect();
+        let options = rune::FileDialogOptions { title: "Export session".into(), file_name: Some(format!("{}.json", name.trim())), ..Default::default() };
+        let id = id.to_owned();
+        tx.save_file(options, move |s: &mut State, picked, _| match picked {
+            Ok(Some(path)) => {
+                s.clear_agent_error(&id);
+                s.send(Command::ExportSession { session: id, path });
+            }
+            Ok(None) => {}
+            Err(e) => s.chat_error(e.0),
+        });
+    }
+
     pub(crate) fn live(&mut self, cmd: LiveCommand) {
         self.send(Command::Live(cmd));
     }
@@ -517,6 +588,7 @@ impl State {
                 crate::history::sessions(self, &v);
                 self.retitle(&v);
                 self.agents.live.sessions = v;
+                self.auto_accept_pending();
                 crate::pickers::settle(self);
                 self.mark_viewed();
             }
@@ -553,6 +625,10 @@ impl State {
                 // A subagent's request waits on me too; only the root's run ending counts. The
                 // master runs on every digest: its runs ending stay quiet.
                 let master = self.is_master(&root);
+                // A permission auto-accept answers asks nothing of me.
+                if self.auto_accepted_notice(&ty, &data, &root) {
+                    return;
+                }
                 let sound = match ty.as_str() {
                     "permission.asked" | "form.created" => Some(crate::sounds::Sound::Waiting),
                     "session.execution.succeeded" if session == root && !running_child && !master => Some(crate::sounds::Sound::Finished),
@@ -934,5 +1010,18 @@ mod tests {
         s.got_live(LiveEvent::Sessions(vec![at(SessionState::Finished, Some(9))]));
         s.mark_read("ses_2");
         assert_eq!(s.agents.live.viewed.get("ses_2"), Some(&9));
+    }
+
+    #[test]
+    fn regenerate_title_asks_once_until_it_finishes() {
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        let id = s.agents.live.focused.clone().unwrap();
+        s.generate_title(&id);
+        assert!(s.agents.live.generating.contains(&id));
+        s.generate_title(&id);
+        assert_eq!(s.agents.live.generating.len(), 1, "a second press joins the first");
+        s.apply(crate::sync::Event::TitleGenerated(id.clone()));
+        assert!(s.agents.live.generating.is_empty());
     }
 }

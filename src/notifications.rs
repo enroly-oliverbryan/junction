@@ -26,6 +26,11 @@ pub struct Notices {
 }
 
 impl Notices {
+    /// The recorded session a subagent that asked something belongs to.
+    pub fn root_of(&self, session: &str) -> Option<&str> {
+        self.roots.get(session).map(String::as_str)
+    }
+
     /// Forgets subagents whose root isn't in `recorded`.
     pub fn forget_others(&mut self, recorded: &[String]) {
         self.roots.retain(|_, root| recorded.contains(root));

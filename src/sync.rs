@@ -67,6 +67,13 @@ pub enum Command {
     /// Rename a recorded session in OpenCode, then in Junction's record (answered with
     /// `Event::AgentSessions`; a failure as the live thread's `Failed`, in its chat).
     RenameAgent { session: String, title: String },
+    /// Have OpenCode generate a recorded session's title from its conversation, a ticket's
+    /// keeping its key in front (answered with `Event::TitleGenerated`, then
+    /// `Event::AgentSessions`; a failure as the live thread's `Failed`, in its chat).
+    GenerateTitle { session: String },
+    /// Write a session's export (OpenCode's JSON, as Desktop's Export…) to `path` (a failure as
+    /// the live thread's `Failed`, in its chat).
+    ExportSession { session: String, path: std::path::PathBuf },
     /// Take the title OpenCode gave a recorded session into Junction's record (answered with
     /// `Event::AgentSessions`).
     RetitleAgent { session: String, title: String },
@@ -164,6 +171,8 @@ pub enum Event {
     /// Every recorded agent session, after one was added or its first prompt went (or didn't).
     /// `seq` orders the reads: one older than the last applied is stale.
     AgentSessions { seq: u64, sessions: Vec<AgentSession> },
+    /// A title generation finished, taken or not.
+    TitleGenerated(String),
     /// Starting, connecting, forking or disconnecting on this ticket failed; shown under it.
     AgentFailed { ticket_key: String, error: String },
     /// Creating the master session failed.
@@ -464,6 +473,8 @@ impl Worker {
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DisconnectAgent { session, ticket_key }) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &session, &ticket_key)),
                     Some(Command::RenameAgent { session, title }) => self.agent_thread(move |store, emit| rename_agent(store, emit, &session, &title)),
+                    Some(Command::GenerateTitle { session }) => self.agent_thread(move |store, emit| generate_title(store, emit, &session)),
+                    Some(Command::ExportSession { session, path }) => self.agent_thread(move |_, emit| export_session(emit, &session, &path)),
                     Some(Command::RetitleAgent { session, title }) => self.agent_thread(move |store, emit| retitle_agent(store, emit, &session, &title)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
@@ -1079,6 +1090,33 @@ fn rename_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &st
         Err(e) => failed(e),
     }
     emit_sessions(&store, emit);
+}
+
+fn generate_title(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str) {
+    let failed = |error: String| emit(Event::Live(opencode_live::LiveEvent::Failed { session: session.to_owned(), error: format!("Generating a title didn't work: {error}") }));
+    let result = store.and_then(|store| {
+        let record = store.agent_sessions().map_err(|e| e.to_string())?.into_iter().find(|a| a.id == session).ok_or("it isn't recorded")?;
+        opencode::rename(session, "")?;
+        let generated = opencode::sessions()?.into_iter().find(|i| i.id == session).map(|i| i.title.to_string()).filter(|t| !t.is_empty()).ok_or("OpenCode gave it no title")?;
+        let title = record.titled(&generated);
+        if title != generated {
+            opencode::rename(session, &title)?;
+        }
+        store.rename_agent_session(session, &title).map_err(|e| e.to_string())?;
+        emit_sessions(&store, emit);
+        Ok(())
+    });
+    if let Err(e) = result {
+        failed(e);
+    }
+    emit(Event::TitleGenerated(session.to_owned()));
+}
+
+fn export_session(emit: &dyn Fn(Event), session: &str, path: &std::path::Path) {
+    let result = opencode::connect().and_then(|(server, _)| server.export_session(session).map_err(|e| e.to_string())).and_then(|(_, json)| std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display())));
+    if let Err(e) = result {
+        emit(Event::Live(opencode_live::LiveEvent::Failed { session: session.to_owned(), error: format!("Export didn't work: {e}") }));
+    }
 }
 
 /// The record only: the title is OpenCode's already.

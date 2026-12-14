@@ -1,5 +1,5 @@
-//! Settings › Chat: the editor file links open in, code wrapping, next-prompt suggestions and
-//! agents' emoji reactions.
+//! Settings › Chat: the editor file links open in, code wrapping, next-prompt suggestions,
+//! agents' emoji reactions and auto-accepting permissions.
 
 use rune::{El, Tx, row, text};
 use rune_kit::{Field, Kit, glyphs};
@@ -87,5 +87,10 @@ pub(super) fn chat_section(s: &State, k: &Kit) -> El {
     });
     let suggest = setting_switch(s.settings.prompt_suggestions, "Suggest the next prompt", "prompt-suggestions", k, |s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions));
     let react = setting_switch(s.settings.reactions, "Let agents react to my messages with emoji", "reactions", k, |s: &mut State| s.update_settings(|st| st.reactions = !st.reactions));
-    section("setup-editor", "Chat", None, k).child(field.build(k)).child(wrap).child(suggest).child(react)
+    let auto = setting_switch(s.settings.auto_accept, "Approve permissions without asking", "auto-accept", k, |s: &mut State| {
+        let on = !s.settings.auto_accept;
+        opencode_feature_timeline_extras::auto_accept::set_auto_accept(s, on);
+    });
+    let auto_note = super::note("The default for every checkout. ⇧⌘A in a session sets it for that session's checkout.", k);
+    section("setup-editor", "Chat", None, k).child(field.build(k)).child(wrap).child(suggest).child(react).child(auto).child(auto_note)
 }

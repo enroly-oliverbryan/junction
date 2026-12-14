@@ -3,12 +3,14 @@
 
 mod agent;
 mod agent_live;
+mod auto_accept;
 mod chat;
 mod chat_features;
 mod chime;
 mod commits;
 mod composer;
 mod context;
+mod dropzone;
 mod editor;
 mod fonts;
 mod history;
@@ -28,6 +30,7 @@ mod shortcuts;
 mod sounds;
 mod sources;
 mod subagents;
+mod storage;
 mod store;
 mod sync;
 mod theme;
@@ -240,6 +243,9 @@ impl State {
             Event::OpenCodeCli(cli) => self.form.opencode_cli = Some(cli),
             Event::OpenCodeInstalled(result) => self.opencode_installed(result),
             Event::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
+            Event::TitleGenerated(session) => {
+                self.agents.live.generating.remove(&session);
+            }
             Event::AgentFailed { ticket_key, error } => self.agent_failed(ticket_key, error),
             Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
@@ -425,6 +431,8 @@ fn setup(s: &mut State, wake: rune::Waker) {
     if !live() {
         return;
     }
+    storage::configure();
+    s.agents.live.menus.prompts = opencode_feature_composer_input::prompt_history::PromptHistory::load(true);
     match store::Store::open(&store::default_path()) {
         Ok(db) => s.link = Some(sync::spawn(db, wake, s.settings.clone())),
         Err(e) => s.jira.error = Some(format!("cache: {e}")),
@@ -499,7 +507,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.shortcuts_open = false;
         return true;
     }
-    if chat::on_key(s, ev, tx) {
+    if chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) {
         return true;
     }
     if ev.is_command(',') {

@@ -23,8 +23,9 @@ pub struct Menus {
     pub mentions: Mentions,
     refs: refs::Lookups,
     pub slash: Slash,
-    /// Recall isn't offered (nothing is kept between runs); the machine asks for the list.
-    prompts: PromptHistory,
+    /// The prompts sent, which ↑, ↓ and ⇧↑ recall in the composer; kept in the store in a
+    /// windowed run (`storage.rs`, `load_prompts`).
+    pub prompts: PromptHistory,
     /// The OpenCode service the searches ask, made from its registration (no request).
     server: Option<(String, Server)>,
 }
@@ -68,6 +69,11 @@ impl State {
         suggestions::suggest_key(self, ev, tx)
     }
 
+    /// ↑ and ↓ recall sent prompts; ⇧↑ in the empty composer lists them.
+    pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        suggestions::history_key(self, ev, tx)
+    }
+
     /// The draft changed: `@` or a leading `/` opens or narrows its menu.
     pub fn menus_input(&mut self, tx: &mut Tx) {
         suggestions::suggest_input(self, tx);
@@ -108,7 +114,7 @@ impl State {
 
 /// The open menu over the composer: `@`'s or `/`'s.
 pub fn overlays(s: &State, p: &Pal, cx: &Cx<State>) -> Vec<El> {
-    mentions::view(s, p, cx).into_iter().chain(slash::commands_view(s, p, cx)).collect()
+    mentions::view(s, p, cx).into_iter().chain(slash::commands_view(s, p, cx)).chain(suggestions::history::view(s, p, cx)).collect()
 }
 
 /// The menus search the server only while they have one (else Desktop's fixture lists).
@@ -160,6 +166,10 @@ impl SuggestionsHost for State {
     }
     fn has_composer(&self) -> bool {
         self.agents.live.focused.is_some()
+    }
+    /// The model dialog or effort menu takes the arrows while open.
+    fn history_key_blocked(&self) -> bool {
+        self.agents.live.pickers.open().is_some()
     }
     fn mention_suggestion_ids(&self, _query: &str) -> Vec<String> {
         mentions::mention_items(self).into_iter().map(|i| i.key).collect()
@@ -313,6 +323,22 @@ mod tests {
 
     fn key(k: rune::Key) -> KeyEvent {
         KeyEvent { key: k, mods: rune::Mods::default() }
+    }
+
+    #[test]
+    fn up_in_the_empty_composer_recalls_the_last_prompt_sent() {
+        use session_view::composer::ComposerHost;
+        let mut s = crate::init();
+        crate::scene_agent_chat(&mut s);
+        s.agents.live.files.clear();
+        s.agents.live.paths.clear();
+        let mut tx = Tx::default();
+        s.agents.live.composer = TextEdit::new("Add a test for archived tags");
+        s.agents.live.composer.focused = true;
+        s.composer_send(&mut tx);
+        assert_eq!(s.agents.live.composer.text, "");
+        assert!(s.history_key(&key(rune::Key::Up), &mut tx), "↑ recalls");
+        assert_eq!(s.agents.live.composer.text, "Add a test for archived tags");
     }
 
     #[test]

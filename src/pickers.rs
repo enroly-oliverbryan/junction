@@ -92,6 +92,7 @@ pub fn toolbar(s: &State, p: &Pal) -> Vec<El> {
     if !s.agents.live.pickers.catalog.models.is_empty() {
         items.extend(session_view::pickers::view::triggers(s, p));
     }
+    items.extend(crate::auto_accept::pill(s, p));
     items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
     items.extend(crate::chat_features::context_indicator(s, p));
     items
