@@ -448,7 +448,8 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
         )
         .child(disconnect)
         .hover_group()
-        .on_press(open_session(sess));
+        .on_press(open_session(sess))
+        .on_secondary_press(session_menu(sess));
     k.interactive(row_)
 }
 
@@ -466,9 +467,11 @@ pub(crate) fn state_dot(state: SessionState, k: &Kit) -> El {
     el().size(7.0, 7.0).radius(3.5).fill(session_color(state, k))
 }
 
-/// One linked session on a ticket card: state dot and state.
+/// One linked session on a ticket card: state dot and state. A right-click opens its menu.
 fn session_line(sess: &Session, k: &Kit) -> El {
     row()
+        .key(format!("card-session-{}", sess.id))
+        .on_secondary_press(session_menu(sess))
         .w_full()
         .center_y()
         .gap(6.0)
@@ -481,6 +484,12 @@ fn session_line(sess: &Session, k: &Kit) -> El {
 fn open_session(sess: &Session) -> impl Fn(&mut State) + 'static {
     let id = sess.id.clone();
     move |s: &mut State| s.open_chat(&id)
+}
+
+/// The session's right-click menu (`agent_live::session_menu`).
+fn session_menu(sess: &Session) -> impl Fn(&mut State, rune::PointerPress, &mut rune::Tx) + 'static {
+    let id = sess.id.clone();
+    move |s: &mut State, at, tx| crate::agent_live::session_menu(s, &id, at, tx)
 }
 
 /// Today's agenda: setup or errors, the next meeting with its countdown and Join, then the day.

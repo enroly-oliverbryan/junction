@@ -356,6 +356,7 @@ fn init() -> State {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
                 s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
+                s.agents.live.marked_unread = agent_live::marked_unread(&db);
                 s.agents.commits.list = db.pending_commits().unwrap_or_default();
                 s.agents.prs.list = db.pending_prs().unwrap_or_default();
                 s.agents.reactions = reactions::Reactions::loaded(db.reactions().unwrap_or_default());
@@ -775,6 +776,28 @@ mod tests {
         assert_eq!(rt.state.agents.live.focused, None);
         rt.state.select("LUM-268");
         assert_eq!(rt.state.pane_chat().map(|a| a.id.as_str()), Some("ses_2"), "the ticket reopens on the session last shown");
+    }
+
+    #[test]
+    fn a_right_click_marks_a_session_unread_until_its_chat_opens() {
+        use crate::model::SessionState;
+        let mut rt = runtime(scene_board);
+        settle(&mut rt);
+        let (x, y) = rt.find("session-ses_t4").expect("the idle standalone session under Sessions");
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        assert!(rt.popup_menu().is_some(), "its menu opened");
+        rt.resolve_popup(Some("unread")).unwrap();
+        settle(&mut rt);
+        assert_eq!(rt.state.session_state("ses_t4"), Some(SessionState::Finished), "green again");
+
+        let (x, y) = rt.find("session-ses_t4").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.session_state("ses_t4"), Some(SessionState::Idle), "opening it reads it");
     }
 
     #[test]

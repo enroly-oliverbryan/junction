@@ -22,6 +22,31 @@ use crate::view::{red, session_color, state_dot};
 /// A reply's inline code paths and the files they name (`chat`'s `code_links`).
 pub type CodeLinks = std::rc::Rc<HashMap<String, Option<String>>>;
 
+/// The store's `settings` key the sessions marked unread are kept under, as a JSON list of ids.
+const MARKED_UNREAD: &str = "marked_unread";
+
+/// The sessions marked unread, as saved.
+pub fn marked_unread(db: &crate::store::Store) -> HashSet<String> {
+    db.setting(MARKED_UNREAD).ok().flatten().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+/// A right-click on a session: Mark as Unread while it rests, Mark as Read while it shows a run
+/// unseen. Nothing while it runs or waits on me.
+pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
+    use opencode_ui::popup::{self, Item, Menu};
+    let item = match s.session_state(id) {
+        Some(SessionState::Idle) => Item::new("unread", "Mark as Unread"),
+        Some(SessionState::Finished | SessionState::Failed) => Item::new("read", "Mark as Read"),
+        _ => return,
+    };
+    let id = id.to_owned();
+    popup::open(s, Menu::new("Session").item(item), at, tx, move |s: &mut State, picked: Option<&str>, _: &mut rune::Tx| match picked {
+        Some("unread") => s.set_marked_unread(&id, true),
+        Some("read") => s.mark_read(&id),
+        _ => {}
+    });
+}
+
 pub struct AgentLive {
     /// The session the side pane's chat shows (`State::pane_chat`).
     pub chat: Option<String>,
@@ -83,6 +108,10 @@ pub struct AgentLive {
     pub answered: HashSet<String>,
     /// The idle time each session was last marked seen at, so it's sent once.
     pub(crate) viewed: HashMap<String, i64>,
+    /// Sessions marked unread from their right-click menu: shown Finished while OpenCode has
+    /// them read, until their chat next opens (`State::session_state`). OpenCode can't take a
+    /// view back, so it's Junction's own, kept in the store's `settings` table (`MARKED_UNREAD`).
+    pub marked_unread: HashSet<String>,
     /// The session view's own state: its disclosures, media, scroll ends and composer.
     pub view: session_view::ViewState,
     /// `session_view::poll` is running: its copy-tick upkeep isn't a copy (`chat.rs`'s
@@ -159,6 +188,7 @@ impl Default for AgentLive {
             rename_edit: TextEdit::new(""),
             answered: HashSet::new(),
             viewed: HashMap::new(),
+            marked_unread: HashSet::new(),
             view: session_view::ViewState::default(),
             view_polling: false,
             dock: session_view::dock::Dock::default(),
@@ -237,6 +267,12 @@ impl State {
             // What was kept per session goes with the sessions no longer recorded.
             let live = &mut self.agents.live;
             live.viewed.retain(|id, _| ids.contains(id));
+            let marks = live.marked_unread.len();
+            live.marked_unread.retain(|id| ids.contains(id));
+            if live.marked_unread.len() != marks {
+                self.save_marks();
+            }
+            let live = &mut self.agents.live;
             live.suggestions.retain(|id, _| ids.contains(id));
             live.dismissed.retain(|(id, _)| ids.contains(id));
             live.history.forget_others(&ids);
@@ -261,6 +297,7 @@ impl State {
         std::mem::swap(&mut fresh.menus, &mut self.agents.live.menus);
         std::mem::swap(&mut fresh.find, &mut self.agents.live.find);
         std::mem::swap(&mut fresh.notices, &mut self.agents.live.notices);
+        std::mem::swap(&mut fresh.marked_unread, &mut self.agents.live.marked_unread);
         fresh.waker = self.agents.live.waker.take();
         self.agents.live = fresh;
         self.watch_agents();
@@ -308,6 +345,7 @@ impl State {
         }
         self.selected = ticket;
         self.agents.live.chat = Some(session.to_owned());
+        self.set_marked_unread(session, false);
         self.inspector.set_open(true);
         self.sync_agent_focus();
         // The composer's model picker lists the service's models.
@@ -382,6 +420,7 @@ impl State {
             live.rename = None;
             live.dock = session_view::dock::Dock::default();
             if let Some(id) = want {
+                self.set_marked_unread(&id, false);
                 self.master_shown(&id);
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
@@ -410,11 +449,45 @@ impl State {
     /// A finished or failed run in focus has been seen.
     fn mark_viewed(&mut self) {
         let Some(id) = self.agents.live.focused.clone() else { return };
+        self.view_run(id);
+    }
+
+    /// Tells OpenCode session `id`'s finished or failed run has been seen, once per run.
+    fn view_run(&mut self, id: String) {
         let Some((state, Some(idle))) = self.agents.live.get(&id).map(|l| (l.state, l.idle)) else { return };
         if matches!(state, SessionState::Finished | SessionState::Failed) && self.agents.live.viewed.get(&id) != Some(&idle) {
             self.agents.live.viewed.insert(id.clone(), idle);
             self.live(LiveCommand::Viewed { session: id, idle });
         }
+    }
+
+    /// Session `id`'s state as shown: a resting one marked unread shows Finished.
+    pub(crate) fn session_state(&self, id: &str) -> Option<SessionState> {
+        let live = &self.agents.live;
+        let state = live.get(id)?.state;
+        Some(if state == SessionState::Idle && live.marked_unread.contains(id) { SessionState::Finished } else { state })
+    }
+
+    /// Marks session `id` unread, or takes the mark off, saving the change.
+    pub(crate) fn set_marked_unread(&mut self, id: &str, on: bool) {
+        let marks = &mut self.agents.live.marked_unread;
+        let changed = if on { marks.insert(id.to_owned()) } else { marks.remove(id) };
+        if changed {
+            self.save_marks();
+        }
+    }
+
+    /// Mark as Read: takes off the mark, and tells OpenCode its unseen run has been seen.
+    pub(crate) fn mark_read(&mut self, id: &str) {
+        self.set_marked_unread(id, false);
+        self.view_run(id.to_owned());
+    }
+
+    fn save_marks(&self) {
+        let mut ids: Vec<&String> = self.agents.live.marked_unread.iter().collect();
+        ids.sort();
+        let json = serde_json::to_string(&ids).unwrap_or_default();
+        self.persist(|db| db.set_setting(MARKED_UNREAD, &json));
     }
 
     pub fn got_live(&mut self, e: LiveEvent) {
@@ -596,7 +669,7 @@ impl State {
                 provider: OPENCODE.into(),
                 project: a.checkout.clone(),
                 worktree: a.worktree_name(),
-                state: l.state,
+                state: self.session_state(&a.id).unwrap_or(l.state),
                 ticket_key: a.ticket().map(str::to_owned),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
                 run_secs: self.run_secs(&a.id),
@@ -641,8 +714,9 @@ pub(crate) fn status_line(s: &State, id: &str, k: &Kit) -> El {
     let live = &s.agents.live;
     match (live.get(id), &live.online) {
         (Some(l), _) => {
-            let state = crate::model::state_label(l.state, s.run_secs(id));
-            let label = row().gap(6.0).center_y().child(state_dot(l.state, k)).child(text(state).font(k.ty.small.features("\"tnum\"")).color(session_color(l.state, k)));
+            let shown = s.session_state(id).unwrap_or(l.state);
+            let state = crate::model::state_label(shown, s.run_secs(id));
+            let label = row().gap(6.0).center_y().child(state_dot(shown, k)).child(text(state).font(k.ty.small.features("\"tnum\"")).color(session_color(shown, k)));
             let mut line = row().w_full().center_y().gap(8.0).child(label);
             if let Some(m) = &l.model {
                 line = line.child(text(format!("{}/{}", m.provider, m.id)).font(k.ty.small).color(c.text_faint).truncate().grow(1.0).shrink().w(0.0));
@@ -795,5 +869,31 @@ mod tests {
         assert_eq!(board.len(), 1);
         assert_eq!(board[0].state, SessionState::Finished);
         assert_eq!(board[0].ticket_key.as_deref(), Some("LUM-268"));
+    }
+
+    #[test]
+    fn a_session_marked_unread_shows_finished_until_its_chat_opens() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        let at = |state, idle| LiveSession { id: "ses_2".into(), title: String::new(), state, pending: vec![], model: None, agent: String::new(), updated: 0, idle, busy: None, revert: None };
+        s.got_live(LiveEvent::Sessions(vec![at(SessionState::Idle, Some(5))]));
+        assert_eq!(s.session_state("ses_2"), Some(SessionState::Idle));
+        s.set_marked_unread("ses_2", true);
+        assert_eq!(s.session_state("ses_2"), Some(SessionState::Finished));
+        assert_eq!(s.board_sessions().iter().find(|x| x.id == "ses_2").map(|x| x.state), Some(SessionState::Finished), "green on the board");
+        // A run going shows as running; the mark waits underneath it.
+        s.got_live(LiveEvent::Sessions(vec![at(SessionState::Running, None)]));
+        assert_eq!(s.session_state("ses_2"), Some(SessionState::Running));
+        s.got_live(LiveEvent::Sessions(vec![at(SessionState::Idle, Some(5))]));
+        assert_eq!(s.session_state("ses_2"), Some(SessionState::Finished));
+        s.open_chat("ses_2");
+        assert!(s.agents.live.marked_unread.is_empty(), "opening it reads it");
+        assert_eq!(s.session_state("ses_2"), Some(SessionState::Idle));
+
+        // Mark as Read on an unseen run tells OpenCode it's been seen.
+        s.close_chat();
+        s.got_live(LiveEvent::Sessions(vec![at(SessionState::Finished, Some(9))]));
+        s.mark_read("ses_2");
+        assert_eq!(s.agents.live.viewed.get("ses_2"), Some(&9));
     }
 }

@@ -475,7 +475,7 @@ fn tab(s: &State, sess: &AgentSession, selected: bool, k: &Kit) -> El {
     let c = &k.c;
     let summary = s.tickets.iter().find(|t| Some(t.key.as_str()) == sess.ticket()).map(|t| t.summary.as_str());
     let name = if Some(sess.short_title()) == summary || sess.short_title().is_empty() { sess.checkout.clone() } else { sess.short_title().to_owned() };
-    let state = s.agents.live.get(&sess.id).map(|l| l.state);
+    let state = s.session_state(&sess.id);
     let ink = if selected { c.text_base } else { c.text_muted };
     let mut t = row()
         .key(format!("chat-{}", sess.id))
@@ -501,8 +501,12 @@ fn tab(s: &State, sess: &AgentSession, selected: bool, k: &Kit) -> El {
     if selected {
         t = t.fill(crate::chat::palette(k).bg_base);
     }
-    let (id, rename) = (sess.id.clone(), sess.id.clone());
-    k.interactive(t.on_press(move |s: &mut State| s.open_chat(&id)).on_double_press(move |s: &mut State| s.start_rename(&rename)))
+    let (id, rename, menu) = (sess.id.clone(), sess.id.clone(), sess.id.clone());
+    k.interactive(
+        t.on_press(move |s: &mut State| s.open_chat(&id))
+            .on_double_press(move |s: &mut State| s.start_rename(&rename))
+            .on_secondary_press(move |s: &mut State, at, tx| crate::agent_live::session_menu(s, &menu, at, tx)),
+    )
 }
 
 fn folder_name(path: &str) -> String {
