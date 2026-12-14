@@ -32,6 +32,15 @@ pub fn hide(t: &mut Transcript) {
     }
 }
 
+/// Whether the newest turn among `messages` (oldest first) said something: its steps end in
+/// text that isn't the marker. A turn with no text (or no turn yet) said nothing.
+pub fn said(messages: &[Message]) -> bool {
+    let start = messages.iter().rposition(|m| !matches!(m, Message::Assistant(_))).map_or(0, |i| i + 1);
+    let steps = &messages[start..];
+    let text = steps.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank()))));
+    text && !quiet(steps)
+}
+
 /// Whether a turn's assistant steps end in the marker, or in text still streaming towards it.
 fn quiet(steps: &[Message]) -> bool {
     let last = steps.iter().rev().find_map(|m| match m {
@@ -90,6 +99,15 @@ mod tests {
         assert_eq!(parts(&t, 4), 0);
         assert_eq!(parts(&t, 6), 0);
         assert!(!t.busy());
+    }
+
+    #[test]
+    fn only_the_newest_turn_counts_as_said() {
+        let spoke = reply("r1", true, vec![text("Queued the failure into LUM-1's session.")]);
+        assert!(said(&[notice("d1"), reply("r0", true, vec![reasoning()]), spoke.clone()]));
+        assert!(!said(&[notice("d1"), spoke.clone(), notice("d2"), reply("r2", true, vec![text("NO_REPLY")])]), "the newest turn was quiet");
+        assert!(!said(&[notice("d1"), reply("r1", true, vec![reasoning()])]), "no text");
+        assert!(!said(&[spoke, notice("d2")]), "no reply yet");
     }
 
     #[test]

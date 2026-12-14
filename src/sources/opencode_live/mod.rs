@@ -135,10 +135,11 @@ pub enum LiveCommand {
     /// id chosen beforehand, so sending it again returns the first copy. Answered as
     /// `LiveEvent::SyntheticSent`; once it's delivered, `timeline` goes in the master's.
     Synthetic { session: String, id: String, text: String, description: String, metadata: Value, resume: bool, timeline: Option<crate::master::timeline::Entry> },
-    /// Read the session's context tokens off its newest messages
-    /// (`GET /api/session/{id}/message?limit=5&order=desc`, `master::reset::context_tokens`),
-    /// answered as `LiveEvent::MasterTokens`: the master's, after each of its runs.
-    ReadTokens(String),
+    /// Read the master's run that ended off its newest messages
+    /// (`GET /api/session/{id}/message?limit=5&order=desc`): its context tokens
+    /// (`master::reset::context_tokens`) and whether it said anything (`master::quiet::said`),
+    /// answered as `LiveEvent::MasterRun`.
+    ReadRun(String),
     /// Read the session's context breakdown (`GET /api/experimental/session/{id}/context/usage`,
     /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
     /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
@@ -200,8 +201,12 @@ pub enum LiveEvent {
     ToldMaster { session: String, message: String },
     /// The master answered compact or fresh (`recommend_reset`).
     ResetRecommended { choice: String, reason: String },
-    /// A `LiveCommand::ReadTokens`'s answer: the tokens in the session's context.
-    MasterTokens { session: String, tokens: u64 },
+    /// A `LiveCommand::ReadRun`'s answer: the tokens in the session's context, when its messages
+    /// say, and whether the run's turn said something other than `NO_REPLY`.
+    MasterRun { session: String, tokens: Option<u64>, said: bool },
+    /// The master acted: one of its `message_session`, `start_session` or `stop_session` calls
+    /// went through.
+    MasterActed,
     /// A `LiveCommand::ReadContext`'s answer: the server's breakdown, or why it couldn't be read.
     Context { session: String, key: u64, result: Result<Value, String> },
     /// The recorded sessions after the master started one (`start_session`), numbered as the
@@ -668,7 +673,7 @@ impl Runner {
                     let _ = tx.send(Msg::Background(Box::new(reply)));
                 });
             }
-            LiveCommand::ReadTokens(session) => self.read_tokens(session),
+            LiveCommand::ReadRun(session) => self.read_run(session),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
                 let tx = self.stream_tx.clone();
@@ -687,17 +692,18 @@ impl Runner {
         }
     }
 
-    /// The session's context tokens, from its newest messages; nothing when they don't say
-    /// (no step with tokens among them) or the read fails.
-    fn read_tokens(&mut self, session: String) {
+    /// The master's run that ended, from its newest messages: its context tokens and whether it
+    /// said anything. Nothing when the read fails.
+    fn read_run(&mut self, session: String) {
         let Some(server) = &self.server else { return };
         match server.read(&format!("/api/session/{session}/message?limit=5&order=desc")) {
             Ok(v) => {
-                if let Some(tokens) = crate::master::reset::context_tokens(&parse_messages(&v)) {
-                    (self.emit)(LiveEvent::MasterTokens { session, tokens });
-                }
+                let messages = parse_messages(&v);
+                let tokens = crate::master::reset::context_tokens(&messages);
+                let said = crate::master::quiet::said(&messages);
+                (self.emit)(LiveEvent::MasterRun { session, tokens, said });
             }
-            Err(e) => crate::log::error(format_args!("reading {session}'s tokens: {e}")),
+            Err(e) => crate::log::error(format_args!("reading {session}'s last run: {e}")),
         }
     }
 
@@ -783,7 +789,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) | LiveCommand::ReadContext { .. } => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => {}
             };
         };
         let (session, result) = match cmd {
@@ -845,7 +851,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadTokens(_) | LiveCommand::ReadContext { .. } => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1363,7 +1369,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterTokens { .. } | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. }) => {}
                 }
             }
         };

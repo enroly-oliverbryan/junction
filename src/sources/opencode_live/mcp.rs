@@ -126,6 +126,7 @@ impl Runner {
                         master_tool::Effect::Stop(session) => Msg::Cmd(LiveCommand::Stop(session)),
                         master_tool::Effect::Reset { choice, reason } => Msg::Emit(LiveEvent::ResetRecommended { choice, reason }),
                         master_tool::Effect::Sessions { seq, sessions } => Msg::Emit(LiveEvent::AgentSessions { seq, sessions }),
+                        master_tool::Effect::Acted => Msg::Emit(LiveEvent::MasterActed),
                     });
                 };
                 let answer = master_tool::handle(&call.name, &call.arguments, root.as_deref(), &env, &effect);

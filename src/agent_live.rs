@@ -454,7 +454,8 @@ impl State {
                 if let Some(what) = heard {
                     self.master_heard(&root, what);
                 }
-                // The master's own run ending: its tokens are read, for compacting.
+                // The master's own run ending: read for its tokens (compacting) and whether it
+                // said anything (the circle's count).
                 if session == root && matches!(ty.as_str(), "session.execution.succeeded" | "session.execution.failed") {
                     self.master_run_ended(&root);
                 }
@@ -484,7 +485,8 @@ impl State {
             LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
             LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
-            LiveEvent::MasterTokens { session, tokens } => self.master_tokens(&session, tokens),
+            LiveEvent::MasterRun { session, tokens, said } => self.master_run(&session, tokens, said),
+            LiveEvent::MasterActed => self.master.acted = true,
             LiveEvent::Context { session, key, result } => self.got_context(session, key, result),
             LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             LiveEvent::BuildRequested { session, directory } => self.start_build(crate::update::Origin::Session { session, directory }),

@@ -134,7 +134,12 @@ pub enum Effect {
     Reset { choice: String, reason: String },
     /// The recorded sessions changed (a session started): as `sync::Event::AgentSessions`.
     Sessions { seq: u64, sessions: Vec<AgentSession> },
+    /// A call that acts (`ACTS`) went through: the master's run counts as news for the user.
+    Acted,
 }
+
+/// The tools that act on other sessions, as opposed to reading or answering Junction.
+pub const ACTS: [&str; 3] = [MESSAGE, START, STOP];
 
 /// Where a call reads from: the store and Jira (`reads`), OpenCode, and the recorded sessions'
 /// live state as the live thread has it.
@@ -159,6 +164,9 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
     let sessions = store.agent_sessions().map_err(|e| format!("Junction's cache: {e}"))?;
     check_caller(root, &sessions)?;
     let result = run(name, args, &store, &sessions, env, effect);
+    if result.is_ok() && ACTS.contains(&name) {
+        effect(Effect::Acted);
+    }
     let first = match &result {
         Ok(t) | Err(t) => t.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_owned(),
     };

@@ -30,8 +30,11 @@ pub struct Master {
     pub events: Vec<SessionEvent>,
     /// Digests built and not yet delivered, oldest first.
     pub outbox: Outbox,
-    /// Digests delivered since its chat was last shown: the circle's count.
+    /// Its runs that said something or acted since its chat was last shown: the circle's count.
+    /// A digest it answers with `NO_REPLY` alone doesn't count.
     pub unread: u32,
+    /// It acted (`LiveEvent::MasterActed`) in the run under way.
+    pub acted: bool,
     /// Creating its session is under way (`Command::EnsureMaster`).
     pub creating: bool,
     /// Why the last try at creating it failed; tried again on the next OpenCode probe.
@@ -41,7 +44,7 @@ pub struct Master {
     /// Its last answer to compact or fresh (`recommend_reset`), as (choice, reason), until
     /// applied (`reset`).
     pub reset: Option<(String, String)>,
-    /// Its context tokens after its last run (`LiveEvent::MasterTokens`).
+    /// Its context tokens after its last run (`LiveEvent::MasterRun`).
     pub tokens: Option<u64>,
     /// When Junction asked it compact or fresh, and the ask's message id, until answered and
     /// applied (or `reset::ANSWER_WITHIN` passes).
@@ -120,8 +123,7 @@ impl State {
         self.live(cmd);
     }
 
-    /// A synthetic's outcome (`LiveEvent::SyntheticSent`): a delivered digest counts as unread
-    /// unless its chat is on show, and the next goes.
+    /// A synthetic's outcome (`LiveEvent::SyntheticSent`): the next digest goes.
     pub(crate) fn master_sent(&mut self, id: &str, result: Result<(), String>) {
         if self.master_reset_sent(id, &result) {
             return;
@@ -130,14 +132,26 @@ impl State {
         if let Err(e) = &result {
             crate::log::error(format_args!("delivering a digest to the master ({id}): {e}"));
         }
-        if self.master.outbox.answered(id, ok).is_none() {
+        if self.master.outbox.answered(id, ok).is_some() {
+            self.deliver_master();
+        }
+    }
+
+    /// One of the master's runs, read after it ended (`LiveEvent::MasterRun`): it counts as
+    /// unread when it said something or acted, unless its chat is on show; its tokens go on to
+    /// the compaction check.
+    pub(crate) fn master_run(&mut self, session: &str, tokens: Option<u64>, said: bool) {
+        if !self.master_session().is_some_and(|a| a.id == session) {
             return;
         }
-        let shown = self.inspector.is_open() && self.master_session().is_some_and(|a| self.agents.live.focused.as_deref() == Some(a.id.as_str()));
-        if !shown {
+        let shown = self.inspector.is_open() && self.agents.live.focused.as_deref() == Some(session);
+        let acted = std::mem::take(&mut self.master.acted);
+        if (said || acted) && !shown {
             self.master.unread += 1;
         }
-        self.deliver_master();
+        if let Some(tokens) = tokens {
+            self.master_tokens(session, tokens);
+        }
     }
 
     /// Notes what a recorded session (not the master) did, for the next digest. Nothing while
@@ -308,7 +322,7 @@ pub fn settings_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 /// The circle pinned in the widget's Sessions header, folded or not: the accent, the master's
-/// mark, and its state's dot when it isn't idle; its label counts the digests unread. A press
+/// mark, and its state's dot when it isn't idle; its label counts its runs unread. A press
 /// opens its chat.
 /// None while the master is off or not created yet.
 pub fn circle(s: &State, k: &Kit) -> Option<El> {
@@ -376,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_delivers_what_sessions_did_and_counts_it_unread() {
+    fn a_round_delivers_what_sessions_did() {
         use crate::sources::opencode_live::LiveEvent;
         let mut s = crate::init();
         crate::scene_master(&mut s);
@@ -402,7 +416,7 @@ mod tests {
         s.master_round(Vec::new(), false);
         assert_eq!(s.master.outbox.sending().as_deref(), Some(id.as_str()), "tried again under its id");
         s.got_live(LiveEvent::SyntheticSent { id, result: Ok(()) });
-        assert_eq!((s.master.outbox.len(), s.master.unread), (0, 1));
+        assert_eq!((s.master.outbox.len(), s.master.unread), (0, 0), "delivered, not yet answered");
 
         s.got_live(LiveEvent::ToldMaster { session: "ses_1".into(), message: "Blocked".into() });
         s.got_live(LiveEvent::ToldMaster { session: "ses_1".into(), message: "Blocked".into() });
@@ -412,6 +426,30 @@ mod tests {
         s.settings.master = false;
         s.got_live(notice("form.created", "ses_1"));
         assert!(s.master.events.is_empty(), "off: nothing piles up");
+    }
+
+    #[test]
+    fn only_runs_that_said_something_or_acted_count_unread() {
+        use crate::sources::opencode_live::LiveEvent;
+        let mut s = crate::init();
+        crate::scene_master(&mut s);
+        let id = s.master_session().map(|a| a.id.clone()).expect("the scene has a master");
+        s.master.unread = 0;
+        let run = |said| LiveEvent::MasterRun { session: id.clone(), tokens: None, said };
+        s.got_live(run(false));
+        assert_eq!(s.master.unread, 0, "NO_REPLY");
+        s.got_live(run(true));
+        assert_eq!(s.master.unread, 1, "it said something");
+        s.got_live(LiveEvent::MasterActed);
+        s.got_live(run(false));
+        assert_eq!(s.master.unread, 2, "it acted, then said NO_REPLY");
+        s.got_live(run(false));
+        assert_eq!(s.master.unread, 2, "the act counted once");
+        s.got_live(LiveEvent::MasterRun { session: "ses_other".into(), tokens: None, said: true });
+        assert_eq!(s.master.unread, 2, "not the master's");
+        s.open_master();
+        s.got_live(run(true));
+        assert_eq!(s.master.unread, 0, "its chat on show");
     }
 
     #[test]

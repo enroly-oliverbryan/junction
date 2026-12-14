@@ -1,5 +1,5 @@
 //! Compaction or a fresh start (`JUNCTION-MASTER.md`, "Compaction"). After each of the master's
-//! runs Junction reads its context tokens (`LiveCommand::ReadTokens`); at
+//! runs Junction reads its context tokens (`LiveCommand::ReadRun`); at
 //! `Settings::master_threshold` it asks the master which suits (a synthetic, kind `reset-ask`),
 //! and the master answers with `recommend_reset`. Junction applies the answer once the master is
 //! idle, never asking the user: a compaction (`State::compact`) or a fresh start (a new master
@@ -111,19 +111,16 @@ fn record(entry: &Entry) {
 
 impl State {
     /// One of the master's runs ended (its root's `session.execution.succeeded` or `failed`):
-    /// read its tokens.
+    /// read its tokens and whether it said anything (`State::master_run`).
     pub(crate) fn master_run_ended(&mut self, root: &str) {
         if self.master_session().is_some_and(|a| a.id == root) {
-            self.live(LiveCommand::ReadTokens(root.to_owned()));
+            self.live(LiveCommand::ReadRun(root.to_owned()));
         }
     }
 
-    /// The master's context tokens (`LiveEvent::MasterTokens`): at the threshold, with nothing
-    /// outstanding, it's asked compact or fresh.
+    /// The master's context tokens after a run (`LiveEvent::MasterRun`): at the threshold, with
+    /// nothing outstanding, it's asked compact or fresh.
     pub(crate) fn master_tokens(&mut self, session: &str, tokens: u64) {
-        if !self.master_session().is_some_and(|a| a.id == session) {
-            return;
-        }
         self.master.tokens = Some(tokens);
         let m = &self.master;
         let outstanding = m.asked_at.is_some() || m.reset.is_some() || m.fresh.is_some();
@@ -342,17 +339,17 @@ mod tests {
         let (mut s, mut rx, id) = master();
         let ended = LiveEvent::Notice { ty: "session.execution.succeeded".into(), data: serde_json::Value::Null, session: id.clone(), root: id.clone(), running_child: false };
         s.got_live(ended);
-        assert!(sent(&mut rx).iter().any(|c| matches!(c, Command::Live(LiveCommand::ReadTokens(x)) if *x == id)));
+        assert!(sent(&mut rx).iter().any(|c| matches!(c, Command::Live(LiveCommand::ReadRun(x)) if *x == id)));
 
-        s.got_live(LiveEvent::MasterTokens { session: id.clone(), tokens: 120_000 });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(120_000), said: false });
         assert_eq!(s.master.tokens, Some(120_000));
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "under the threshold");
 
-        s.got_live(LiveEvent::MasterTokens { session: id.clone(), tokens: 412_000 });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(412_000), said: false });
         let asks: Vec<_> = sent(&mut rx).iter().filter_map(synthetic_kind).collect();
         assert_eq!(asks, [(id.clone(), "reset-ask".to_owned())]);
         assert!(s.master.asked_at.is_some());
-        s.got_live(LiveEvent::MasterTokens { session: id.clone(), tokens: 430_000 });
+        s.got_live(LiveEvent::MasterRun { session: id.clone(), tokens: Some(430_000), said: false });
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "not again while outstanding");
 
         // An ask that didn't go is asked again next time.
@@ -411,7 +408,7 @@ mod tests {
         assert_eq!(s.master.outbox.len(), 1);
         assert!(s.master.outbox.sending().is_none(), "not sent to the old one");
         s.got_live(LiveEvent::ResetRecommended { choice: "fresh".into(), reason: "again".into() });
-        s.got_live(LiveEvent::MasterTokens { session: old.clone(), tokens: 900_000 });
+        s.got_live(LiveEvent::MasterRun { session: old.clone(), tokens: Some(900_000), said: false });
         assert!(sent(&mut rx).iter().all(|c| synthetic_kind(c).is_none()), "no ask while it's under way");
         s.master.reset = None;
 
