@@ -11,7 +11,7 @@ use opencode_kit::client::{PathAttachment, Prompt};
 use opencode_kit::model::{Attachment, Message, Pending, Transcript};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use session_view::composer::attachments as attach;
-use rune_kit::{IconButton, IconButtonVariant, Kit, Placement, glyphs};
+use rune_kit::{IconButton, IconButtonVariant, Kit, glyphs};
 use session_view::composer::ComposerHost;
 use session_view::dock::{Dock, DockHost};
 use session_view::palette::{Pal, pal};
@@ -808,17 +808,7 @@ fn push_and_disconnect(s: &State, a: &crate::model::AgentSession, mut top: El, k
                 .key("push-chat"),
         );
     }
-    let id = a.id.clone();
-    let disconnect = IconButton::new(&UNLINK)
-        .label("Disconnect")
-        .help(match a.ticket() {
-            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
-            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
-        })
-        .on_press(move |s: &mut State| s.ask_disconnect(&id, DisconnectFrom::Chat))
-        .build(k)
-        .key("disconnect-chat");
-    top.child(crate::agent::disconnect_popover(s, &a.id, DisconnectFrom::Chat, disconnect, Placement::BottomEnd, k, layer))
+    top.child(crate::agent::disconnect(s, &a.id, DisconnectFrom::Chat, k, layer))
 }
 
 /// The side pane's chat: which session it is and its status, then the timeline, the agent's

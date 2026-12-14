@@ -7,7 +7,7 @@
 
 use opencode_kit::model::SessionInfo;
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Dialog, Field, Kit, Placement, Popover, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
+use rune_kit::{Dialog, Field, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, Spinner, Switch, TextArea, TextInput};
 
 use crate::State;
 use crate::chat::AttachTo;
@@ -33,7 +33,7 @@ pub struct Agents {
     pub start_errors: Vec<(String, String)>,
     pub dialog: Option<StartDialog>,
     /// The session whose Disconnect is asking "are you sure", and which of its Disconnect buttons
-    /// the popover hangs from (`disconnect_popover`).
+    /// the popover hangs from (`disconnect`).
     pub confirm_disconnect: Option<(String, DisconnectFrom)>,
     /// The service's models, as last listed (each dialog asks again). None until it answered.
     pub models: Option<Result<Models, String>>,
@@ -548,10 +548,32 @@ pub enum DisconnectFrom {
     Widget,
 }
 
-/// A session's Disconnect button (`trigger`) with its "are you sure" popover, open while
-/// `confirm_disconnect` names this session and button.
-pub fn disconnect_popover(s: &State, id: &str, from: DisconnectFrom, trigger: El, placement: Placement, k: &Kit, layer: &mut Vec<El>) -> El {
+/// A session's Disconnect button with its "are you sure" popover, open while
+/// `confirm_disconnect` names this session and button. In the widget it's a quiet icon shown
+/// while its row is hovered (or while it asks), asking out to the widget's right, over the board;
+/// in the chat's header, an icon asking below it.
+pub fn disconnect(s: &State, id: &str, from: DisconnectFrom, k: &Kit, layer: &mut Vec<El>) -> El {
     let asking = s.agents.confirm_disconnect.as_ref().is_some_and(|(i, f)| i == id && *f == from);
+    let help = match s.agents.sessions.iter().find(|x| x.id == id).and_then(|a| a.ticket()) {
+        Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
+        None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
+    };
+    let press = id.to_owned();
+    let mut unlink = IconButton::new(&crate::chat::UNLINK).help(help).on_press(move |s: &mut State| s.ask_disconnect(&press, from));
+    let (placement, key) = match from {
+        DisconnectFrom::Widget => {
+            unlink = unlink.variant(IconButtonVariant::GhostMuted).label("Disconnect session");
+            (Placement::RightStart, format!("session-disconnect-{id}"))
+        }
+        DisconnectFrom::Chat => {
+            unlink = unlink.label("Disconnect");
+            (Placement::BottomEnd, "disconnect-chat".to_owned())
+        }
+    };
+    let mut trigger = unlink.build(k).key(key);
+    if from == DisconnectFrom::Widget && !asking {
+        trigger = trigger.group_opacity(0.0, 1.0);
+    }
     let close = |s: &mut State| s.agents.confirm_disconnect = None;
     let pop = Popover::new(format!("disconnect-pop-{from:?}-{id}")).trigger(trigger).title("Disconnect this session?").placement(placement).open(asking).on_close(close);
     let Some(sess) = s.agents.sessions.iter().find(|x| x.id == id).filter(|_| asking) else { return crate::view::popover(pop, k, layer) };

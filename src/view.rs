@@ -6,7 +6,7 @@
 use chrono::{Local, TimeZone};
 use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
+use rune_kit::{Button, ButtonVariant, Divider, IconButton, IconButtonVariant, Kit, Popover, SegmentedControl, SegmentedMetrics, Spinner, glyphs};
 
 use crate::model::{
     CalEvent, Card, Ci, Column, Need, PullRequest, Reason, Review, Session, SessionState, Ticket, board, countdown,
@@ -407,25 +407,8 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
-    // Disconnect, top right, shown while the row is hovered or it has focus, or while it asks
-    // first in its popover (out to the widget's right, over the board).
-    let id = sess.id.clone();
-    let from = crate::agent::DisconnectFrom::Widget;
-    let asking = s.agents.confirm_disconnect.as_ref().is_some_and(|(i, f)| *i == sess.id && *f == from);
-    let mut disconnect = IconButton::new(&crate::chat::UNLINK)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Disconnect session")
-        .help(match &sess.ticket_key {
-            Some(key) => format!("Disconnect from {key}. The session stays in OpenCode."),
-            None => "Disconnect from Junction. The session stays in OpenCode.".to_owned(),
-        })
-        .on_press(move |s: &mut State| s.ask_disconnect(&id, from))
-        .build(k)
-        .key(format!("session-disconnect-{}", sess.id));
-    if !asking {
-        disconnect = disconnect.group_opacity(0.0, 1.0);
-    }
-    let disconnect = crate::agent::disconnect_popover(s, &sess.id, from, disconnect, Placement::RightStart, k, layer);
+    // Disconnect, top right, shown while the row is hovered or it has focus, or while it asks.
+    let disconnect = crate::agent::disconnect(s, &sess.id, crate::agent::DisconnectFrom::Widget, k, layer);
     let row_ = row()
         .key(format!("session-{}", sess.id))
         .role("button")
@@ -892,32 +875,26 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
     let key = type_and_key(t, k).w(ROW_KEY_W);
+    let parts = Parts::of(card, ROW_PRS, 1, k);
 
-    let mut head = row()
+    let head = row()
         .w_full()
         .center_y()
         .gap(8.0)
-        .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().w(0.0));
-    for env in feature_envs(card.prs.iter().copied()) {
-        head = head.child(env_badge(env, k));
-    }
-    if t.flagged {
-        head = head.child(blocked_badge(k));
-    }
+        .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().w(0.0))
+        .children(parts.badges);
 
     let mut meta = row().w_full().center_y().gap(12.0).clip_soft(0.0);
-    let prs = card.prs_shown();
-    if let Some(why) = needs_summary(card, &prs[..prs.len().min(ROW_PRS)]) {
+    if let Some(why) = parts.needs {
         meta = meta.child(text(why).font(k.ty.small_medium).color(red(k)).truncate().shrink().min_w(0.0));
     }
     meta = meta.child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
-    for pr in prs.iter().take(ROW_PRS) {
+    for pr in parts.prs {
         meta = meta.child(
             row().center_y().gap(6.0).child(text(format!("#{}", pr.number)).font(k.ty.small_medium).color(c.text_muted)).child(pr_state(pr, k)),
         );
     }
-    let sessions = card.sessions_shown();
-    if let Some(sess) = sessions.first() {
+    for sess in parts.sessions {
         meta = meta.child(
             row()
                 .center_y()
@@ -926,10 +903,7 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
                 .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k))),
         );
     }
-    let more = prs.len().saturating_sub(ROW_PRS) + sessions.len().saturating_sub(1);
-    if more > 0 {
-        meta = meta.child(text(format!("+{more} more")).font(k.ty.small).color(c.text_faint));
-    }
+    meta = meta.children(more(parts.more_prs + parts.more_sessions, k));
 
     let id = t.key.clone();
     let mut body = row()
@@ -953,6 +927,40 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     }
     let body = k.interactive(body);
     if is_done(t) { body.opacity(0.5) } else { body }
+}
+
+/// What a ticket shows on the board, as a card (`ticket_card`) or a list row (`ticket_row`): only
+/// the layout differs, and how many pull requests and sessions fit before "+N more".
+struct Parts<'a> {
+    /// Its feature envs, then Blocked when it's flagged.
+    badges: Vec<El>,
+    /// What needs me (`needs_summary`), leaving out what the pull requests shown say.
+    needs: Option<String>,
+    /// The pull requests and sessions shown, and how many of each don't fit.
+    prs: Vec<&'a PullRequest>,
+    more_prs: usize,
+    sessions: Vec<&'a Session>,
+    more_sessions: usize,
+}
+
+impl<'a> Parts<'a> {
+    fn of(card: &Card<'a>, prs: usize, sessions: usize, k: &Kit) -> Parts<'a> {
+        let mut badges: Vec<El> = feature_envs(card.prs.iter().copied()).into_iter().map(|env| env_badge(env, k)).collect();
+        if card.ticket.flagged {
+            badges.push(blocked_badge(k));
+        }
+        let (mut all_prs, mut all_sessions) = (card.prs_shown(), card.sessions_shown());
+        let more_prs = all_prs.len().saturating_sub(prs);
+        let more_sessions = all_sessions.len().saturating_sub(sessions);
+        all_prs.truncate(prs);
+        all_sessions.truncate(sessions);
+        Parts { badges, needs: needs_summary(card, &all_prs), prs: all_prs, more_prs, sessions: all_sessions, more_sessions }
+    }
+}
+
+/// "+N more", for what didn't fit; None for 0.
+fn more(n: usize, k: &Kit) -> Option<El> {
+    (n > 0).then(|| text(format!("+{n} more")).font(k.ty.small).color(k.c.text_faint))
 }
 
 /// The outline that marks my tickets while other people's are shown.
@@ -993,46 +1001,25 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
 fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
+    let parts = Parts::of(card, CARD_PRS, CARD_SESSIONS, k);
     let mut top = row().w_full().center_y().justify_between().gap(6.0).child(type_and_key(t, k));
-    let envs = feature_envs(card.prs.iter().copied());
-    if t.flagged || !envs.is_empty() {
-        let mut badges = row().center_y().gap(4.0);
-        for env in envs {
-            badges = badges.child(env_badge(env, k));
-        }
-        if t.flagged {
-            badges = badges.child(blocked_badge(k));
-        }
-        top = top.child(badges);
+    if !parts.badges.is_empty() {
+        top = top.child(row().center_y().gap(4.0).children(parts.badges));
     }
     let outline = (show_others && t.mine).then(|| mine_outline(k));
     let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
-    let prs = card.prs_shown();
-    if let Some(why) = needs_summary(card, &prs[..prs.len().min(CARD_PRS)]) {
+    if let Some(why) = parts.needs {
         body = body.child(text(why).font(k.ty.small_medium).color(red(k)).wrap());
     }
     body = body
         .child(text(t.summary.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(3))
         .child(text(card.about()).font(k.ty.small).color(c.text_faint).truncate());
-    if !prs.is_empty() {
-        let mut list = col().w_full().gap(4.0).pt(2.0);
-        for pr in prs.iter().take(CARD_PRS) {
-            list = list.child(pr_line(pr, k));
-        }
-        if prs.len() > CARD_PRS {
-            list = list.child(text(format!("+{} more", prs.len() - CARD_PRS)).font(k.ty.small).color(c.text_faint));
-        }
+    if !parts.prs.is_empty() {
+        let list = col().w_full().gap(4.0).pt(2.0).children(parts.prs.iter().map(|pr| pr_line(pr, k))).children(more(parts.more_prs, k));
         body = body.child(Divider::horizontal().build(k)).child(list);
     }
-    let sessions = card.sessions_shown();
-    if !sessions.is_empty() {
-        let mut list = col().w_full().gap(4.0).pt(2.0);
-        for sess in sessions.iter().take(CARD_SESSIONS) {
-            list = list.child(session_line(sess, k));
-        }
-        if sessions.len() > CARD_SESSIONS {
-            list = list.child(text(format!("+{} more", sessions.len() - CARD_SESSIONS)).font(k.ty.small).color(c.text_faint));
-        }
+    if !parts.sessions.is_empty() {
+        let list = col().w_full().gap(4.0).pt(2.0).children(parts.sessions.iter().map(|sess| session_line(sess, k))).children(more(parts.more_sessions, k));
         body = body.child(Divider::horizontal().build(k)).child(list);
     }
     if is_done(t) { body.opacity(0.5) } else { body }
