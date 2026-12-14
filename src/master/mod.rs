@@ -256,8 +256,8 @@ const DEFAULT_MODEL: &str = "OpenCode's default";
 /// Settings › Master: on or off, its model (the Start agent dialog's list) and
 /// the compaction threshold.
 pub fn settings_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    use crate::setup::{error, left, note, section, switch_row};
-    use rune_kit::{Field, SegmentedControl, Select, Switch};
+    use crate::setup::{error, left, note, section, setting_switch};
+    use rune_kit::{Field, SegmentedControl, Select};
     let on = s.settings.master && s.settings.opencode;
     let state = match (on, s.master_session()) {
         (false, _) => ("Off".to_owned(), k.c.text_faint),
@@ -265,16 +265,10 @@ pub fn settings_section(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         (true, None) if s.master.error.is_some() => ("Not started".to_owned(), crate::view::red(k)),
         (true, None) => ("Starting".to_owned(), k.c.text_muted),
     };
-    let switch = switch_row(
-        Switch::new(s.settings.master)
-            .label("Run the master session")
-            .on_toggle(|s: &mut State| {
-                s.update_settings(|st| st.master = !st.master);
-                s.ensure_master();
-            })
-            .build(k),
-    )
-    .key("master-enabled");
+    let switch = setting_switch(s.settings.master, "Run the master session", "master-enabled", k, |s: &mut State| {
+        s.update_settings(|st| st.master = !st.master);
+        s.ensure_master();
+    });
     let mut sec = section("setup-master", "Master", Some(state), k).child(switch).child(note(
         "One long-running OpenCode session that hears what each sync changed, queues news into your ticket sessions and starts sessions to fix things. Its circle sits in the board's Sessions.",
         k,
