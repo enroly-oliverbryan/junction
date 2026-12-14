@@ -425,6 +425,12 @@ impl Store {
         Ok(())
     }
 
+    /// A session moved to another folder (`session.moved`), maybe in another checkout.
+    pub fn move_agent_session(&self, session_id: &str, directory: &str, checkout: &str, worktree: bool) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE agent_sessions SET directory = ?2, checkout = ?3, worktree = ?4 WHERE session_id = ?1", params![session_id, directory, checkout, worktree])?;
+        Ok(())
+    }
+
     /// Sets a session's role: a fresh start archives the master it replaces (`Role::MasterArchived`).
     pub fn set_agent_role(&self, session_id: &str, role: Role) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET role = ?2 WHERE session_id = ?1", params![session_id, role.as_str()])?;

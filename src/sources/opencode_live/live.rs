@@ -137,6 +137,16 @@ impl Live {
                 info.title = title.into();
                 (changed, None)
             }
+            // It works in another folder now (OpenCode's `session.moved`).
+            "session.moved" if self.known(sid) => match d["location"]["directory"].as_str().filter(|d| !d.is_empty()) {
+                Some(dir) => {
+                    let info = self.info.entry(sid.to_owned()).or_default();
+                    let changed = info.directory.as_str() != dir;
+                    info.directory = opencode_kit::model::intern_directory(dir);
+                    (changed, None)
+                }
+                None => (false, None),
+            },
             "session.agent.selected" if self.known(sid) => {
                 let agent = d["agent"].as_str().unwrap_or("").to_owned();
                 let info = self.info.entry(sid.to_owned()).or_default();
@@ -279,6 +289,7 @@ impl Live {
                 LiveSession {
                     id: root.clone(),
                     title: info.map(|i| own_title(&i.title)).unwrap_or_default().to_owned(),
+                    directory: info.map(|i| i.directory.to_string()).unwrap_or_default(),
                     state: self.state(root),
                     pending: self.pending.iter().filter(|p| family.contains(&p.session())).cloned().collect(),
                     model: info.and_then(|i| i.model_ref()).filter(|m| !m.id.is_empty()).cloned(),

@@ -80,6 +80,9 @@ pub enum Command {
     /// Take the title OpenCode gave a recorded session into Junction's record (answered with
     /// `Event::AgentSessions`).
     RetitleAgent { session: String, title: String },
+    /// Take the folder a recorded session moved to (`session.moved`) into Junction's record,
+    /// with the checkout it belongs to (answered with `Event::AgentSessions`).
+    MoveAgent { session: String, directory: String, checkout: String, worktree: bool },
     /// Record a session forked from a recorded one (Fork in the chat), under its ticket
     /// (answered with `Event::AgentSessions`).
     RecordFork(AgentSession),
@@ -485,6 +488,7 @@ impl Worker {
                     Some(Command::GenerateTitle { session }) => self.agent_thread(move |store, emit| generate_title(store, emit, &session)),
                     Some(Command::ExportSession { session, path }) => self.agent_thread(move |_, emit| export_session(emit, &session, &path)),
                     Some(Command::RetitleAgent { session, title }) => self.agent_thread(move |store, emit| retitle_agent(store, emit, &session, &title)),
+                    Some(Command::MoveAgent { session, directory, checkout, worktree }) => self.agent_thread(move |store, emit| move_agent(store, emit, &session, &directory, &checkout, worktree)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
                     Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
@@ -1143,6 +1147,18 @@ fn retitle_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &s
     };
     if let Err(e) = store.rename_agent_session(session, title) {
         crate::log::error(format_args!("retitling {session}: {e}"));
+    }
+    emit_sessions(&store, emit);
+}
+
+/// The record only: the session is in its new folder in OpenCode already.
+fn move_agent(store: Result<Store, String>, emit: &dyn Fn(Event), session: &str, directory: &str, checkout: &str, worktree: bool) {
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return crate::log::error(format_args!("moving {session}: {e}")),
+    };
+    if let Err(e) = store.move_agent_session(session, directory, checkout, worktree) {
+        crate::log::error(format_args!("moving {session}: {e}"));
     }
     emit_sessions(&store, emit);
 }

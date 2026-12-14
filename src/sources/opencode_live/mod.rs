@@ -103,6 +103,9 @@ pub struct LiveSession {
     pub id: String,
     /// OpenCode's title for it; empty while it has the default one (`live::own_title`).
     pub title: String,
+    /// The folder it works in, as OpenCode has it now (it follows `session.moved`); empty while
+    /// unread.
+    pub directory: String,
     pub state: SessionState,
     /// What its family waits on, oldest first.
     pub pending: Vec<Pending>,
@@ -1042,6 +1045,21 @@ mod tests {
         assert!(changed);
         assert_eq!(l.snapshot()[0].title, "Git rebase vs merge");
         let (changed, _) = l.apply("session.renamed", &json!({"sessionID": "ses_other", "title": "Other"}));
+        assert!(!changed, "an unwatched session's is ignored");
+    }
+
+    #[test]
+    fn a_watched_session_follows_its_move() {
+        let mut l = live();
+        let info = SessionInfo { directory: opencode_kit::model::intern_directory("/w/old"), ..SessionInfo::default() };
+        l.refreshed("ses_root", Some(info), vec![], vec![], false);
+        assert_eq!(l.snapshot()[0].directory, "/w/old");
+        let (changed, _) = l.apply("session.moved", &json!({"sessionID": "ses_root", "location": {"directory": "/w/new"}}));
+        assert!(changed);
+        assert_eq!(l.snapshot()[0].directory, "/w/new");
+        let (changed, _) = l.apply("session.moved", &json!({"sessionID": "ses_root", "location": {"directory": "/w/new"}}));
+        assert!(!changed, "the same folder again changes nothing");
+        let (changed, _) = l.apply("session.moved", &json!({"sessionID": "ses_other", "location": {"directory": "/w/x"}}));
         assert!(!changed, "an unwatched session's is ignored");
     }
 

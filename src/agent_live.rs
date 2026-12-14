@@ -582,7 +582,11 @@ impl State {
                 live.answered.retain(|id| v.iter().any(|s| s.pending.iter().any(|p| p.id() == id)));
                 crate::history::sessions(self, &v);
                 self.retitle(&v);
+                let moved = self.relocate(&v);
                 self.agents.live.sessions = v;
+                if moved {
+                    self.watch_agents();
+                }
                 self.auto_accept_pending();
                 crate::pickers::settle(self);
                 self.mark_viewed();
@@ -744,6 +748,46 @@ impl State {
         }
     }
 
+    /// Records follow their sessions to the folders OpenCode moved them to (`session.moved`, or a
+    /// move made while Junction was closed): the folder, and the checkout it belongs to, so a
+    /// session started with No checkout and moved into a repository commits, pushes and gets the
+    /// `junction` MCP there (`watch_agents` serves the new folder). As with titles, only a folder
+    /// that changed since the last report counts. The master stays in its own folder.
+    fn relocate(&mut self, fresh: &[LiveSession]) -> bool {
+        let mut moved = Vec::new();
+        for l in fresh.iter().filter(|l| !l.directory.is_empty()) {
+            let before = self.agents.live.sessions.iter().find(|o| o.id == l.id).map(|o| o.directory.as_str());
+            if before == Some(l.directory.as_str()) {
+                continue;
+            }
+            let checkouts = &self.settings.checkouts;
+            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && !a.is_master() && std::path::Path::new(&a.directory) != std::path::Path::new(&l.directory)) {
+                let (checkout, worktree) = placed(&l.directory, checkouts);
+                a.directory = l.directory.clone();
+                a.checkout = checkout;
+                a.worktree = worktree;
+                moved.push((a.id.clone(), a.directory.clone(), a.checkout.clone(), a.worktree));
+            }
+        }
+        let any = !moved.is_empty();
+        for (session, directory, checkout, worktree) in moved {
+            self.send(crate::sync::Command::MoveAgent { session, directory, checkout, worktree });
+        }
+        any
+    }
+
+}
+
+/// The checkout a session in `dir` is recorded under, and whether `dir` is a worktree: No checkout
+/// for a session folder of Junction's own, else the checkout it's in (`opencode::checkout_of`).
+fn placed(dir: &str, checkouts: &[crate::settings::Checkout]) -> (String, bool) {
+    if crate::sources::session_folders::owns(dir) {
+        return (crate::sources::session_folders::NAME.to_owned(), false);
+    }
+    crate::sources::opencode::checkout_of(dir, checkouts)
+}
+
+impl State {
     /// Junction's OpenCode sessions with their live state, as the board takes them.
     pub fn board_sessions(&self) -> Vec<Session> {
         let mut all = Vec::new();
@@ -946,7 +990,7 @@ mod tests {
     fn a_record_takes_the_title_opencode_gives_its_session() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let live = |title: &str| LiveSession { id: "ses_2".into(), title: title.into(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, busy: None, revert: None };
+        let live = |title: &str| LiveSession { id: "ses_2".into(), title: title.into(), directory: String::new(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, busy: None, revert: None };
         let title = |s: &crate::State| s.agents.sessions.iter().find(|a| a.id == "ses_2").map(|a| a.title.clone());
         let before = title(&s);
         s.got_live(LiveEvent::Sessions(vec![live("")]));
@@ -960,10 +1004,30 @@ mod tests {
     }
 
     #[test]
+    fn a_record_follows_its_session_to_another_folder() {
+        let mut s = crate::init();
+        crate::scene_agents(&mut s);
+        s.settings.checkouts = vec![crate::settings::Checkout { name: "lumen".into(), path: "/Users/sam/work/lumen".into() }];
+        let folder = crate::sources::session_folders::root().join("tidy-notes").to_string_lossy().into_owned();
+        let a = s.agents.sessions.iter_mut().find(|a| a.id == "ses_2").unwrap();
+        (a.directory, a.checkout, a.worktree) = (folder.clone(), crate::sources::session_folders::NAME.into(), false);
+        assert!(a.no_checkout());
+        let live = |dir: &str| LiveSession { id: "ses_2".into(), title: String::new(), directory: dir.into(), state: SessionState::Idle, pending: vec![], model: None, agent: String::new(), updated: 0, idle: None, busy: None, revert: None };
+        let record = |s: &crate::State| s.agents.sessions.iter().find(|a| a.id == "ses_2").map(|a| (a.directory.clone(), a.checkout.clone(), a.no_checkout())).unwrap();
+        s.got_live(LiveEvent::Sessions(vec![live(&folder)]));
+        assert_eq!(record(&s), (folder.clone(), crate::sources::session_folders::NAME.into(), true), "where it was recorded: nothing moves");
+        s.got_live(LiveEvent::Sessions(vec![live("/Users/sam/work/lumen")]));
+        assert_eq!(record(&s), ("/Users/sam/work/lumen".into(), "lumen".into(), false), "moved into a checkout, it's that checkout's");
+        assert!(s.agents.live.folders.contains(&"/Users/sam/work/lumen".to_owned()), "its new folder gets the junction MCP");
+        s.got_live(LiveEvent::Sessions(vec![live("")]));
+        assert_eq!(record(&s).0, "/Users/sam/work/lumen", "an unread folder isn't a move");
+    }
+
+    #[test]
     fn a_finished_run_in_the_chat_is_marked_seen_once() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let finished = LiveSession { id: "ses_2".into(), title: String::new(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), busy: None, revert: None };
+        let finished = LiveSession { id: "ses_2".into(), title: String::new(), directory: String::new(), state: SessionState::Finished, pending: vec![], model: None, agent: String::new(), updated: 0, idle: Some(5), busy: None, revert: None };
         s.got_live(LiveEvent::Sessions(vec![finished.clone()]));
         assert_eq!(s.agents.live.viewed.get("ses_2"), None, "not until it's shown");
         s.open_chat("ses_2");
@@ -978,7 +1042,7 @@ mod tests {
     fn a_session_marked_unread_shows_finished_until_its_chat_opens() {
         let mut s = crate::init();
         crate::scene_agents(&mut s);
-        let at = |state, idle| LiveSession { id: "ses_2".into(), title: String::new(), state, pending: vec![], model: None, agent: String::new(), updated: 0, idle, busy: None, revert: None };
+        let at = |state, idle| LiveSession { id: "ses_2".into(), title: String::new(), directory: String::new(), state, pending: vec![], model: None, agent: String::new(), updated: 0, idle, busy: None, revert: None };
         s.got_live(LiveEvent::Sessions(vec![at(SessionState::Idle, Some(5))]));
         assert_eq!(s.session_state("ses_2"), Some(SessionState::Idle));
         s.set_marked_unread("ses_2", true);
