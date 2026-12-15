@@ -16,6 +16,7 @@
 //! The pane opens from the chat's header or ⌃⌘R and widens the side pane by its own width
 //! (`Settings::review_width`); the divider between the chat and the review moves that width.
 
+pub mod rail;
 pub mod view;
 
 use std::rc::Rc;
@@ -64,6 +65,10 @@ pub struct Review {
     /// The split between the chat and the review as last laid out, for turning the divider's
     /// ratio into the review's width.
     pub split_w: f32,
+    /// The diff's overview rail's height as last laid out (`rail.rs`).
+    pub rail_h: f32,
+    /// The diff's visible rows the rail last drew its box over (`rail::follow`).
+    pub rail_rows: Option<std::ops::Range<usize>>,
     /// Untracked folders' listings read on their threads (`ReviewJob`), for `poll`.
     replies: (mpsc::Sender<ReviewReply>, mpsc::Receiver<ReviewReply>),
     /// Headless scenes' changes, as the engine reads a fixture (`load_fixture_diffs`).
@@ -82,6 +87,8 @@ impl Default for Review {
             filter: TextEdit::new(""),
             shown: None,
             split_w: 0.0,
+            rail_h: 0.0,
+            rail_rows: None,
             replies: mpsc::channel(),
             fixture: Value::Null,
         }
@@ -230,6 +237,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     sync_layout(s);
     let mut changed = engine::poll(s, tx);
     changed |= sync_wrap(s);
+    changed |= rail::follow(s);
     let replies: Vec<ReviewReply> = s.review.replies.1.try_iter().collect();
     for reply in replies {
         engine::apply_reply(s, reply, tx);

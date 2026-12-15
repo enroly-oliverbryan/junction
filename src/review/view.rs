@@ -146,7 +146,9 @@ fn main(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>) -> El {
             }
         },
     )
-    .overview(true)
+    // Its own rail draws the box by scroll position and the marks by row, which wrapped lines
+    // set apart: the review draws one in rows only (`rail.rs`).
+    .overview(false)
     .on_fetch_text(|s: &mut State, f: usize| engine::request_file_text(s, f))
     .notes(super::notes(sid))
     .build(s, p);
@@ -165,7 +167,7 @@ fn main(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>) -> El {
                     tx.live_only();
                 }
             })
-            .child(viewer),
+            .child(row().w_full().grow(1.0).min_h(0.0).items_stretch().child(viewer.grow(1.0).min_w(0.0)).children(super::rail::rail(s, p, sid))),
     )
 }
 
