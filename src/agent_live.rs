@@ -31,7 +31,8 @@ pub fn marked_unread(db: &crate::store::Store) -> HashSet<String> {
 }
 
 /// A right-click on a session: Mark as Unread while it rests, Mark as Read while it shows a run
-/// unseen. Nothing while it runs or waits on me.
+/// unseen (nothing while it runs or waits on me); rename and title, copy and export; then
+/// Disconnect… and Delete…, each asking first (not on the master).
 pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     use opencode_ui::popup::{self, Item, Menu};
     let Some(a) = s.agents.sessions.iter().find(|a| a.id == id) else { return };
@@ -55,7 +56,7 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
     }
     menu = menu.item(Item::new("copy-id", "Copy Session ID")).item(Item::new("copy-title", "Copy Title")).item(Item::new("export", "Export…"));
     if !master {
-        menu = menu.separator().item(Item::new("delete", "Delete…"));
+        menu = menu.separator().item(Item::new("disconnect", "Disconnect…")).item(Item::new("delete", "Delete…"));
     }
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
@@ -69,6 +70,7 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
         Some("copy-id") => s.copy_session(&id, false, tx),
         Some("copy-title") => s.copy_session(&id, true, tx),
         Some("export") => s.export_session(&id, tx),
+        Some("disconnect") => s.ask_disconnect(&id, crate::agent::DisconnectFrom::Menu),
         Some("delete") => s.ask_delete(&id),
         _ => {}
     });

@@ -244,6 +244,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&borderless(&k));
     crate::agent::dialog(s, &k, &mut layer);
     crate::agent::delete_dialog(s, &k, &mut layer);
+    crate::agent::disconnect_dialog(s, &k, &mut layer);
     crate::setup::dialog(s, &k, &mut layer);
     crate::shortcuts::dialog(s, &k, &mut layer);
     let overlays = crate::chat::overlays(s, &k, cx);

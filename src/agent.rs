@@ -580,6 +580,34 @@ pub enum DisconnectFrom {
     Chat,
     /// The session's row in the board's widget.
     Widget,
+    /// The session's right-click menu: no button to hang from, so a dialog (`disconnect_dialog`).
+    Menu,
+}
+
+/// What disconnecting `sess` does, as the confirmation says it.
+fn disconnect_about(sess: &AgentSession) -> String {
+    match sess.ticket() {
+        Some(key) => format!("“{}” is no longer linked to {key}. It stays in OpenCode, and Connect existing links it again.", sess.short_title()),
+        None => format!("“{}” leaves Junction's Sessions. It stays in OpenCode.", sess.short_title()),
+    }
+}
+
+/// The session menu's Disconnect… asking first, as the Disconnect buttons' popover does.
+pub fn disconnect_dialog(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(sess) = s.agents.confirm_disconnect.as_ref().filter(|(_, f)| *f == DisconnectFrom::Menu).and_then(|(id, _)| s.agents.sessions.iter().find(|a| a.id == *id)) else { return };
+    let id = sess.id.clone();
+    let close = |s: &mut State| s.agents.confirm_disconnect = None;
+    let body = col()
+        .w_full()
+        .gap(12.0)
+        .padding(16.0)
+        .pt(0.0)
+        .child(text(disconnect_about(sess)).font(k.ty.body).color(k.c.text_base).wrap())
+        .child(actions(vec![
+            button("Cancel").on_press(close).build(k).key("disconnect-cancel"),
+            button("Disconnect").variant(rune_kit::ButtonVariant::Danger).on_press(move |s: &mut State| s.disconnect_agent(&id)).build(k).key("disconnect-confirm"),
+        ]));
+    Dialog::new("disconnect-session", "Disconnect this session?").width(400.0).fit().open(true).on_close(close).child(body).build(k, layer);
 }
 
 /// A session's Disconnect button with its "are you sure" popover, open while
@@ -599,7 +627,7 @@ pub fn disconnect(s: &State, id: &str, from: DisconnectFrom, k: &Kit, layer: &mu
             unlink = unlink.variant(IconButtonVariant::GhostMuted).label("Disconnect session");
             (Placement::RightStart, format!("session-disconnect-{id}"))
         }
-        DisconnectFrom::Chat => {
+        DisconnectFrom::Chat | DisconnectFrom::Menu => {
             unlink = unlink.label("Disconnect");
             (Placement::BottomEnd, "disconnect-chat".to_owned())
         }
@@ -611,10 +639,7 @@ pub fn disconnect(s: &State, id: &str, from: DisconnectFrom, k: &Kit, layer: &mu
     let close = |s: &mut State| s.agents.confirm_disconnect = None;
     let pop = Popover::new(format!("disconnect-pop-{from:?}-{id}")).trigger(trigger).title("Disconnect this session?").placement(placement).open(asking).on_close(close);
     let Some(sess) = s.agents.sessions.iter().find(|x| x.id == id).filter(|_| asking) else { return crate::view::popover(pop, k, layer) };
-    let about = match sess.ticket() {
-        Some(key) => format!("\"{}\" is no longer linked to {key}. It stays in OpenCode, and Connect existing links it again.", sess.title),
-        None => format!("\"{}\" leaves Junction's Sessions. It stays in OpenCode.", sess.title),
-    };
+    let about = disconnect_about(sess);
     let id = sess.id.clone();
     let actions = row()
         .w_full()
