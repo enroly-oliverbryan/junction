@@ -101,6 +101,7 @@ pub const ALL: &[Scene] = &[
     ("review-comment", scene_review_comment),
     ("review-unified", scene_review_unified),
     ("review-long", scene_review_long),
+    ("review-commit", scene_review_commit),
     ("master", scene_master),
     ("master-chat", scene_master_chat),
     ("settings-master", scene_settings_master),
@@ -155,6 +156,27 @@ pub(crate) fn scene_review_long(s: &mut State) {
     let sid = s.review_session().expect("the review's session").to_owned();
     let mut tx = rune::Tx::default();
     crate::review::view::show_file(s, &sid, "packages/tags/src/tag-store.ts", &mut tx);
+}
+
+/// The agent suggested two commits, and the review shows the first alone (its tray row's Open
+/// diff): its two files' changes, the other commit's left out.
+pub(crate) fn scene_review_commit(s: &mut State) {
+    scene_review(s);
+    let dir = s.agents.sessions[0].directory.clone();
+    let suggest = |message: &str, files: &[&str]| model::CommitSuggestion {
+        id: 0,
+        session: "ses_2".into(),
+        directory: dir.clone(),
+        message: message.into(),
+        files: files.iter().map(|f| f.to_string()).collect(),
+        fingerprint: String::new(),
+        created_at: view::FIXTURE_NOW,
+        state: model::CommitState::Pending,
+    };
+    s.got_commit(suggest("Filter tags by name in the bulk-apply menu", &["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-service.ts"]));
+    s.got_commit(suggest("Test TagService.list's name filter", &["packages/tags/test/tag-service.test.ts"]));
+    let id = s.agents.commits.list[0].id;
+    s.review_commit(Some(id), &mut rune::Tx::default());
 }
 
 /// The review in the unified layout, its file list shut.

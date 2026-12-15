@@ -1,7 +1,7 @@
 //! Commit suggestions: agents in Junction's sessions suggest commits (`sources::commit_tool`'s
 //! `suggest_commit`), and the user commits them from the chat. A tray over the composer lists the
-//! chat's session's pending ones, each with Open diff (the session's folder in the editor from
-//! Settings, then the changed files in it), Commit (a popover with the message, editable, and a branch field when HEAD is
+//! chat's session's pending ones, each with Open diff (the commit's changes alone in the review
+//! beside the chat, `review/`, which can open them in the editor from Settings), Commit (a popover with the message, editable, and a branch field when HEAD is
 //! detached) and Dismiss. One whose files changed since it was suggested says so. The call's row
 //! in the timeline has a Commit button of its own (`row_action`).
 //!
@@ -122,7 +122,7 @@ pub fn run(job: GitJob) -> GitDone {
 }
 
 /// A message's subject: its first non-empty line.
-fn subject(message: &str) -> &str {
+pub(crate) fn subject(message: &str) -> &str {
     message.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
 }
 
@@ -516,11 +516,12 @@ fn suggestion_row(s: &State, sug: &CommitSuggestion, k: &Kit, layer: &mut Vec<El
         .gap(2.0)
         .child(text(subject(&sug.message).to_owned()).font(k.ty.ui).color(c.text_base).truncate())
         .child(meta);
-    let opening = commits.opening.contains(&id);
-    let diff = button(if opening { "Opening" } else { "Open diff" })
-        .disabled(opening || clean)
-        .help("Open the folder in the editor, then the changed files")
-        .on_press(move |s: &mut State| s.open_diff(id))
+    // The commit's changes alone in the review beside the chat; the review has a button for
+    // the editor from there (`review::view::commits_bar`).
+    let diff = button("Open diff")
+        .disabled(clean)
+        .help("Review this commit's changes beside the chat")
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.review_commit(Some(id), tx))
         .build(k)
         .key(format!("commit-diff-{id}"));
     let open = commits.form.as_ref().is_some_and(|f| f.id == id);

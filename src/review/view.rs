@@ -5,6 +5,7 @@
 //! picked file's diff, whose lines take comments.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::Path;
 
 use opencode_code_view::{DiffViewer, ExpandMode};
@@ -86,28 +87,97 @@ pub fn toggle(s: &State, k: &Kit) -> El {
 pub fn pane(s: &State, k: &Kit, sid: &str) -> El {
     let p = &*crate::chat::palette(k);
     let sr = s.review.pane.sessions.get(sid);
-    let order = sr.map(order).unwrap_or_default();
+    // One suggested commit's files, while the review shows it alone.
+    let only = s.review_files();
+    let order = sr.map(|sr| order(sr, only.as_ref())).unwrap_or_default();
     let active = sr.and_then(|sr| sr.active_path.clone());
     let mut body = row().key("review-body").w_full().grow(1.0).min_h(0.0).items_stretch();
     if s.settings.review_tree {
-        body = body.child(file_list(s, p, sid, sr, active.as_deref()));
+        body = body.child(file_list(s, p, sid, sr, active.as_deref(), only.as_ref()));
     }
-    body = body.child(main(s, p, sid, sr));
+    body = body.child(main(s, p, sid, sr, only.is_some() && order.is_empty()));
+    let commits = commits_bar(s, k, p, sid).map(|bar| col().w_full().child(bar).child(el().w_full().h(1.0).fill(p.border)));
     col()
         .key("review")
         .w_full()
         .h_full()
         .min_w(0.0)
         .fill(p.bg_base)
-        .child(toolbar(s, k, p, sid, sr, &order, active.as_deref()))
+        .child(toolbar(s, k, p, sid, sr, &order, active.as_deref(), only.as_ref()))
         .child(el().w_full().h(1.0).fill(p.border))
+        .children(commits)
         .child(body)
 }
 
+/// The session's suggested commits, under the toolbar while it has any: All changes, then a
+/// pill per commit, which shows its files' changes alone so it can be reviewed by itself; and
+/// while one shows, a button opening its files in the editor from Settings.
+fn commits_bar(s: &State, k: &Kit, p: &Pal, sid: &str) -> Option<El> {
+    let commits: Vec<&crate::model::CommitSuggestion> = s.commits_for(sid).collect();
+    if commits.is_empty() {
+        return None;
+    }
+    let scope = s.review_scope().map(|c| c.id);
+    let pill = |key: String, label: String, help: String, on: bool, pick: Option<i64>| {
+        let mut b = el()
+            .key(key)
+            .h(26.0)
+            .px(10.0)
+            .radius(13.0)
+            .center()
+            .max_w(260.0)
+            .fill(if on { p.layer2 } else { Color::TRANSPARENT })
+            .border(1.0, if on { p.q.border_strong } else { p.border })
+            .role("button")
+            .checked(on)
+            .label(label.clone())
+            .help(help)
+            .child(text(label).font(UI).color(if on { p.text } else { p.muted }).truncate());
+        // Commits' subjects give way in a narrow review; All changes keeps its words.
+        if pick.is_some() {
+            b = b.shrink().min_w(0.0);
+        }
+        if !on {
+            b = b.hover(p.hover).on_press(move |s: &mut State, tx: &mut Tx| s.review_commit(pick, tx));
+        }
+        b
+    };
+    let mut bar = row()
+        .key("review-commits")
+        .w_full()
+        .min_w(0.0)
+        .h(40.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .clip_x()
+        .child(text("Commits").font(COUNT).color(p.faint).mr(2.0))
+        .child(pill("review-commit-all".into(), "All changes".into(), "Every uncommitted change".into(), scope.is_none(), None));
+    for c in &commits {
+        let n = c.files.len();
+        let help = format!("Review this suggested commit alone: {n} file{}", if n == 1 { "" } else { "s" });
+        bar = bar.child(pill(format!("review-commit-{}", c.id), crate::commits::subject(&c.message).to_owned(), help, scope == Some(c.id), Some(c.id)));
+    }
+    bar = bar.child(el().grow(1.0).min_w(0.0));
+    if let Some(id) = scope {
+        // Leaving Junction: the commit's files in the editor, as Open diff did before.
+        let label = crate::editor::open_in_label(s.settings.editor.as_deref());
+        let open = match crate::editor::mark(s.settings.editor.as_deref(), k.dark) {
+            Some(mark) => IconButton::new(mark).label(label.clone()).help(format!("{label}: this commit's files")).on_press(move |s: &mut State| s.open_diff(id)).build(k),
+            None => crate::view::button(label).help("Open this commit's files in the editor").on_press(move |s: &mut State| s.open_diff(id)).build(k),
+        };
+        bar = bar.child(open.key("review-commit-open-in"));
+    }
+    Some(bar)
+}
+
 /// The changes, or why there are none to show.
-fn main(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>) -> El {
+fn main(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, scope_empty: bool) -> El {
     let main = col().key("review-main").grow(1.0).shrink().min_w(0.0).h_full();
     let Some(sr) = sr else { return main.child(message(p, "review-loading", "Loading changes…", None)) };
+    if scope_empty && sr.load.ready() {
+        return main.child(message(p, "review-commit-empty", "Nothing left in this commit", Some("Its files have no uncommitted changes now: it may have been committed already.".into())));
+    }
     let files = sr.meta.len();
     if files == 0 {
         if let Some(why) = sr.load.failed() {
@@ -188,7 +258,8 @@ fn message(p: &Pal, key: &'static str, title: &str, detail: Option<String>) -> E
 
 /// The toolbar: the file list's toggle, the source, the totals and the file's place; the file
 /// arrows, Open in, the line folding, the layout, and a close.
-fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, order: &[String], active: Option<&str>) -> El {
+#[allow(clippy::too_many_arguments)]
+fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, order: &[String], active: Option<&str>, only: Option<&HashSet<String>>) -> El {
     // A narrow review leaves out the totals and the file's place, then the line folding.
     let width = s.review_width();
     let (compact, tight) = (width < 760.0, width < 660.0);
@@ -211,7 +282,7 @@ fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, o
     let mut start = row().key("review-toolbar-start").gap(8.0).center_y().shrink().min_w(0.0).clip_x().child(tree);
     if let Some(sr) = sr {
         start = start.child(sources(s, p, sid, sr));
-        let (added, removed) = sr.totals();
+        let (added, removed) = sr.meta.iter().filter(|m| only.is_none_or(|o| o.contains(&m.path))).fold((0, 0), |(a, d), m| (a + m.additions, d + m.deletions));
         if added + removed > 0 && !compact {
             start = start.child(counts(p, added, removed));
         }
@@ -393,7 +464,7 @@ fn segmented<T: Copy + 'static>(p: &Pal, key: &'static str, items: [(&'static st
 }
 
 /// The file list: a filter over the change tree, or the files it matches.
-fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: Option<&str>) -> El {
+fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: Option<&str>, only: Option<&HashSet<String>>) -> El {
     let filter = chrome::filter_field(
         p,
         "review-filter",
@@ -405,7 +476,7 @@ fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: 
         |s: &mut State, tx: &mut Tx| {
             let Some(sid) = s.review_session().map(str::to_owned) else { return };
             let query = s.review.filter.text.trim().to_owned();
-            if let Some(first) = s.review.pane.sessions.get(&sid).map(|sr| matches(sr, &query)).and_then(|m| m.into_iter().next()) {
+            if let Some(first) = s.review.pane.sessions.get(&sid).map(|sr| matches(sr, &query, s.review_files().as_ref())).and_then(|m| m.into_iter().next()) {
                 show_file(s, &sid, &first, tx);
             }
         },
@@ -417,8 +488,8 @@ fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: 
     let rows = match sr {
         None => col().child(text("Loading…").font(UI).color(p.muted).px(16.0).pt(8.0)),
         Some(sr) if sr.meta.is_empty() => col().child(text(if sr.load.ready() { "No changes" } else { "Loading…" }).font(UI).color(p.muted).px(16.0).pt(8.0)),
-        Some(sr) if !query.is_empty() => filtered(p, sid, sr, query, active),
-        Some(sr) => tree(p, sid, sr, active),
+        Some(sr) if !query.is_empty() => filtered(p, sid, sr, query, active, only),
+        Some(sr) => tree(p, sid, sr, active, only),
     };
     col()
         .key("review-files")
@@ -433,11 +504,18 @@ fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: 
 }
 
 /// The change tree: folders open until shut, each file its change letter.
-fn tree(p: &Pal, sid: &str, sr: &SessionReview, active: Option<&str>) -> El {
+fn tree(p: &Pal, sid: &str, sr: &SessionReview, active: Option<&str>, only: Option<&HashSet<String>>) -> El {
     let mut list = col().role("tree").label("Changed files");
     for i in 0..sr.tree.visible_len() {
         let Some((node, tr)) = sr.tree.row(i) else { continue };
         let (id, dir) = (tr.id.to_owned(), node.dir);
+        // A suggested commit shown alone: its files and the folders they're in.
+        if let Some(only) = only {
+            let keep = if dir { only.iter().any(|f| f.starts_with(&format!("{id}/"))) } else { only.contains(&id) };
+            if !keep {
+                continue;
+            }
+        }
         let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
         let on = active == Some(tr.id);
         let mut r = chrome::tree_row_in(p, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE).key(format!("rt:{id}"));
@@ -460,8 +538,8 @@ fn tree(p: &Pal, sid: &str, sr: &SessionReview, active: Option<&str>) -> El {
 }
 
 /// The files the filter matches, each with its folder and counts.
-fn filtered(p: &Pal, sid: &str, sr: &SessionReview, query: &str, active: Option<&str>) -> El {
-    let found = matches(sr, query);
+fn filtered(p: &Pal, sid: &str, sr: &SessionReview, query: &str, active: Option<&str>, only: Option<&HashSet<String>>) -> El {
+    let found = matches(sr, query, only);
     if found.is_empty() {
         return col().child(text("No matches").font(UI).color(p.muted).px(12.0).pt(8.0));
     }
@@ -497,14 +575,15 @@ fn filtered(p: &Pal, sid: &str, sr: &SessionReview, query: &str, active: Option<
 }
 
 /// The changed files whose path holds `query`, in the tree's order.
-fn matches(sr: &SessionReview, query: &str) -> Vec<String> {
-    let all: Vec<String> = order(sr);
+fn matches(sr: &SessionReview, query: &str, only: Option<&HashSet<String>>) -> Vec<String> {
+    let all: Vec<String> = order(sr, only);
     engine::data::filter_review_files(&all, query)
 }
 
-/// The changed files in the tree's order: folders before files at each level, by name.
-fn order(sr: &SessionReview) -> Vec<String> {
-    let mut paths: Vec<String> = sr.meta.iter().map(|m| m.path.clone()).collect();
+/// The changed files in the tree's order: folders before files at each level, by name; only
+/// those in `only` when given (a suggested commit's).
+pub(crate) fn order(sr: &SessionReview, only: Option<&HashSet<String>>) -> Vec<String> {
+    let mut paths: Vec<String> = sr.meta.iter().filter(|m| only.is_none_or(|o| o.contains(&m.path))).map(|m| m.path.clone()).collect();
     paths.sort_by(|a, b| tree_order(a, b));
     paths
 }

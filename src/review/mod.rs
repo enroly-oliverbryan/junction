@@ -60,6 +60,10 @@ pub struct Review {
     added: f32,
     /// The file list's filter.
     pub filter: TextEdit,
+    /// The suggested commit the review shows alone (`State::review_commit`), by id: the
+    /// uncommitted changes of its files only. Ignored once it's no longer pending for the
+    /// review's session (`State::review_scope`).
+    pub scope: Option<i64>,
     /// The session the review last read for.
     shown: Option<String>,
     /// The split between the chat and the review as last laid out, for turning the divider's
@@ -85,6 +89,7 @@ impl Default for Review {
             open: false,
             added: 0.0,
             filter: TextEdit::new(""),
+            scope: None,
             shown: None,
             split_w: 0.0,
             rail_h: 0.0,
@@ -117,6 +122,37 @@ impl State {
             self.inspector.set_open(true);
         }
         sync_layout(self);
+    }
+
+    /// The suggested commit the review shows alone, while it's pending for the review's session.
+    pub(crate) fn review_scope(&self) -> Option<&crate::model::CommitSuggestion> {
+        let (id, sid) = (self.review.scope?, self.review_session()?);
+        self.commits_for(sid).find(|c| c.id == id)
+    }
+
+    /// The review's files, as the scope has them: its suggested commit's files, else all.
+    pub(crate) fn review_files(&self) -> Option<std::collections::HashSet<String>> {
+        self.review_scope().map(|c| c.files.iter().map(|f| f.trim_start_matches("./").to_owned()).collect())
+    }
+
+    /// Reviews suggested commit `id` alone (its tray row's Open diff, or its pill over the
+    /// review): the review opens on the uncommitted changes, showing only the commit's files.
+    /// `None` goes back to all the changes.
+    pub(crate) fn review_commit(&mut self, id: Option<i64>, tx: &mut Tx) {
+        tx.instant();
+        self.review.scope = id;
+        if id.is_none() {
+            return;
+        }
+        if !self.review.open {
+            self.toggle_review();
+        }
+        sync_layout(self);
+        let Some(sid) = self.review_session().map(str::to_owned) else { return };
+        if self.review.pane.sessions.get(&sid).is_some_and(|sr| sr.mode != ChangeMode::Git) {
+            engine::set_session_mode(self, &sid, ChangeMode::Git);
+        }
+        keep_in_scope(self, tx);
     }
 
     /// Opens the review on `path`, near `line` when given (a comment card's press).
@@ -220,6 +256,20 @@ pub(crate) fn set_wrap(s: &mut State, wrap: bool) {
     sync_wrap(s);
 }
 
+/// While the review shows one suggested commit, the diff shows one of its files: the first
+/// in the tree's order when it's on another (as it is on scoping, or after a read). True when
+/// it moved.
+fn keep_in_scope(s: &mut State, tx: &mut Tx) -> bool {
+    let (Some(files), Some(sid)) = (s.review_files(), s.review_session().map(str::to_owned)) else { return false };
+    let Some(sr) = s.review.pane.sessions.get(&sid) else { return false };
+    if sr.active_path.as_ref().is_some_and(|a| files.contains(a)) {
+        return false;
+    }
+    let Some(first) = view::order(sr, Some(&files)).into_iter().next() else { return false };
+    view::show_file(s, &sid, &first, tx);
+    true
+}
+
 /// A live event that may change what a session changed.
 pub fn event(s: &mut State, ty: &str, data: &Value) {
     if ty == "vcs.branch.updated" {
@@ -238,6 +288,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = engine::poll(s, tx);
     changed |= sync_wrap(s);
     changed |= rail::follow(s);
+    changed |= keep_in_scope(s, tx);
     let replies: Vec<ReviewReply> = s.review.replies.1.try_iter().collect();
     for reply in replies {
         engine::apply_reply(s, reply, tx);
@@ -377,6 +428,10 @@ pub(crate) fn set_expand(s: &mut State, mode: ExpandMode) {
 }
 
 pub(crate) fn set_source(s: &mut State, sid: &str, mode: ChangeMode) {
+    // A suggested commit is uncommitted changes: another source shows all of its own.
+    if mode != ChangeMode::Git {
+        s.review.scope = None;
+    }
     engine::set_session_mode(s, sid, mode);
 }
 
@@ -426,6 +481,38 @@ mod tests {
         s.review.pane.sessions.get_mut(&sid).unwrap().diffs.set_wrap(false);
         poll(&mut s, &mut Tx::default());
         assert!(s.review.pane.sessions[&sid].diffs.wrap());
+    }
+
+    #[test]
+    fn a_suggested_commit_shows_its_files_alone_until_all_changes_is_picked() {
+        let mut s = crate::init();
+        crate::scene_review_commit(&mut s);
+        let sid = s.review_session().unwrap().to_owned();
+        let files = s.review_files().expect("the review shows one commit");
+        let shown = view::order(&s.review.pane.sessions[&sid], Some(&files));
+        assert_eq!(shown, ["packages/tags/src/bulk-apply-menu.ts", "packages/tags/src/tag-service.ts"]);
+        let active = s.review.pane.sessions[&sid].active_path.clone().unwrap();
+        assert!(files.contains(&active), "the diff shows one of its files");
+        // The other commit: its one file, which the diff moves to.
+        let other = s.agents.commits.list[1].id;
+        let mut tx = Tx::default();
+        s.review_commit(Some(other), &mut tx);
+        assert_eq!(s.review.pane.sessions[&sid].active_path.as_deref(), Some("packages/tags/test/tag-service.test.ts"));
+        // Another source shows all of its own changes.
+        set_source(&mut s, &sid, ChangeMode::Turn);
+        assert!(s.review_files().is_none());
+    }
+
+    #[test]
+    fn open_diff_opens_the_review_on_its_commit() {
+        let mut s = crate::init();
+        crate::scene_review_commit(&mut s);
+        let id = s.agents.commits.list[1].id;
+        s.toggle_review();
+        assert!(s.review_session().is_none());
+        s.review_commit(Some(id), &mut Tx::default());
+        assert!(s.review_session().is_some(), "the review opens");
+        assert_eq!(s.review_scope().map(|c| c.id), Some(id));
     }
 
     #[test]
