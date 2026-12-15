@@ -185,6 +185,32 @@ pub fn sync_layout(s: &mut State) {
             engine::refresh_on_open(s, &sid);
         }
     }
+    sync_wrap(s);
+}
+
+/// Each session's diff wraps long lines or not as Settings has it (`Settings::review_wrap`); a
+/// read's fresh diff comes in with the engine's own choice, so this runs after it lands.
+fn sync_wrap(s: &mut State) -> bool {
+    let wrap = s.settings.review_wrap;
+    let pane = &mut s.review.pane;
+    let mut changed = false;
+    if pane.empty_diffs.wrap() != wrap {
+        pane.empty_diffs.set_wrap(wrap);
+    }
+    for sr in pane.sessions.values_mut().filter(|sr| sr.diffs.wrap() != wrap) {
+        sr.diffs.set_wrap(wrap);
+        sr.stamp += 1;
+        changed = true;
+    }
+    changed
+}
+
+/// Wraps long lines in the review's diffs, or lets them scroll sideways.
+pub(crate) fn set_wrap(s: &mut State, wrap: bool) {
+    if s.settings.review_wrap != wrap {
+        s.update_settings(|st| st.review_wrap = wrap);
+    }
+    sync_wrap(s);
 }
 
 /// A live event that may change what a session changed.
@@ -203,6 +229,7 @@ pub fn event(s: &mut State, ty: &str, data: &Value) {
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     sync_layout(s);
     let mut changed = engine::poll(s, tx);
+    changed |= sync_wrap(s);
     let replies: Vec<ReviewReply> = s.review.replies.1.try_iter().collect();
     for reply in replies {
         engine::apply_reply(s, reply, tx);
@@ -375,8 +402,22 @@ mod tests {
         let sid = s.review_session().expect("the review shows the chat's session").to_owned();
         let sr = &s.review.pane.sessions[&sid];
         assert!(sr.load.ready());
-        assert_eq!(sr.meta.len(), 3);
+        assert_eq!(sr.meta.len(), 4);
         assert!(sr.active_path.is_some());
+    }
+
+    #[test]
+    fn diffs_follow_the_wrap_setting_and_dont_wrap_by_default() {
+        let mut s = crate::init();
+        crate::scene_review(&mut s);
+        let sid = s.review_session().unwrap().to_owned();
+        assert!(!s.review.pane.sessions[&sid].diffs.wrap(), "the overview rail lines up only without wrapping");
+        set_wrap(&mut s, true);
+        assert!(s.review.pane.sessions[&sid].diffs.wrap());
+        // A fresh read's diff takes the setting at the next poll.
+        s.review.pane.sessions.get_mut(&sid).unwrap().diffs.set_wrap(false);
+        poll(&mut s, &mut Tx::default());
+        assert!(s.review.pane.sessions[&sid].diffs.wrap());
     }
 
     #[test]

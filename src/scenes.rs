@@ -100,6 +100,7 @@ pub const ALL: &[Scene] = &[
     ("review", scene_review),
     ("review-comment", scene_review_comment),
     ("review-unified", scene_review_unified),
+    ("review-long", scene_review_long),
     ("master", scene_master),
     ("master-chat", scene_master_chat),
     ("settings-master", scene_settings_master),
@@ -141,6 +142,21 @@ pub(crate) fn scene_review_comment(s: &mut State) {
     );
 }
 
+/// A long file's diff, its changes far apart: the overview rail along its right edge marks each
+/// change where it is in the diff.
+pub(crate) fn scene_review_long(s: &mut State) {
+    scene_review(s);
+    // As a 2400-wide window lays it out: the review at its own width.
+    s.review.open = false;
+    crate::review::sync_layout(s);
+    s.board_w = 1740.0;
+    s.review.open = true;
+    crate::review::sync_layout(s);
+    let sid = s.review_session().expect("the review's session").to_owned();
+    let mut tx = rune::Tx::default();
+    crate::review::view::show_file(s, &sid, "packages/tags/src/tag-store.ts", &mut tx);
+}
+
 /// The review in the unified layout, its file list shut.
 pub(crate) fn scene_review_unified(s: &mut State) {
     scene_review(s);
@@ -151,6 +167,7 @@ pub(crate) fn scene_review_unified(s: &mut State) {
 
 /// What the review scenes' session changed, as the engine reads a fixture.
 fn review_fixture() -> serde_json::Value {
+    let (long_patch, long_text, long_adds, long_dels) = long_file_change();
     let menu = "\
 diff --git a/packages/tags/src/bulk-apply-menu.ts b/packages/tags/src/bulk-apply-menu.ts
 --- a/packages/tags/src/bulk-apply-menu.ts
@@ -216,8 +233,96 @@ new file mode 100644
             { "file": "packages/tags/src/bulk-apply-menu.ts", "status": "modified", "patch": menu, "additions": 5, "deletions": 2 },
             { "file": "packages/tags/src/tag-service.ts", "status": "modified", "patch": service, "additions": 5, "deletions": 2 },
             { "file": "packages/tags/test/tag-service.test.ts", "status": "added", "patch": test, "additions": 14, "deletions": 0 },
+            { "file": "packages/tags/src/tag-store.ts", "status": "modified", "patch": long_patch, "additions": long_adds, "deletions": long_dels },
         ]},
+        "file_contents": { "packages/tags/src/tag-store.ts": long_text },
     })
+}
+
+/// A long file changed in several places far apart, some of its lines long enough to wrap: for
+/// the overview rail along the diff's right edge and folding unchanged lines.
+fn long_file_change() -> (String, String, usize, usize) {
+    let old: Vec<String> = (1..=220)
+        .map(|n| match n % 9 {
+            0 => format!("  // Tag store {n}: tags are kept by venue, then by name, so a bulk apply across a large guest list reads each venue's tags once and filters them in memory."),
+            3 => format!("  readTags{n}(venue: VenueId): Tag[] {{ return this.byVenue.get(venue) ?? []; }}"),
+            _ => format!("  private field{n} = new Map<string, Tag>();"),
+        })
+        .collect();
+    // (old line, what it becomes): replaced, a line added after it, or dropped.
+    enum Edit { Replace(&'static str), After(&'static str), Drop }
+    let edits = [
+        (12, Edit::Replace("  private archived = new Set<TagId>(); // archived tags stay stored but leave every list the menu and the catalog page show to guests")),
+        (13, Edit::After("  private query = \"\";")),
+        (70, Edit::Drop),
+        (71, Edit::Replace("  listVisible(venue: VenueId, query = \"\"): Tag[] { return this.readTags3(venue).filter((t) => !this.archived.has(t.id) && t.name.toLowerCase().includes(query.toLowerCase())); }")),
+        (140, Edit::After("  archive(id: TagId) { this.archived.add(id); }")),
+        (141, Edit::After("  unarchive(id: TagId) { this.archived.delete(id); }")),
+        (205, Edit::Replace("  // Archived tags are skipped by listVisible; readTags still returns them for the admin export, which lists every tag a venue has ever had.")),
+    ];
+    // The change as a run of context, removed and added lines, each with its line numbers.
+    enum Op { Same(usize, usize), Del(usize), Add(usize, String) }
+    let (mut ops, mut new, mut n) = (Vec::new(), Vec::new(), 0usize);
+    for (i, line) in old.iter().enumerate() {
+        let o = i + 1;
+        match edits.iter().find(|(at, _)| *at == o).map(|(_, e)| e) {
+            Some(Edit::Replace(t)) => {
+                ops.push(Op::Del(o));
+                n += 1;
+                new.push(t.to_string());
+                ops.push(Op::Add(n, t.to_string()));
+            }
+            Some(Edit::After(t)) => {
+                n += 1;
+                new.push(line.clone());
+                ops.push(Op::Same(o, n));
+                n += 1;
+                new.push(t.to_string());
+                ops.push(Op::Add(n, t.to_string()));
+            }
+            Some(Edit::Drop) => ops.push(Op::Del(o)),
+            None => {
+                n += 1;
+                new.push(line.clone());
+                ops.push(Op::Same(o, n));
+            }
+        }
+    }
+    // Hunks: each change with 3 lines around it, close ones merged.
+    let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, op)| !matches!(op, Op::Same(..))).map(|(i, _)| i).collect();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for &i in &changed {
+        let (a, b) = (i.saturating_sub(3), (i + 3).min(ops.len() - 1));
+        match ranges.last_mut() {
+            Some(r) if a <= r.1 + 1 => r.1 = b,
+            _ => ranges.push((a, b)),
+        }
+    }
+    let path = "packages/tags/src/tag-store.ts";
+    let mut patch = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
+    let (mut adds, mut dels) = (0, 0);
+    for (a, b) in ranges {
+        let span = &ops[a..=b];
+        let old_start = span.iter().find_map(|op| match op { Op::Same(o, _) | Op::Del(o) => Some(*o), Op::Add(..) => None }).unwrap_or(1);
+        let new_start = span.iter().find_map(|op| match op { Op::Same(_, n) | Op::Add(n, _) => Some(*n), Op::Del(..) => None }).unwrap_or(1);
+        let old_len = span.iter().filter(|op| !matches!(op, Op::Add(..))).count();
+        let new_len = span.iter().filter(|op| !matches!(op, Op::Del(..))).count();
+        patch.push_str(&format!("@@ -{old_start},{old_len} +{new_start},{new_len} @@\n"));
+        for op in span {
+            match op {
+                Op::Same(o, _) => patch.push_str(&format!(" {}\n", old[o - 1])),
+                Op::Del(o) => {
+                    dels += 1;
+                    patch.push_str(&format!("-{}\n", old[o - 1]));
+                }
+                Op::Add(_, t) => {
+                    adds += 1;
+                    patch.push_str(&format!("+{t}\n"));
+                }
+            }
+        }
+    }
+    (patch, new.join("\n") + "\n", adds, dels)
 }
 
 /// The master's circle in the Light theme with an orange accent.

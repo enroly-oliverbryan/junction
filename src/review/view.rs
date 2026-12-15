@@ -63,6 +63,13 @@ static COLLAPSE_LINES: Icon = Icon {
     body: r#"<path d="M5.5 2.5L8 5L10.5 2.5M5.5 13.5L8 11L10.5 13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.5 8H13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
+/// Wrap lines: a line running on under itself.
+static WRAP: Icon = Icon {
+    name: "review-wrap",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5H13.5M2.5 8H11.25C12.4926 8 13.5 9.00736 13.5 10.25C13.5 11.4926 12.4926 12.5 11.25 12.5H8.5M2.5 12.5H5.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M10 11L8.5 12.5L10 14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// The chat header's button that opens and closes the review.
 pub fn toggle(s: &State, k: &Kit) -> El {
     let open = s.review.open;
@@ -182,7 +189,7 @@ fn message(p: &Pal, key: &'static str, title: &str, detail: Option<String>) -> E
 fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, order: &[String], active: Option<&str>) -> El {
     // A narrow review leaves out the totals and the file's place, then the line folding.
     let width = s.review_width();
-    let (compact, tight) = (width < 720.0, width < 620.0);
+    let (compact, tight) = (width < 760.0, width < 660.0);
     let tree_open = s.settings.review_tree;
     let tree = el()
         .key("review-tree-toggle")
@@ -247,6 +254,26 @@ fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, o
         ],
         super::set_expand,
     )));
+    let wrap = s.settings.review_wrap;
+    let wrap_help = if wrap { "Don't wrap long lines" } else { "Wrap long lines" };
+    end = end.child(
+        el()
+            .key("review-wrap")
+            .size(32.0, 28.0)
+            .radius(6.0)
+            .center()
+            .fill(if wrap { p.layer2 } else { Color::TRANSPARENT })
+            .hover(if wrap { p.layer2 } else { p.hover })
+            .role("button")
+            .checked(wrap)
+            .label("Wrap long lines")
+            .help(wrap_help)
+            .child(icon(&WRAP, 16.0).color(if wrap { p.icon } else { p.icon_muted }))
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                super::set_wrap(s, !wrap);
+            }),
+    );
     let style = s.review.pane.diff_mode;
     end = end.child(segmented(
         p,

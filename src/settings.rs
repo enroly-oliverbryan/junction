@@ -93,10 +93,13 @@ pub struct Settings {
     /// are left to go: the pane is wider now.)
     pub pane_width: Option<f32>,
     /// The review beside the chat (`review/`): its width as last dragged (None until dragged),
-    /// its diffs split side by side or unified, and whether its file list shows.
+    /// its diffs split side by side or unified, whether its file list shows, and whether long
+    /// lines wrap (off: they scroll sideways, and the overview rail lines up with the diff, as it
+    /// counts rows, not their heights).
     pub review_width: Option<f32>,
     pub review_split: bool,
     pub review_tree: bool,
+    pub review_wrap: bool,
     /// Light or Dark.
     pub appearance: Appearance,
     /// The accent, `#rrggbb`. None: the theme's own.
@@ -205,6 +208,7 @@ impl Default for Settings {
             review_width: None,
             review_split: true,
             review_tree: true,
+            review_wrap: false,
             appearance: Appearance::default(),
             accent: None,
             updates: true,
