@@ -1,0 +1,538 @@
+//! The review pane as OpenCode Desktop draws its Review tab (`plugins/review/panel.js`): a
+//! toolbar (the file list's toggle, the change source, the totals and the file's place among
+//! them; the file arrows, Open in, Show all lines / Hide unchanged lines, Unified / Split, and
+//! a close), the file list (a filter over the change tree, each file's change letter), and the
+//! picked file's diff, whose lines take comments.
+
+use std::cmp::Ordering;
+use std::path::Path;
+
+use opencode_code_view::{DiffViewer, ExpandMode};
+use opencode_feature_annotations::line_comments;
+use opencode_feature_review::{self as engine, ChangeMode, SessionReview};
+use opencode_ui::palette::Pal;
+use opencode_ui::panel_chrome as chrome;
+use rune::{Color, Cx, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::diff::DiffMode;
+use rune_kit::glyphs;
+use rune_kit::{IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::tree_icons;
+
+use crate::State;
+
+const BAR_H: f32 = 44.0;
+const TREE_W: f32 = 248.0;
+const UI: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+const UI_MEDIUM: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
+const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(13.0).tracking(0.05).features("'tnum' 1");
+
+/// Desktop's review mark (`review`): a page with a diff's lines.
+pub static REVIEW: Icon = Icon {
+    name: "junction-review",
+    view: 16.0,
+    body: r#"<path d="M3.5 1.5H10L12.5 4V14.5H3.5V1.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/><path d="M8 5V9M6 7H10M6 11.5H10" stroke="currentColor" stroke-linecap="round" fill="none"/>"#,
+};
+static ARROW_LEFT: Icon = Icon {
+    name: "review-arrow-left",
+    view: 16.0,
+    body: r#"<g transform="rotate(270 8 8)"><path d="M8 12.5V3.5M11.5 7L8 3.5L4.5 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>"#,
+};
+static ARROW_RIGHT: Icon = Icon {
+    name: "review-arrow-right",
+    view: 16.0,
+    body: r#"<g transform="rotate(90 8 8)"><path d="M8 12.5V3.5M11.5 7L8 3.5L4.5 7" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/></g>"#,
+};
+static UNIFIED: Icon = Icon {
+    name: "review-unified",
+    view: 16.0,
+    body: r#"<path d="M14.5 13.5H1.5V2.5H14.5V13.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect opacity="0.5" x="3" y="4" width="10" height="3" fill="currentColor"/><rect opacity="0.5" x="3" y="9" width="10" height="3" fill="currentColor"/>"#,
+};
+static SPLIT: Icon = Icon {
+    name: "review-split",
+    view: 16.0,
+    body: r#"<path d="M14.5 13.5H1.5V2.5H14.5V13.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><rect opacity="0.5" x="3" y="4" width="4" height="8" fill="currentColor"/><rect opacity="0.5" x="9" y="4" width="4" height="8" fill="currentColor"/>"#,
+};
+static EXPAND_LINES: Icon = Icon {
+    name: "review-expand-lines",
+    view: 16.0,
+    body: r#"<path d="M10.5 4.5L8 2L5.5 4.5M10.5 11.5L8 14L5.5 11.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.5 8H13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static COLLAPSE_LINES: Icon = Icon {
+    name: "review-collapse-lines",
+    view: 16.0,
+    body: r#"<path d="M5.5 2.5L8 5L10.5 2.5M5.5 13.5L8 11L10.5 13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M2.5 8H13.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// The chat header's button that opens and closes the review.
+pub fn toggle(s: &State, k: &Kit) -> El {
+    let open = s.review.open;
+    let label = if open { "Close review" } else { "Review changes" };
+    IconButton::new(&REVIEW)
+        .label(label)
+        .help(format!("{label}  ⌃⌘R"))
+        .on_press(|s: &mut State| s.toggle_review())
+        .build(k)
+        .key("review-toggle")
+}
+
+/// The review of session `sid`, beside the chat.
+pub fn pane(s: &State, k: &Kit, sid: &str) -> El {
+    let p = &*crate::chat::palette(k);
+    let sr = s.review.pane.sessions.get(sid);
+    let order = sr.map(order).unwrap_or_default();
+    let active = sr.and_then(|sr| sr.active_path.clone());
+    let mut body = row().key("review-body").w_full().grow(1.0).min_h(0.0).items_stretch();
+    if s.settings.review_tree {
+        body = body.child(file_list(s, p, sid, sr, active.as_deref()));
+    }
+    body = body.child(main(s, p, sid, sr));
+    col()
+        .key("review")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .fill(p.bg_base)
+        .child(toolbar(s, k, p, sid, sr, &order, active.as_deref()))
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(body)
+}
+
+/// The changes, or why there are none to show.
+fn main(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>) -> El {
+    let main = col().key("review-main").grow(1.0).shrink().min_w(0.0).h_full();
+    let Some(sr) = sr else { return main.child(message(p, "review-loading", "Loading changes…", None)) };
+    let files = sr.meta.len();
+    if files == 0 {
+        if let Some(why) = sr.load.failed() {
+            let sid = sid.to_owned();
+            let retry = el()
+                .key("review-retry")
+                .h(28.0)
+                .px(10.0)
+                .radius(6.0)
+                .center()
+                .fill(p.layer2)
+                .hover(p.hover)
+                .role("button")
+                .label("Try again")
+                .child(text("Try again").font(UI_MEDIUM).color(p.text))
+                .on_press(move |s: &mut State| engine::refresh(s, &sid));
+            return main.child(message(p, "review-failed", "Couldn't read the changes", Some(why.to_owned())).child(retry));
+        }
+        if !sr.load.ready() {
+            return main.child(message(p, "review-loading", "Loading changes…", None));
+        }
+        if sr.load.no_git() {
+            return main.child(message(p, "review-no-git", "Not a git repository", Some("This session's folder isn't under version control, so there are no changes to review.".into())));
+        }
+        return main.child(message(p, "review-empty", "No file changes yet", Some(sr.mode.empty_label().to_owned())));
+    }
+    let (get, get_mut) = (sid.to_owned(), sid.to_owned());
+    let viewer = DiffViewer::new(
+        format!("review-diff-{sid}"),
+        move |s: &State| s.review.pane.sessions.get(&get).map_or(&s.review.pane.empty_diffs, |r| &r.diffs),
+        move |s: &mut State| {
+            let review = &mut s.review.pane;
+            match review.sessions.get_mut(&get_mut) {
+                Some(r) => &mut r.diffs,
+                None => &mut review.empty_diffs,
+            }
+        },
+    )
+    .overview(true)
+    .on_fetch_text(|s: &mut State, f: usize| engine::request_file_text(s, f))
+    .notes(super::notes(sid))
+    .build(s, p);
+    let pane_sid = sid.to_owned();
+    main.child(
+        col()
+            .key(format!("review-diff-pane-{sid}"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            // Narrower than a split diff reads, the diff goes unified without changing the setting.
+            .on_layout_tx(move |s: &mut State, r: [f32; 4], tx: &mut Tx| {
+                if engine::set_pane_width(s, &pane_sid, r[2], false) {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+            })
+            .child(viewer),
+    )
+}
+
+/// Desktop's empty Review: a title and a line under it, centred.
+fn message(p: &Pal, key: &'static str, title: &str, detail: Option<String>) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(8.0)
+        .padding(24.0)
+        .pb(120.0)
+        .child(icon(&REVIEW, 20.0).color(p.icon_muted).mb(4.0))
+        .child(text(title.to_owned()).font(UI_MEDIUM).color(p.text).wrap())
+        .children(detail.map(|d| text(d).font(TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap().max_w(320.0)))
+}
+
+/// The toolbar: the file list's toggle, the source, the totals and the file's place; the file
+/// arrows, Open in, the line folding, the layout, and a close.
+fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, order: &[String], active: Option<&str>) -> El {
+    // A narrow review leaves out the totals and the file's place, then the line folding.
+    let width = s.review_width();
+    let (compact, tight) = (width < 720.0, width < 620.0);
+    let tree_open = s.settings.review_tree;
+    let tree = el()
+        .key("review-tree-toggle")
+        .size(32.0, 28.0)
+        .radius(6.0)
+        .center()
+        .fill(if tree_open { p.layer2 } else { Color::TRANSPARENT })
+        .hover(if tree_open { p.layer2 } else { p.hover })
+        .role("button")
+        .label(if tree_open { "Hide the file list" } else { "Show the file list" })
+        .help(if tree_open { "Hide the file list" } else { "Show the file list" })
+        .child(icon(&chrome::FILETREE, 16.0).color(p.icon))
+        .on_press(|s: &mut State| {
+            let open = !s.settings.review_tree;
+            s.update_settings(|st| st.review_tree = open);
+        });
+    let mut start = row().key("review-toolbar-start").gap(8.0).center_y().shrink().min_w(0.0).clip_x().child(tree);
+    if let Some(sr) = sr {
+        start = start.child(sources(s, p, sid, sr));
+        let (added, removed) = sr.totals();
+        if added + removed > 0 && !compact {
+            start = start.child(counts(p, added, removed));
+        }
+        if !order.is_empty() && !compact {
+            let at = active.and_then(|a| order.iter().position(|o| o == a)).map_or(1, |i| i + 1);
+            start = start.child(text(format!("{at}/{}", order.len())).font(COUNT).color(p.faint));
+        }
+    }
+    let index = active.and_then(|a| order.iter().position(|o| o == a));
+    let step = |by: isize| -> Option<String> {
+        if order.is_empty() {
+            return None;
+        }
+        let at = index.unwrap_or(0) as isize;
+        let n = order.len() as isize;
+        Some(order[(((at + by) % n + n) % n) as usize].clone())
+    };
+    let arrows = row()
+        .gap(2.0)
+        .child(arrow(p, sid, "review-prev-file", &ARROW_LEFT, "Previous file", step(-1)))
+        .child(arrow(p, sid, "review-next-file", &ARROW_RIGHT, "Next file", step(1)));
+    let mut end = row().key("review-toolbar-end").gap(8.0).center_y().child(arrows);
+    if let Some(path) = active {
+        let (sid, path) = (sid.to_owned(), path.to_owned());
+        let label = crate::editor::open_in_label(s.settings.editor.as_deref());
+        end = end.child(
+            IconButton::new(crate::editor::mark(s.settings.editor.as_deref(), k.dark).unwrap_or(&glyphs::FILE_CODE))
+                .label(label.clone())
+                .help(format!("{label}: this file"))
+                .on_press(move |s: &mut State| open_in_editor(s, &sid, &path))
+                .build(k)
+                .key("review-open-in"),
+        );
+    }
+    let expand = s.review.pane.expand_mode;
+    end = end.children((!tight).then(|| segmented(
+        p,
+        "review-expand",
+        [
+            ("review-expand-all", &EXPAND_LINES, "Show all lines", expand == ExpandMode::Expand, ExpandMode::Expand),
+            ("review-collapse-unchanged", &COLLAPSE_LINES, "Hide unchanged lines", expand == ExpandMode::Collapse, ExpandMode::Collapse),
+        ],
+        super::set_expand,
+    )));
+    let style = s.review.pane.diff_mode;
+    end = end.child(segmented(
+        p,
+        "review-style",
+        [
+            ("review-style-unified", &UNIFIED, "Unified diff", style == DiffMode::Unified, DiffMode::Unified),
+            ("review-style-split", &SPLIT, "Split diff", style == DiffMode::Split, DiffMode::Split),
+        ],
+        super::set_style,
+    ));
+    let close = IconButton::new(&glyphs::CLOSE)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Close review")
+        .help("Close review  ⌃⌘R")
+        .on_press(|s: &mut State| s.toggle_review())
+        .build(k)
+        .key("review-close");
+    row()
+        .key("review-toolbar")
+        .w_full()
+        .min_w(0.0)
+        .h(BAR_H)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .clip_x()
+        .child(start)
+        .child(el().grow(1.0).min_w(0.0))
+        .child(end)
+        .child(close)
+}
+
+/// The change source: the folder's uncommitted changes, the branch's against the default
+/// branch (while it's on another), or the last turn's.
+fn sources(_s: &State, p: &Pal, sid: &str, sr: &SessionReview) -> El {
+    let branch = matches!((&sr.branch_current, &sr.branch_default), (Some(c), Some(d)) if !c.is_empty() && !d.is_empty() && c != d);
+    let modes: &[ChangeMode] = if branch { &[ChangeMode::Git, ChangeMode::Branch, ChangeMode::Turn] } else { &[ChangeMode::Git, ChangeMode::Turn] };
+    let mut track = row().key("review-source").h(28.0).center_y().radius(6.0).fill(p.layer1).box_shadow(Pal::ring_out(p.border));
+    for &mode in modes {
+        let on = sr.mode == mode;
+        let (label, help) = match mode {
+            ChangeMode::Git => ("Uncommitted", "The folder's uncommitted changes".to_owned()),
+            ChangeMode::Branch => ("Branch", format!("{} against {}", sr.branch_current.as_deref().unwrap_or_default(), sr.branch_default.as_deref().unwrap_or_default())),
+            ChangeMode::Turn => ("Last turn", "What the agent's last turn changed".to_owned()),
+        };
+        let mut b = el()
+            .key(format!("review-source-{}", mode.name()))
+            .h(28.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { p.bg_base } else { Color::TRANSPARENT })
+            .box_shadow(Pal::ring_out(if on { p.q.border_strong } else { Color::TRANSPARENT }))
+            .role("button")
+            .checked(on)
+            .label(label)
+            .help(help)
+            .child(text(label).font(UI).color(if on { p.text } else { p.muted }));
+        if !on {
+            let sid = sid.to_owned();
+            b = b.hover(p.hover).on_press(move |s: &mut State| super::set_source(s, &sid, mode));
+        }
+        track = track.child(b);
+    }
+    track
+}
+
+/// `DiffChanges`: `+N` and `-M`.
+fn counts(p: &Pal, added: u32, removed: u32) -> El {
+    row()
+        .key("review-stats")
+        .gap(6.0)
+        .center_y()
+        .child(text(format!("+{added}")).font(COUNT).color(p.success))
+        .child(text(format!("-{removed}")).font(COUNT).color(p.danger))
+}
+
+/// A file arrow, quiet and inert without changes.
+fn arrow(p: &Pal, sid: &str, key: &'static str, glyph: &'static Icon, help: &'static str, go: Option<String>) -> El {
+    let b = el().key(key).size(30.0, 28.0).radius(6.0).center().role("button").label(help).help(help);
+    match go {
+        Some(path) => {
+            let sid = sid.to_owned();
+            b.hover(p.hover).child(icon(glyph, 16.0).color(p.icon)).on_press(move |s: &mut State, tx: &mut Tx| show_file(s, &sid, &path, tx))
+        }
+        None => b.child(icon(glyph, 16.0).color(p.icon.alpha(p.icon.a * 0.35))).inert(),
+    }
+}
+
+/// `segmented-control-v2`: a track of icon buttons, the picked one raised.
+fn segmented<T: Copy + 'static>(p: &Pal, key: &'static str, items: [(&'static str, &'static Icon, &'static str, bool, T); 2], pick: fn(&mut State, T)) -> El {
+    let mut track = row().key(key).h(28.0).center_y().radius(6.0).fill(p.layer1).box_shadow(Pal::ring_out(p.border));
+    for (k, glyph, help, on, value) in items {
+        let mut b = el()
+            .key(k)
+            .size(36.0, 28.0)
+            .radius(6.0)
+            .center()
+            .fill(if on { p.bg_base } else { Color::TRANSPARENT })
+            .box_shadow(Pal::ring_out(if on { p.q.border_strong } else { Color::TRANSPARENT }))
+            .role("button")
+            .checked(on)
+            .label(help)
+            .help(help)
+            .child(icon(glyph, 16.0).color(if on { p.icon } else { p.icon_muted }));
+        if !on {
+            b = b.hover(p.hover).on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                pick(s, value);
+            });
+        }
+        track = track.child(b);
+    }
+    track
+}
+
+/// The file list: a filter over the change tree, or the files it matches.
+fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: Option<&str>) -> El {
+    let filter = chrome::filter_field(
+        p,
+        "review-filter",
+        &s.review.filter,
+        "review-filter-frame",
+        "Filter files",
+        |s: &mut State| &mut s.review.filter,
+        // Enter shows the first file that matches.
+        |s: &mut State, tx: &mut Tx| {
+            let Some(sid) = s.review_session().map(str::to_owned) else { return };
+            let query = s.review.filter.text.trim().to_owned();
+            if let Some(first) = s.review.pane.sessions.get(&sid).map(|sr| matches(sr, &query)).and_then(|m| m.into_iter().next()) {
+                show_file(s, &sid, &first, tx);
+            }
+        },
+        |s: &mut State, _: &mut Tx| s.review.filter = rune::TextEdit::new(""),
+        false,
+        |_: &mut State, _: &rune::KeyEvent, _: &mut Tx| false,
+    );
+    let query = s.review.filter.text.trim();
+    let rows = match sr {
+        None => col().child(text("Loading…").font(UI).color(p.muted).px(16.0).pt(8.0)),
+        Some(sr) if sr.meta.is_empty() => col().child(text(if sr.load.ready() { "No changes" } else { "Loading…" }).font(UI).color(p.muted).px(16.0).pt(8.0)),
+        Some(sr) if !query.is_empty() => filtered(p, sid, sr, query, active),
+        Some(sr) => tree(p, sid, sr, active),
+    };
+    col()
+        .key("review-files")
+        .w(TREE_W)
+        .h_full()
+        .shrink()
+        .min_w(160.0)
+        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .pt(8.0)
+        .child(filter)
+        .child(rows.key("review-file-rows").w_full().grow(1.0).min_h(0.0).px(4.0).pb(8.0).scroll(ScrollSpec { stick_bottom: false }))
+}
+
+/// The change tree: folders open until shut, each file its change letter.
+fn tree(p: &Pal, sid: &str, sr: &SessionReview, active: Option<&str>) -> El {
+    let mut list = col().role("tree").label("Changed files");
+    for i in 0..sr.tree.visible_len() {
+        let Some((node, tr)) = sr.tree.row(i) else { continue };
+        let (id, dir) = (tr.id.to_owned(), node.dir);
+        let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
+        let on = active == Some(tr.id);
+        let mut r = chrome::tree_row_in(p, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE).key(format!("rt:{id}"));
+        let sid = sid.to_owned();
+        if dir {
+            r = r.on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.instant();
+                let open = s.review.pane.sessions.get(&sid).is_some_and(|sr| sr.tree.is_expanded(&id));
+                engine::expand_folder(s, &sid, &id, !open);
+            });
+        } else {
+            if let Some(m) = node.data.as_ref() {
+                r = r.child(chrome::change_letter(p, m.status).ml(6.0));
+            }
+            r = r.on_press(move |s: &mut State, tx: &mut Tx| show_file(s, &sid, &id, tx));
+        }
+        list = list.child(r);
+    }
+    list
+}
+
+/// The files the filter matches, each with its folder and counts.
+fn filtered(p: &Pal, sid: &str, sr: &SessionReview, query: &str, active: Option<&str>) -> El {
+    let found = matches(sr, query);
+    if found.is_empty() {
+        return col().child(text("No matches").font(UI).color(p.muted).px(12.0).pt(8.0));
+    }
+    let mut list = col().role("listbox");
+    for path in found {
+        let on = active == Some(path.as_str());
+        let (dir, name) = opencode_kit::path::split(&path);
+        let t = tree_icons::file(name);
+        let meta = sr.meta.iter().find(|m| m.path == path);
+        let sid = sid.to_owned();
+        let mut r = row()
+            .key(format!("rf:{path}"))
+            .w_full()
+            .h(28.0)
+            .px(6.0)
+            .gap(5.0)
+            .center_y()
+            .radius(5.0)
+            .fill(if on { p.pressed } else { Color::TRANSPARENT })
+            .hover(p.hover)
+            .role("option")
+            .label(path.clone())
+            .child(icon(t.icon(), 16.0).color(if on { t.color(p.dark) } else { p.icon_muted }))
+            .child(text(name.to_owned()).font(chrome::PIERRE).color(p.text).shrink().min_w(0.0).truncate_fade())
+            .child(text(dir.to_owned()).font(chrome::PIERRE).color(p.faint).grow(1.0).shrink().min_w(0.0).truncate_fade());
+        if let Some(m) = meta {
+            r = r.child(counts(p, m.additions, m.deletions));
+        }
+        let go = path.clone();
+        list = list.child(r.on_press(move |s: &mut State, tx: &mut Tx| show_file(s, &sid, &go, tx)));
+    }
+    list
+}
+
+/// The changed files whose path holds `query`, in the tree's order.
+fn matches(sr: &SessionReview, query: &str) -> Vec<String> {
+    let all: Vec<String> = order(sr);
+    engine::data::filter_review_files(&all, query)
+}
+
+/// The changed files in the tree's order: folders before files at each level, by name.
+fn order(sr: &SessionReview) -> Vec<String> {
+    let mut paths: Vec<String> = sr.meta.iter().map(|m| m.path.clone()).collect();
+    paths.sort_by(|a, b| tree_order(a, b));
+    paths
+}
+
+fn tree_order(a: &str, b: &str) -> Ordering {
+    let (pa, pb): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
+    for i in 0..pa.len().min(pb.len()) {
+        if pa[i] == pb[i] {
+            continue;
+        }
+        let (a_dir, b_dir) = (i + 1 < pa.len(), i + 1 < pb.len());
+        if a_dir != b_dir {
+            return if a_dir { Ordering::Less } else { Ordering::Greater };
+        }
+        return pa[i].to_lowercase().cmp(&pb[i].to_lowercase()).then(pa[i].cmp(pb[i]));
+    }
+    pa.len().cmp(&pb.len())
+}
+
+/// Shows `path` in session `sid`'s diff.
+pub(crate) fn show_file(s: &mut State, sid: &str, path: &str, tx: &mut Tx) {
+    tx.instant();
+    if let Some(sr) = s.review.pane.sessions.get_mut(sid) {
+        sr.show(path);
+    }
+    engine::request_missing_file_texts(s, sid);
+}
+
+/// Opens `path` of session `sid`'s folder in the editor from Settings, at the diff's selected
+/// line when there is one.
+pub(crate) fn open_in_editor(s: &mut State, sid: &str, path: &str) {
+    let Some(dir) = opencode_feature_review::ReviewHost::session_directory(s, sid) else { return };
+    let line = s.review.pane.sessions.get(sid).and_then(|sr| opencode_feature_annotations::line_comments::host::diff_doc_selection(&sr.diffs)).map(|r| r.ordered().0);
+    let target = crate::editor::Target { path: Path::new(dir).join(path), line, column: None };
+    crate::editor::open(&target, s.settings.editor.as_deref());
+}
+
+/// The Comment button over lines selected in the diff, and the window as it measures it.
+pub fn overlays(s: &State, p: &Pal, cx: &mut Cx<State>) -> Vec<El> {
+    use line_comments::selection::State as Sel;
+    if s.review_session().is_none() || matches!(s.review.comments.selection, Sel::Idle) {
+        return Vec::new();
+    }
+    // The button keeps inside the window, which it measures as OpenCode Desktop's `zoomed` root:
+    // laid in as a selection starts, so it's measured by the time the button shows.
+    let window = el().key("zoomed").absolute(0.0, 0.0).w_full().h_full();
+    std::iter::once(window).chain(line_comments::selection::toolbar(s, p, cx)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_go_in_the_trees_order() {
+        let mut paths = vec!["b.ts", "src/z.ts", "a.ts", "src/lib/x.ts", "README.md"];
+        paths.sort_by(|a, b| tree_order(a, b));
+        assert_eq!(paths, ["src/lib/x.ts", "src/z.ts", "a.ts", "b.ts", "README.md"]);
+    }
+}

@@ -227,6 +227,9 @@ pub enum LiveEvent {
     BackgroundEvent { ty: String, data: Value },
     /// A `LiveCommand::Background`'s answer.
     Background(Box<SubagentReply>),
+    /// An event that may change the files a session changed (`filesystem.changed`, a step or
+    /// run ending, a revert committed, a branch switched), for the review pane (`review/`).
+    FilesEvent { ty: String, data: Value },
     /// A `LiveCommand::Synthetic`'s outcome, by its message id.
     SyntheticSent { id: String, result: Result<(), String> },
     /// A recorded session told the master something (`tell_master`), for the next digest.
@@ -533,6 +536,9 @@ impl Runner {
         // The chat's running list follows shells and background jobs itself (`subagents.rs`).
         if ty.starts_with("shell.") || opencode_kit::model::is_job_event(ty) {
             (self.emit)(LiveEvent::BackgroundEvent { ty: ty.to_owned(), data: data.clone() });
+        }
+        if crate::review::FILES_EVENTS.contains(&ty) {
+            (self.emit)(LiveEvent::FilesEvent { ty: ty.to_owned(), data: data.clone() });
         }
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
@@ -1528,7 +1534,7 @@ mod tests {
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
-                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. }) => {}
+                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. }) => {}
                     Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_)) => {}
                 }
             }

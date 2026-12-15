@@ -23,6 +23,7 @@ mod pickers;
 mod pr_suggest;
 mod quotes;
 mod reactions;
+mod review;
 mod scenes;
 mod settings;
 mod setup;
@@ -70,6 +71,8 @@ pub struct State {
     /// The side pane: the selected ticket's detail and its session's chat, or a standalone
     /// session's chat (`pane_chat`).
     pub inspector: PaneState,
+    /// The review beside the side pane's chat, and its line comments (`review/`).
+    pub review: review::Review,
     /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
     pub copied: Option<(String, std::time::Instant)>,
     /// The toast stack at the window's bottom right (`toasts.rs`).
@@ -175,12 +178,13 @@ impl State {
         }
     }
 
-    /// Saves the side pane's width once a drag on its edge (or a double-click resetting it) ends.
+    /// Saves the side pane's width once a drag on its edge (or a double-click resetting it) ends:
+    /// the chat's, without the review beside it (`review/`).
     fn save_pane_widths(&mut self) {
         if self.inspector.is_resizing() {
             return;
         }
-        let w = Some(self.inspector.width());
+        let w = Some(self.chat_pane_width());
         if self.settings.pane_width.or(Some(self.inspector.default_width())) != w {
             self.update_settings(|st| st.pane_width = w);
         }
@@ -363,7 +367,8 @@ fn init() -> State {
         copied: None,
         toasts: Default::default(),
         // Wide enough for the chat under the ticket's detail.
-        inspector: PaneState::new(640.0).range(440.0, 1100.0).collapsed(),
+        inspector: PaneState::new(640.0).range(review::NARROW_RANGE.0, review::NARROW_RANGE.1).collapsed(),
+        review: review::Review::default(),
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         events: Vec::new(),
@@ -432,6 +437,7 @@ fn init() -> State {
             Err(e) => s.jira.error = Some(format!("cache: {e}")),
         }
     }
+    s.review.pane.diff_mode = if s.settings.review_split { rune_kit::diff::DiffMode::Split } else { rune_kit::diff::DiffMode::Unified };
     s
 }
 
@@ -440,6 +446,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     s.agents.live.menus.set_waker(wake.clone());
     s.agents.live.find.set_waker(wake.clone());
     s.agents.live.quotes.set_waker(wake.clone());
+    s.review.set_waker(wake.clone());
     s.agents.live.waker = Some(wake.clone());
     if !live() {
         return;
@@ -478,7 +485,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
+    let chat_changed = chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -520,7 +527,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.shortcuts_open = false;
         return true;
     }
-    if toasts::key(s, ev, tx) || chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) {
+    if toasts::key(s, ev, tx) || chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) || review::key(s, ev, tx) {
         return true;
     }
     if ev.is_command(',') {

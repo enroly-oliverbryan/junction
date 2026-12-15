@@ -2131,6 +2131,7 @@ dependencies = [
  "oauth2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "opencode-code-view",
  "opencode-feature-annotations",
  "opencode-feature-composer-input",
  "opencode-feature-find",
@@ -2138,6 +2139,7 @@ dependencies = [
  "opencode-feature-mentions",
  "opencode-feature-notifications",
  "opencode-feature-open-in",
+ "opencode-feature-review",
  "opencode-feature-subagents",
  "opencode-feature-timeline-extras",
  "opencode-kernel",
@@ -3109,6 +3111,23 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "opencode-feature-review"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode-rune?rev=2f3114d433a17e55a5221431f8d2b3cc1d746713#2f3114d433a17e55a5221431f8d2b3cc1d746713"
+dependencies = [
+ "opencode-code-view",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-search",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-theme-opencode",
+ "serde_json",
 ]
 
 [[package]]

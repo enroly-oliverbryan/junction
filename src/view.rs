@@ -233,6 +233,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         None => col().key("detail-empty"),
     };
+    let inspector = with_review(s, &k, inspector);
 
     let shell = SplitView::new(main)
         .inspector(&s.inspector, |s: &mut State| &mut s.inspector, inspector)
@@ -1246,6 +1247,30 @@ fn ticket_detail(s: &State, t: &Ticket, k: &Kit, layer: &mut Vec<El>) -> El {
 /// bottom-right, bottom-left.
 fn chat_card(chat: El, corners: [f32; 4], k: &Kit) -> El {
     chat.self_stretch().min_w(0.0).mx(FRAME_INSET).mb(FRAME_INSET).fill(crate::chat::palette(k).bg_base).corners(corners).clip_corners(corners)
+}
+
+/// The side pane with the review beside it (`review/`), while it's open: the pane's own content
+/// (the ticket's detail and chat, or a standalone chat) on the left, the review on the right as
+/// a card of its own, with a divider between them that moves the review's width.
+fn with_review(s: &State, k: &Kit, pane: El) -> El {
+    let Some(sid) = s.review_session() else { return pane };
+    let r = k.radius.lg;
+    let review = el()
+        .key("review-card")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .pr(FRAME_INSET)
+        .pb(FRAME_INSET)
+        .child(crate::review::view::pane(s, k, sid).corners([r; 4]).clip_corners([r; 4]));
+    let split = rune_kit::SplitPane::horizontal(s.review_ratio(), pane, review)
+        .key("review-split")
+        .min_sizes(crate::review::CHAT_MIN_W, crate::review::MIN_W)
+        .divider_color(Color::TRANSPARENT)
+        .label("Resize the review")
+        .on_change(|s: &mut State, ratio: f32| s.set_review_ratio(ratio))
+        .build(k);
+    el().key("review-split-host").w_full().h_full().on_layout(|s: &mut State, r| s.review.split_w = r[2]).child(split)
 }
 
 /// The least height the chat under a ticket's detail keeps.

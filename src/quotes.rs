@@ -36,6 +36,20 @@ impl QuoteHost for State {
     fn send_quote(&mut self, key: u64, _from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
         self.send_quote_alone(key, tx).then_some(None)
     }
+    /// ⌘Return in a review comment's box sends it alone, as a quote's does.
+    fn send_comment(&mut self, key: u64, _from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
+        self.send_quote_alone(key, tx).then_some(None)
+    }
+    fn active_line_comment_card(&self) -> Option<u64> {
+        self.review.comments.active_card
+    }
+    /// A review comment's card opens the review on its lines.
+    fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {
+        self.review_card_pressed(key, tx);
+    }
+    fn remove_line_comment_card(&mut self, key: u64) {
+        self.review_card_removed(key);
+    }
     /// The chat's header sits above its timeline, not over it: the editor can use the whole
     /// timeline.
     fn narrow(&self) -> bool {

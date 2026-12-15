@@ -46,7 +46,11 @@ impl State {
 
     /// The service as a client, for the menus' searches: none while OpenCode is off or not live.
     pub(crate) fn menus_server(&self) -> Option<Server> {
-        self.agents.live.menus.server.as_ref().map(|(_, s)| s.clone())
+        self.menus_server_ref().cloned()
+    }
+
+    pub(crate) fn menus_server_ref(&self) -> Option<&Server> {
+        self.agents.live.menus.server.as_ref().map(|(_, s)| s)
     }
 
     /// Points the menus' client at the registered service (it moves when the service restarts).

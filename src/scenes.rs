@@ -97,11 +97,128 @@ pub const ALL: &[Scene] = &[
     ("agent-commands", scene_agent_commands),
     ("agent-question", scene_agent_question),
     ("agent-model", scene_agent_model),
+    ("review", scene_review),
+    ("review-comment", scene_review_comment),
+    ("review-unified", scene_review_unified),
     ("master", scene_master),
     ("master-chat", scene_master_chat),
     ("settings-master", scene_settings_master),
     ("master-light", scene_master_light),
 ];
+
+/// The review beside the chat (`review/`): the session's three changed files, the first's
+/// diff split.
+pub(crate) fn scene_review(s: &mut State) {
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    s.review.fixture = review_fixture();
+    // The board as a 1600-wide window lays it out beside the side pane, which the review's
+    // width leaves room for.
+    s.board_w = 940.0;
+    s.review.open = true;
+    crate::review::sync_layout(s);
+}
+
+/// A comment on the diff's lines: under them, and waiting in the composer as a card.
+pub(crate) fn scene_review_comment(s: &mut State) {
+    use opencode_feature_annotations::line_comments::{self, Range};
+    scene_review(s);
+    let sid = s.review_session().expect("the review's session").to_owned();
+    let path = "packages/tags/src/bulk-apply-menu.ts".to_owned();
+    let mut tx = rune::Tx::default();
+    opencode_feature_review::open_for_session(s, &sid, None, None, Some(&path), None, &mut tx);
+    let range = Range { start: 14, end: 15, side: Some(rune_kit::diff::Side::New), end_side: None };
+    line_comments::add_comment_with_id(
+        s,
+        &sid,
+        "lc-1".into(),
+        path,
+        range,
+        "Filter archived tags in the query rather than here, so the count matches.".into(),
+        Some(opencode_kit::model::CommentOrigin::Review),
+        &mut tx,
+    );
+}
+
+/// The review in the unified layout, its file list shut.
+pub(crate) fn scene_review_unified(s: &mut State) {
+    scene_review(s);
+    s.settings.review_split = false;
+    s.settings.review_tree = false;
+    crate::review::set_style(s, rune_kit::diff::DiffMode::Unified);
+}
+
+/// What the review scenes' session changed, as the engine reads a fixture.
+fn review_fixture() -> serde_json::Value {
+    let menu = "\
+diff --git a/packages/tags/src/bulk-apply-menu.ts b/packages/tags/src/bulk-apply-menu.ts
+--- a/packages/tags/src/bulk-apply-menu.ts
++++ b/packages/tags/src/bulk-apply-menu.ts
+@@ -8,11 +8,14 @@ import { TagService } from \"./tag-service\";
+ export function BulkApplyMenu({ selection }: Props) {
+   const service = useTagService();
+-  const tags = service.list();
++  const [query, setQuery] = useState(\"\");
++  const tags = useMemo(() => service.list({ query }), [service, query]);
+ 
+   return (
+     <Menu>
++      <MenuSearch value={query} onChange={setQuery} placeholder=\"Filter tags\" />
+       {tags
+-        .map((tag) => (
++        .filter((tag) => !tag.archived)
++        .map((tag) => (
+           <MenuItem key={tag.id} onSelect={() => apply(selection, tag)}>
+             {tag.name}
+           </MenuItem>
+";
+    let service = "\
+diff --git a/packages/tags/src/tag-service.ts b/packages/tags/src/tag-service.ts
+--- a/packages/tags/src/tag-service.ts
++++ b/packages/tags/src/tag-service.ts
+@@ -21,5 +21,8 @@ export class TagService {
+-  list(): Tag[] {
+-    return this.store.all();
++  list({ query = \"\" }: { query?: string } = {}): Tag[] {
++    const q = query.trim().toLowerCase();
++    return this.store
++      .all()
++      .filter((tag) => q === \"\" || tag.name.toLowerCase().includes(q));
+   }
+ 
+   archive(id: string) {
+";
+    let test = "\
+diff --git a/packages/tags/test/tag-service.test.ts b/packages/tags/test/tag-service.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/tags/test/tag-service.test.ts
+@@ -0,0 +1,14 @@
++import { describe, expect, it } from \"vitest\";
++import { TagService } from \"../src/tag-service\";
++
++describe(\"TagService.list\", () => {
++  it(\"filters by name, ignoring case\", () => {
++    const service = TagService.withTags([\"Billing\", \"bug\", \"Design\"]);
++    expect(service.list({ query: \"B\" }).map((t) => t.name)).toEqual([\"Billing\", \"bug\"]);
++  });
++
++  it(\"lists every tag without a query\", () => {
++    const service = TagService.withTags([\"Billing\", \"Design\"]);
++    expect(service.list()).toHaveLength(2);
++  });
++});
+";
+    serde_json::json!({
+        "vcs": { "branch": { "current": "lum-142-bulk-apply-filter", "default": "main" } },
+        "diffs": { "default": [
+            { "file": "packages/tags/src/bulk-apply-menu.ts", "status": "modified", "patch": menu, "additions": 5, "deletions": 2 },
+            { "file": "packages/tags/src/tag-service.ts", "status": "modified", "patch": service, "additions": 5, "deletions": 2 },
+            { "file": "packages/tags/test/tag-service.test.ts", "status": "added", "patch": test, "additions": 14, "deletions": 0 },
+        ]},
+    })
+}
 
 /// The master's circle in the Light theme with an orange accent.
 pub(crate) fn scene_master_light(s: &mut State) {

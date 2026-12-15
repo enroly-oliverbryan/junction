@@ -92,6 +92,11 @@ pub struct Settings {
     /// resized. (`inspector_width` and `chat_width`, from when the chat had a pane of its own,
     /// are left to go: the pane is wider now.)
     pub pane_width: Option<f32>,
+    /// The review beside the chat (`review/`): its width as last dragged (None until dragged),
+    /// its diffs split side by side or unified, and whether its file list shows.
+    pub review_width: Option<f32>,
+    pub review_split: bool,
+    pub review_tree: bool,
     /// Light or Dark.
     pub appearance: Appearance,
     /// The accent, `#rrggbb`. None: the theme's own.
@@ -197,6 +202,9 @@ impl Default for Settings {
             agenda_open: false,
             sessions_open: true,
             pane_width: None,
+            review_width: None,
+            review_split: true,
+            review_tree: true,
             appearance: Appearance::default(),
             accent: None,
             updates: true,

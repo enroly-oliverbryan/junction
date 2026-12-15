@@ -454,6 +454,8 @@ impl ComposerHost for State {
             model,
             ..Prompt::default()
         };
+        // The review's line comments it took leave the diff (`review/`).
+        crate::review::sent(self, &session, &prompt.comments);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
@@ -727,8 +729,8 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         session_view::diagram::close(s, tx);
         return true;
     }
-    // The Quote button hides for its selection.
-    if crate::quotes::escape(s, ev, tx) {
+    // The Quote button hides for its selection, as does the review's Comment button.
+    if crate::quotes::escape(s, ev, tx) || crate::review::escape(s, ev, tx) {
         return true;
     }
     // The running list shuts, then a subagent's page goes back to its parent's.
@@ -748,6 +750,7 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
     layer.extend(crate::history::overlays(s, &p, cx));
     layer.extend(crate::pickers::overlays(s, &p));
     layer.extend(crate::quotes::overlays(s, &p, cx));
+    layer.extend(crate::review::view::overlays(s, &p, cx));
     layer
 }
 
@@ -887,6 +890,11 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
             .on_press(move |s: &mut State| s.open_session_folder(&open_id))
             .build(k),
     };
+    // The review of what the session changed, beside the chat (`review/`); a session without a
+    // checkout has no repository to review.
+    if !a.no_checkout() && !master {
+        top = top.child(crate::review::view::toggle(s, k));
+    }
     top = top.child(open.key("open-in-editor"));
     if !master {
         top = push_and_disconnect(s, a, top, k, layer);

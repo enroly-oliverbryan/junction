@@ -602,6 +602,7 @@ impl State {
             }
             LiveEvent::Family(f) => crate::subagents::family(self, f),
             LiveEvent::BackgroundEvent { ty, data } => crate::subagents::event(self, &ty, &data),
+            LiveEvent::FilesEvent { ty, data } => crate::review::event(self, &ty, &data),
             LiveEvent::Background(reply) => opencode_feature_subagents::apply_reply(self, *reply),
             LiveEvent::Transcript(t) => {
                 if t.as_ref().is_none_or(|t| Some(t.session.as_str()) == live.shown()) {
