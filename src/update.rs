@@ -296,12 +296,44 @@ fn running_name(u: &Updates) -> String {
     }
 }
 
+/// The space the quiet update button has, in window points as last laid out: the toolbar's
+/// leading controls' right edge, its trailing controls' left edge, the window's middle and the
+/// button's own width (0 until it's been laid out).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Room {
+    pub lead_end: f32,
+    pub trail_start: f32,
+    pub middle: f32,
+    pub button_w: f32,
+}
+
+impl Room {
+    /// Keeps the button off the controls beside it.
+    const GAP: f32 = 8.0;
+
+    /// The quiet button, centred in the window, falls between the toolbar's controls. With the
+    /// chat and review open the board's toolbar is narrow and the window's middle is past it,
+    /// so the button would sit over the side pane's header. Unmeasured, it fits, so it's laid
+    /// out and measured.
+    pub fn fits(&self) -> bool {
+        if self.button_w <= 0.0 || self.trail_start <= 0.0 {
+            return true;
+        }
+        let half = self.button_w / 2.0;
+        self.middle - half >= self.lead_end + Self::GAP && self.middle + half <= self.trail_start - Self::GAP
+    }
+}
+
 /// The toolbar's update button and its popover. With nothing to say, the button names the
-/// running build ("Junction v171") and shows only while hovered or its popover is open.
-pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+/// running build ("Junction v171") and shows only while hovered or its popover is open, and
+/// only where it fits between the toolbar's controls (`Room::fits`).
+pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let u = &s.updates;
     let said = status(s, k);
     let quiet = said.is_none();
+    if quiet && !u.open && !s.update_room.fits() {
+        return None;
+    }
     let (label, color, busy, help) = match said {
         Some((label, color, busy)) => (label.clone(), color, busy, Some(label)),
         // The whole label on hover when there's more to it than the number.
@@ -334,10 +366,11 @@ pub fn toolbar_button(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_close(|s: &mut State| s.updates.open = false);
     let button = crate::view::popover(pop, &wide, layer);
     if !quiet || u.open {
-        return button;
+        return Some(button);
     }
     // Hidden until the pointer comes over the toolbar's middle (or Tab reaches it).
-    row().key("update-reveal").hover_group_pointer().px(48.0).h_full().center_y().child(button.group_opacity(0.0, 1.0))
+    let measured = rune::el().on_layout(|s: &mut State, r| s.update_room.button_w = r[2]).child(button.group_opacity(0.0, 1.0));
+    Some(row().key("update-reveal").hover_group_pointer().px(48.0).h_full().center_y().child(measured))
 }
 
 fn small(t: impl Into<String>, k: &Kit) -> El {

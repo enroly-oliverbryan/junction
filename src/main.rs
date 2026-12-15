@@ -103,6 +103,9 @@ pub struct State {
     /// widget where it would be under it (`view::under_widget`).
     pub board_w: f32,
     pub widget_h: f32,
+    /// Where the toolbar's quiet update button would sit and what it has between, as last laid
+    /// out (`update::Room`).
+    pub update_room: update::Room,
     /// Unix seconds, refreshed every minute in `poll` for the countdown (fixed in scenes).
     pub now: i64,
     pub settings: Settings,
@@ -383,6 +386,7 @@ fn init() -> State {
         dismissed_meetings: Default::default(),
         board_w: 0.0,
         widget_h: 0.0,
+        update_room: Default::default(),
         now: chrono::Utc::now().timestamp(),
         framed: false,
         db: None,
@@ -1186,6 +1190,17 @@ mod tests {
         settle(&mut rt);
         let (x, _) = rt.find("open-update").expect("the update button");
         assert!((x - 740.0).abs() < 2.0, "still centred with the detail open, at {x}");
+    }
+
+    #[test]
+    fn the_quiet_update_button_is_left_out_where_it_wont_fit_between_the_toolbars_controls() {
+        let mut rt = runtime(scenes::scene_board);
+        settle(&mut rt);
+        assert!(rt.find("open-update").is_some(), "room on the board's toolbar");
+        let mut rt = runtime(scenes::scene_review);
+        settle(&mut rt);
+        assert!(!rt.state.update_room.fits(), "the window's middle is past the board's toolbar: {:?}", rt.state.update_room);
+        assert!(rt.find("open-update").is_none(), "left out with the chat and review open");
     }
 
     #[test]

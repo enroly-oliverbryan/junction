@@ -742,23 +742,32 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .build(&tight)
         .key("board-layout");
     // `pl` keeps the switch clear of the traffic lights.
-    let leading = row().shrink().min_w(0.0).pl(10.0).center_y().gap(16.0).child(layout).child(others).child(status);
-    let trailing = row().center_y().gap(10.0).child(sync);
+    let leading = row()
+        .shrink()
+        .min_w(0.0)
+        .pl(10.0)
+        .center_y()
+        .gap(16.0)
+        .on_layout(|s: &mut State, r| s.update_room.lead_end = r[0] + r[2])
+        .child(layout)
+        .child(others)
+        .child(status);
+    let trailing = row().center_y().gap(10.0).on_layout(|s: &mut State, r| s.update_room.trail_start = r[0]).child(sync);
     // The update button sits in the middle of the window, whether the detail is open or not. The
     // toolbar spans the board's panel only, and its centre slot can't reach past it, so the
     // button is an overlay across the window at the toolbar's height (presses on the row's blank
     // space reach the toolbar under it). With nothing to say, it names the running build while
-    // hovered.
-    let update = crate::update::toolbar_button(s, k, layer);
-    layer.insert(
-        0,
-        row()
-            .key("update-slot")
-            .pin(Some(0.0), Some(FRAME_INSET), Some(0.0), None)
-            .h(rune_kit::shell::toolbar_height(k))
-            .center()
-            .child(update),
-    );
+    // hovered, and only where it fits between the toolbar's controls (`update::Room::fits`).
+    let mut slot = row()
+        .key("update-slot")
+        .pin(Some(0.0), Some(FRAME_INSET), Some(0.0), None)
+        .h(rune_kit::shell::toolbar_height(k))
+        .center()
+        .on_layout(|s: &mut State, r| s.update_room.middle = r[0] + r[2] / 2.0);
+    if let Some(update) = crate::update::toolbar_button(s, k, layer) {
+        slot = slot.child(update);
+    }
+    layer.insert(0, slot);
     Toolbar::new().leading(leading).trailing(trailing.child(settings))
 }
 
