@@ -365,7 +365,12 @@ impl ComposerHost for State {
     }
     /// The attach button, then the model and effort pickers (`pickers.rs`).
     fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
-        crate::pickers::toolbar(self, p)
+        let mut items = crate::pickers::toolbar(self, p);
+        // The master's voice toggle, after the attach button (`voice/`).
+        if let Some(voice) = crate::voice::toggle(self, p) {
+            items.insert(1.min(items.len()), voice);
+        }
+        items
     }
     /// The default effort shows while the pointer is over the composer.
     fn composer_set_hovered(&mut self, hovered: bool) {
@@ -458,6 +463,9 @@ impl ComposerHost for State {
             Some((_, args)) => args.clone(),
             None => opencode_kit::quote::model_text(&attach::path_lines(&wire.text, &paths), &quotes),
         };
+        // A voice prompt tells the master its reply is read aloud, and its reply is (`voice/`).
+        let voice = command.is_none() && self.voice_prompt(&session);
+        let body = if voice { format!("{} {body}", crate::voice::TAG) } else { body };
         let prompt = Prompt {
             id: Some(id.clone()),
             text: body,
@@ -476,6 +484,9 @@ impl ComposerHost for State {
         crate::review::sent(self, &session, &prompt.comments);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
+        if voice {
+            self.voice_turn(&session);
+        }
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();
     }

@@ -681,6 +681,7 @@ impl State {
             }
             LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
+            LiveEvent::Spoken { session, text } => self.voice_spoken(&session, text),
             LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
             LiveEvent::MasterRun { session, tokens, said, idle } => self.master_run(&session, tokens, said, idle),
             LiveEvent::MasterActed => self.master.acted = true,
@@ -817,6 +818,10 @@ impl State {
     }
 
     pub(crate) fn stop_agent(&mut self, session: String) {
+        // Stopping the master's run stops its voice too.
+        if self.is_master(&session) {
+            self.voice_stop();
+        }
         self.live(LiveCommand::Stop(session));
     }
 

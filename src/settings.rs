@@ -117,6 +117,8 @@ pub struct Settings {
     pub master_model: Option<ModelChoice>,
     /// The master's last-step tokens at which it's compacted or started fresh.
     pub master_threshold: u64,
+    /// The master's voice: Caramel-2 kept loaded, speaking its replies to voice prompts (`voice/`).
+    pub voice: crate::voice::VoiceSettings,
 }
 
 /// `Settings::master_threshold`'s choices in Settings, in tokens.
@@ -214,6 +216,7 @@ impl Default for Settings {
             master: false,
             master_model: None,
             master_threshold: 400_000,
+            voice: crate::voice::VoiceSettings::default(),
         }
     }
 }

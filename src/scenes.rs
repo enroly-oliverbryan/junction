@@ -105,6 +105,7 @@ pub const ALL: &[Scene] = &[
     ("master-chat", scene_master_chat),
     ("settings-master", scene_settings_master),
     ("master-light", scene_master_light),
+    ("master-voice", scene_master_voice),
 ];
 
 /// The review beside the chat (`review/`): the session's three changed files, the first's
@@ -431,6 +432,14 @@ pub(crate) fn scene_master_chat(s: &mut State) {
     if let Some(t) = s.agents.live.transcript.as_mut() {
         crate::master::quiet::hide(t);
     }
+}
+
+/// The master's chat with voice on, speaking its reply to a voice prompt (`voice/`).
+pub(crate) fn scene_master_voice(s: &mut State) {
+    scene_master_chat(s);
+    s.settings.voice.on = true;
+    s.voice.status = crate::voice::Status::Ready;
+    s.voice.speaking = true;
 }
 
 /// Settings › Master with the master on.

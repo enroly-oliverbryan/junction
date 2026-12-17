@@ -173,6 +173,9 @@ pub enum LiveCommand {
     /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
     /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
     ReadContext { session: String, key: u64 },
+    /// Speak the session's reply text from now until its run ends, as `LiveEvent::Spoken`
+    /// sentences (`voice/`); None stops.
+    Speak(Option<String>),
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -251,6 +254,8 @@ pub enum LiveEvent {
     /// An agent reacted to one of my prompts (`react`, already in the store): the message's
     /// reactions now.
     Reacted { message: String, emoji: Vec<String> },
+    /// A sentence of the reply `LiveCommand::Speak` asked for, cleaned to be read aloud.
+    Spoken { session: String, text: String },
 }
 
 enum Msg {
@@ -352,6 +357,62 @@ struct Runner {
     calls: Sender<McpCall>,
     /// Where `session_context` calls read from.
     reads: context_tool::Reads,
+    /// The reply being spoken (`LiveCommand::Speak`).
+    speech: Option<Speech>,
+}
+
+/// A text part: its message and ordinal.
+type PartKey = (String, Option<u64>);
+
+/// A session's reply text on its way to being spoken: its sentences go as they complete.
+struct Speech {
+    session: String,
+    split: crate::voice::spoken::Splitter,
+    /// The text part being read, and its text so far.
+    part: Option<PartKey>,
+    fed: String,
+}
+
+impl Speech {
+    fn new(session: String) -> Speech {
+        Speech { session, split: Default::default(), part: None, fed: String::new() }
+    }
+
+    /// A piece of a text part's text: the sentences it completes. A new part ends the last.
+    fn delta(&mut self, part: PartKey, delta: &str) -> Vec<String> {
+        let mut out = self.switch(part);
+        self.fed.push_str(delta);
+        out.extend(self.split.push(delta));
+        out
+    }
+
+    /// A text part ended, with its whole text when the event has it: what streaming missed
+    /// goes too, then the rest.
+    fn end(&mut self, part: PartKey, text: Option<&str>) -> Vec<String> {
+        let mut out = self.switch(part);
+        out.extend(self.end_part(text));
+        out
+    }
+
+    fn switch(&mut self, part: PartKey) -> Vec<String> {
+        if self.part.as_ref() == Some(&part) {
+            return Vec::new();
+        }
+        let out = self.end_part(None);
+        self.part = Some(part);
+        out
+    }
+
+    fn end_part(&mut self, text: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(rest) = text.and_then(|t| t.strip_prefix(self.fed.as_str())) {
+            out.extend(self.split.push(rest));
+        }
+        out.extend(self.split.flush());
+        self.part = None;
+        self.fed.clear();
+        out
+    }
 }
 
 fn now_ms() -> i64 {
@@ -393,6 +454,7 @@ impl Runner {
             mcp: HashMap::new(),
             calls,
             reads,
+            speech: None,
         }
     }
 
@@ -515,7 +577,10 @@ impl Runner {
                 }
             }
             Incoming::Event { ty, data } => self.event(&ty, &data),
-            m => self.streamed(m),
+            m => {
+                self.speak_streamed(&m);
+                self.streamed(m)
+            }
         }
     }
 
@@ -549,6 +614,21 @@ impl Runner {
         self.transcript_dirty |= hit.is_some();
     }
 
+    /// The spoken reply's text, from the same fast-path events as the transcript, for its
+    /// session whether or not it's focused.
+    fn speak_streamed(&mut self, m: &Incoming) {
+        let Some(sp) = &mut self.speech else { return };
+        let sentences = match m {
+            Incoming::Delta(d) if d.kind.is_text() && d.session_id == sp.session => sp.delta((d.assistant_message_id.clone(), d.ordinal), &d.delta),
+            Incoming::PartLifecycle(p) if p.kind.is_text() && p.kind.is_ended() && p.session_id == sp.session => sp.end((p.assistant_message_id.clone(), p.ordinal), p.text.as_deref()),
+            _ => return,
+        };
+        let session = sp.session.clone();
+        for text in sentences {
+            (self.emit)(LiveEvent::Spoken { session: session.clone(), text });
+        }
+    }
+
     fn event(&mut self, ty: &str, data: &Value) {
         let sid = data["sessionID"].as_str().unwrap_or("");
         if ty.starts_with("session.revert.") && self.live.roots.iter().any(|r| r == sid) {
@@ -574,6 +654,12 @@ impl Runner {
         self.dirty |= changed;
         self.notice(ty, data);
         if let Some(root) = ended {
+            // The spoken reply ends with its run.
+            if let Some(mut sp) = self.speech.take_if(|sp| sp.session == root) {
+                for text in sp.end_part(None) {
+                    (self.emit)(LiveEvent::Spoken { session: root.clone(), text });
+                }
+            }
             self.refresh(&root);
             self.suggest_next(&root);
         }
@@ -780,6 +866,7 @@ impl Runner {
                 });
             }
             LiveCommand::ReadRun(session) => self.read_run(session),
+            LiveCommand::Speak(session) => self.speech = session.map(Speech::new),
             LiveCommand::LoadOlder(session) => self.read_older(&session),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
@@ -897,7 +984,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -959,7 +1046,7 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1565,7 +1652,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_)) => {}
+                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Spoken { .. }) => {}
                 }
             }
         };

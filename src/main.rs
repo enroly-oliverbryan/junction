@@ -39,6 +39,7 @@ mod toasts;
 mod update;
 mod usage;
 mod view;
+mod voice;
 
 use rune::{App, AppHandle, AppSpec, Chrome, KeyEvent, MenuItem, Tx};
 use rune_kit::shell::PaneState;
@@ -92,6 +93,8 @@ pub struct State {
     pub updates: update::Updates,
     /// The master session (`JUNCTION-MASTER.md`).
     pub master: master::Master,
+    /// The master's voice (`voice/`).
+    pub voice: voice::Voice,
     /// What Needs me held, for the chime when something new lands there.
     pub chime: chime::Chime,
     /// The meeting bells rung.
@@ -379,6 +382,7 @@ fn init() -> State {
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
         master: master::Master::default(),
+        voice: voice::Voice::default(),
         chime: chime::Chime::default(),
         bells: sounds::Bells::default(),
         dismissed_meetings: Default::default(),
@@ -479,7 +483,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
+    s.sync_voice();
+    let chat_changed = s.poll_voice() | chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
