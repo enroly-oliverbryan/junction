@@ -44,7 +44,12 @@ import numpy as np  # noqa: E402
 from caramel import SAMPLE_RATE, STYLES, VOICES, CaramelEngine  # noqa: E402
 from scipy import signal  # noqa: E402
 
-STEPS = 7
+# Flow steps per patch. At 7, some phrases come with a second sound under the voice, heard as
+# laughing ("this reply is being spoken back to you" at seed 5): over 32 replies, 24% of voiced
+# 100 ms frames lost their pitch, against 20% at 8, and that sentence's 9 such frames fell to 2.
+# 8 also reads at a steadier pace (3.4 to 3.6 words a second). 9 and up run slower than real time
+# on an M-series laptop (0.9x against 1.6x), so the voice would run dry mid-line.
+STEPS = 8
 # Caramel-2 reads at a pace its seed sets. Measured over four replies at 7 steps in the serious
 # tone, seed 5 read at 2.8 words a second with the least spread between sentences (0.5) and a
 # clean noise floor; seeds 1, 2 and 9 read at 3.5 to 3.7 and hissed, and 697, Caramel's default,
