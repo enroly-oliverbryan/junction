@@ -297,6 +297,18 @@ mod tests {
         }
     }
 
+    /// Transcribes each WAV in `JUNCTION_WAVS` through the running Hex.
+    #[test]
+    #[ignore = "needs Hex running and JUNCTION_WAVS"]
+    fn transcribes_wavs() {
+        let hex = connect().unwrap();
+        let mut wavs: Vec<_> = std::fs::read_dir(std::env::var("JUNCTION_WAVS").unwrap()).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+        wavs.sort();
+        for w in wavs {
+            eprintln!("{}: {:?}", w.file_name().unwrap().to_string_lossy(), hex.transcribe(&w));
+        }
+    }
+
     /// Lists the microphones and opens each for a moment:
     /// `cargo test opens_each_microphone -- --ignored --nocapture`.
     #[test]

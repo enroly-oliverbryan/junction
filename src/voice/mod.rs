@@ -388,10 +388,10 @@ impl State {
     }
 
     /// A voice prompt is going to `session`: what's being said stops, and its reply is spoken.
-    pub(crate) fn voice_turn(&mut self, session: &str) {
+    pub(crate) fn voice_turn(&mut self, session: &str, prompt: &str) {
         self.voice_stop();
         self.voice.session = Some(session.to_owned());
-        self.live(LiveCommand::Speak(Some(session.to_owned())));
+        self.live(LiveCommand::Speak(Some(crate::sources::opencode_live::SpeakFor { session: session.to_owned(), prompt: prompt.to_owned() })));
     }
 
     /// Stops speaking, and the reply under way isn't spoken further.

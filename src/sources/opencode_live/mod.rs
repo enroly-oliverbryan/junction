@@ -174,9 +174,11 @@ pub enum LiveCommand {
     /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
     /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
     ReadContext { session: String, key: u64 },
-    /// Speak the session's reply text from now until its run ends, as `LiveEvent::Spoken`
-    /// sentences (`voice/`); None stops.
-    Speak(Option<String>),
+    /// Speak the reply to voice prompt `prompt` (its message id) in `session`, as
+    /// `LiveEvent::Spoken` sentences (`voice/`): from the prompt's delivery until its run ends
+    /// or something else is delivered into the run (a digest, a session's message), so nothing but
+    /// the answer to the user's voice is spoken. None stops.
+    Speak(Option<SpeakFor>),
     /// The talk key went down (`voice::prepare`): the board, as the master's `board` tool reads
     /// it, goes to the master `session` to be read with the spoken prompt, unless it's the one
     /// last sent to it. Read and sent on a thread of its own.
@@ -374,18 +376,62 @@ struct Runner {
 /// A text part: its message and ordinal.
 type PartKey = (String, Option<u64>);
 
+/// The voice prompt whose reply is spoken (`LiveCommand::Speak`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeakFor {
+    pub session: String,
+    /// The prompt's message id, which is its inbox item's id.
+    pub prompt: String,
+}
+
 /// A session's reply text on its way to being spoken: its sentences go as they complete.
 struct Speech {
     session: String,
+    prompt: String,
+    /// The prompt was delivered into a run: its reply's text is spoken from here.
+    admitted: bool,
+    /// Inbox items that come with the voice prompt (the board, drafts: `voice::prepare`), whose
+    /// delivery doesn't end the reply.
+    companions: Vec<String>,
     split: crate::voice::spoken::Splitter,
     /// The text part being read, and its text so far.
     part: Option<PartKey>,
     fed: String,
 }
 
+/// What an inbox event means for the spoken reply.
+#[derive(Debug, PartialEq)]
+enum SpeechInbox {
+    Nothing,
+    /// The voice prompt went in: speak from here.
+    Admitted,
+    /// Something else went into the run after it: stop speaking.
+    Interrupted,
+}
+
 impl Speech {
-    fn new(session: String) -> Speech {
-        Speech { session, split: Default::default(), part: None, fed: String::new() }
+    fn new(f: SpeakFor) -> Speech {
+        Speech { session: f.session, prompt: f.prompt, admitted: false, companions: Vec::new(), split: Default::default(), part: None, fed: String::new() }
+    }
+
+    /// A `session.inbox.*` event for the session.
+    fn inbox(&mut self, ty: &str, d: &Value) -> SpeechInbox {
+        let id = d["inboxID"].as_str().unwrap_or("");
+        match ty {
+            "session.inbox.enqueued" => {
+                let kind = d["item"]["payload"]["metadata"]["kind"].as_str().unwrap_or("");
+                if ["voice-board", "voice-draft"].contains(&kind) {
+                    self.companions.push(id.to_owned());
+                }
+                SpeechInbox::Nothing
+            }
+            "session.inbox.delivered" if id == self.prompt => {
+                self.admitted = true;
+                SpeechInbox::Admitted
+            }
+            "session.inbox.delivered" if self.admitted && !self.companions.iter().any(|c| c == id) => SpeechInbox::Interrupted,
+            _ => SpeechInbox::Nothing,
+        }
     }
 
     /// A piece of a text part's text: the sentences it completes. A new part ends the last.
@@ -628,7 +674,7 @@ impl Runner {
     /// The spoken reply's text, from the same fast-path events as the transcript, for its
     /// session whether or not it's focused.
     fn speak_streamed(&mut self, m: &Incoming) {
-        let Some(sp) = &mut self.speech else { return };
+        let Some(sp) = self.speech.as_mut().filter(|sp| sp.admitted) else { return };
         let sentences = match m {
             Incoming::Delta(d) if d.kind.is_text() && d.session_id == sp.session => sp.delta((d.assistant_message_id.clone(), d.ordinal), &d.delta),
             Incoming::PartLifecycle(p) if p.kind.is_text() && p.kind.is_ended() && p.session_id == sp.session => sp.end((p.assistant_message_id.clone(), p.ordinal), p.text.as_deref()),
@@ -665,8 +711,9 @@ impl Runner {
         self.dirty |= changed;
         self.notice(ty, data);
         if let Some(root) = ended {
-            // The spoken reply ends with its run.
-            if let Some(mut sp) = self.speech.take_if(|sp| sp.session == root) {
+            // The spoken reply ends with its run: the one its prompt went into, not one that ended
+            // before it was delivered (a draft's).
+            if let Some(mut sp) = self.speech.take_if(|sp| sp.session == root && sp.admitted) {
                 for text in sp.end_part(None) {
                     (self.emit)(LiveEvent::Spoken { session: root.clone(), text });
                 }
@@ -679,7 +726,21 @@ impl Runner {
         {
             self.transcript_dirty = true;
         }
+        self.speech_inbox(ty, data);
         self.inbox_event(ty, data);
+    }
+
+    /// The spoken reply's inbox: its prompt delivered starts it, anything else delivered after
+    /// ends it, with what it had said so far finished.
+    fn speech_inbox(&mut self, ty: &str, data: &Value) {
+        let Some(sp) = self.speech.as_mut().filter(|sp| ty.starts_with("session.inbox.") && data["sessionID"].as_str() == Some(sp.session.as_str())) else { return };
+        if sp.inbox(ty, data) == SpeechInbox::Interrupted
+            && let Some(mut sp) = self.speech.take()
+        {
+            for text in sp.end_part(None) {
+                (self.emit)(LiveEvent::Spoken { session: sp.session.clone(), text });
+            }
+        }
     }
 
     /// Passes on what a system notification may be posted for (`LiveEvent::Notice`), for watched
@@ -1173,6 +1234,33 @@ mod tests {
 
     use super::suggest::suggestion;
     use super::*;
+
+    fn inbox(ty: &str, id: &str, kind: Option<&str>) -> (String, Value) {
+        let mut d = json!({ "sessionID": "ses_m", "inboxID": id });
+        if let Some(k) = kind {
+            d["item"] = json!({ "type": "synthetic", "payload": { "metadata": { "kind": k } } });
+        }
+        (format!("session.inbox.{ty}"), d)
+    }
+
+    #[test]
+    fn only_the_answer_to_the_voice_prompt_is_spoken() {
+        let mut sp = Speech::new(SpeakFor { session: "ses_m".into(), prompt: "msg_voice".into() });
+        let mut step = |ty: &str, id: &str, kind: Option<&str>| {
+            let (ty, d) = inbox(ty, id, kind);
+            sp.inbox(&ty, &d)
+        };
+        // A digest that went in before the prompt (the run the prompt joins) isn't a reason to stop.
+        assert_eq!(step("enqueued", "msg_digest_1", Some("digest")), SpeechInbox::Nothing);
+        assert_eq!(step("delivered", "msg_digest_1", None), SpeechInbox::Nothing);
+        assert_eq!(step("enqueued", "msg_board", Some("voice-board")), SpeechInbox::Nothing);
+        assert_eq!(step("delivered", "msg_voice", None), SpeechInbox::Admitted);
+        // The board and drafts come with the prompt.
+        assert_eq!(step("delivered", "msg_board", None), SpeechInbox::Nothing);
+        // A digest steered into the reply's run ends what's spoken.
+        assert_eq!(step("enqueued", "msg_digest_2", Some("digest")), SpeechInbox::Nothing);
+        assert_eq!(step("delivered", "msg_digest_2", None), SpeechInbox::Interrupted);
+    }
 
     #[test]
     fn a_synthetic_that_doesnt_resume_steers() {

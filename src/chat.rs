@@ -485,7 +485,7 @@ impl ComposerHost for State {
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
         if voice {
-            self.voice_turn(&session);
+            self.voice_turn(&session, &id);
         }
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();

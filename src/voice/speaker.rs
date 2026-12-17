@@ -250,7 +250,7 @@ fn run(config: Config, tx: Sender<Msg>, rx: Receiver<Msg>, emit: impl Fn(Event))
             Err(RecvTimeoutError::Timeout) => {}
         }
         r.feed();
-        let speaking = !r.unfinished.is_empty() || !r.waiting.is_empty() || r.output.as_ref().is_some_and(|o| o.position().queued_frames() > 0);
+        let speaking = !r.unfinished.is_empty() || !r.waiting.is_empty() || r.output.as_ref().is_some_and(|o| ahead(o) > 0);
         if speaking != r.speaking {
             r.speaking = speaking;
             emit(Event::Speaking(speaking));
@@ -318,7 +318,16 @@ impl Run {
             }
         }
         let Some(o) = &self.output else { return };
-        if !preroll_done(o.position().queued_frames(), self.waiting.len(), self.ended) {
+        // What the output went through: a device handoff mid-line can replay audio already sent.
+        for e in o.take_events() {
+            match e {
+                // Running dry after a line is how a line ends.
+                rune::AudioEvent::Ended => {}
+                rune::AudioEvent::Underrun if self.unfinished.is_empty() => {}
+                e => crate::log::error(format_args!("the master's voice output: {e:?} ({} lines still coming)", self.unfinished.len())),
+            }
+        }
+        if !preroll_done(ahead(o), self.waiting.len(), self.ended) {
             return;
         }
         let room = o.free_frames().min(self.waiting.len());
@@ -345,7 +354,15 @@ impl Run {
     }
 }
 
-/// Whether audio waiting can go to the output: it's playing (`queued` frames), or there's
+/// Frames not yet heard: in the output's ring, and given to the device but not played yet.
+/// `queued_frames` alone is only the ring, which the device empties well ahead of playing it: read
+/// as silence, it held audio back while the device ran dry mid-line.
+fn ahead(o: &AudioOutput) -> u64 {
+    let p = o.position();
+    p.queued_frames() + p.accepted_frames().saturating_sub(p.heard_frames())
+}
+
+/// Whether audio waiting can go to the output: it's playing (`queued` frames ahead), or there's
 /// `PREROLL` waiting, or a whole line that's shorter.
 fn preroll_done(queued: u64, waiting: usize, ended: bool) -> bool {
     queued > 0 || waiting >= PREROLL || ended
@@ -385,6 +402,34 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         sp.send(Cmd::Stop);
         assert_eq!(next("stopped"), Event::Speaking(false));
+    }
+
+    /// A talk take ending as a reply starts: the microphone (`JUNCTION_MIC`, else the default)
+    /// open for two seconds, then closed as the line begins, with the output's events logged:
+    /// `cargo test mic_closing_under_a_reply -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs Caramel-2 and the microphone, and plays sound"]
+    fn mic_closing_under_a_reply() {
+        use rune::{AudioInputConfig, AudioInputStream};
+        let sp = Speaker::spawn(crate::voice::VoiceSettings::default().config(), std::sync::Arc::new(|| {}));
+        assert_eq!(sp.events.recv_timeout(Duration::from_secs(60)).unwrap(), Event::Ready);
+        let config = AudioInputConfig::new(16_000, 1);
+        let config = match std::env::var("JUNCTION_MIC") {
+            Ok(id) => config.device_id(id),
+            Err(_) => config,
+        };
+        sp.send(Cmd::Say("Warming the output up first.".into()));
+        assert_eq!(sp.events.recv_timeout(Duration::from_secs(30)).unwrap(), Event::Speaking(true));
+        assert_eq!(sp.events.recv_timeout(Duration::from_secs(30)).unwrap(), Event::Speaking(false));
+        let mic = AudioInputStream::open(config).expect("the microphone opens");
+        eprintln!("microphone open");
+        std::thread::sleep(Duration::from_secs(2));
+        sp.send(Cmd::Say("The Admin Audit Log stack is the most complex. It's eight pull requests deep.".into()));
+        assert_eq!(sp.events.recv_timeout(Duration::from_secs(30)).unwrap(), Event::Speaking(true));
+        mic.stop();
+        drop(mic);
+        eprintln!("microphone closed");
+        assert_eq!(sp.events.recv_timeout(Duration::from_secs(60)).unwrap(), Event::Speaking(false));
     }
 
     #[test]
