@@ -2,7 +2,7 @@
 //! tab shows them (`plugins/review`, its panel ported in `view.rs`), with line comments that go
 //! to the chat's composer as cards and to the agent with the next prompt.
 //!
-//! The changes come from opencode-rune's changes engine (`opencode-feature-review`), with
+//! The changes come from OpenCode Desktop's changes engine (`opencode-feature-review`), with
 //! `State` as its `ReviewHost`: the session folder's uncommitted changes, the branch's against
 //! the default branch, or the last turn's, read from the service and parsed off the UI thread,
 //! read again as the live thread hears files change (`LiveEvent::FilesEvent`). The diff is
@@ -27,6 +27,7 @@ use opencode_feature_annotations::line_comments::{self, CommentMenuPick, Discard
 use opencode_feature_review::{self as engine, ChangeMode, ReviewHost, ReviewJob, ReviewPane, ReviewReply};
 use opencode_kit::client::Server;
 use opencode_kit::model::CommentOrigin;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::popup::Menu;
 use rune::{El, KeyEvent, TextEdit, Tx};
 use rune_kit::diff::DiffMode;
@@ -323,7 +324,7 @@ pub fn key(s: &mut State, ev: &KeyEvent, tx: &Tx) -> bool {
 /// A sent prompt took these comment cards with it: their comments leave the diff.
 pub fn sent(s: &mut State, session: &str, comments: &[opencode_kit::model::PromptComment]) {
     for id in comments.iter().filter_map(|c| c.file()).filter_map(|f| f.id.clone()) {
-        line_comments::remove_line_comment(s, session, &id);
+        line_comments::remove_line_comment(s, &ServerKey::sidecar(), session, &id);
     }
 }
 
@@ -385,7 +386,7 @@ impl LineCommentsHost for State {
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
         host::diff_doc_preview(&self.review.pane.sessions.get(&spot.session)?.diffs, &spot.path, range)
     }
-    fn showing_surface(&self, sid: &str, path: &str) -> Option<Surface> {
+    fn showing_surface(&self, _server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
         let sr = self.review.pane.sessions.get(sid)?;
         (self.review_session() == Some(sid) && sr.active_path.as_deref() == Some(path)).then_some(Surface::Review)
     }
@@ -395,7 +396,7 @@ impl LineCommentsHost for State {
         }
     }
     /// A comment card's press opens the review on its file.
-    fn open_comment_source(&mut self, sid: &str, path: &str, _origin: Option<CommentOrigin>, tx: &mut Tx) {
+    fn open_comment_source(&mut self, _server: &ServerKey, sid: &str, path: &str, _origin: Option<CommentOrigin>, tx: &mut Tx) {
         self.open_review_at(sid, path, None, tx);
     }
     fn offer_discarded_comment(&mut self, _title: &'static str, _discarded: Discarded) {}
@@ -437,7 +438,7 @@ pub(crate) fn set_source(s: &mut State, sid: &str, mode: ChangeMode) {
 
 /// The notes the diff's lines take: the session's comments.
 pub(crate) fn notes(sid: &str) -> Rc<dyn opencode_code_view::LineNotes<State>> {
-    host::Notes::new(sid, Surface::Review)
+    host::Notes::new(ServerKey::sidecar(), sid, Surface::Review)
 }
 
 #[cfg(test)]
@@ -523,11 +524,11 @@ mod tests {
         let sid = s.review_session().unwrap().to_owned();
         let path = s.review.pane.sessions[&sid].active_path.clone().unwrap();
         let mut tx = Tx::default();
-        line_comments::add_comment_with_id(&mut s, &sid, "lc-1".into(), path.clone(), Range::line(3, None), "Rename this".into(), Some(CommentOrigin::Review), &mut tx);
-        assert_eq!(s.review.comments.session(&sid).map(|c| c.list.len()), Some(1));
+        line_comments::add_comment_with_id(&mut s, &ServerKey::sidecar(), &sid, "lc-1".into(), path.clone(), Range::line(3, None), "Rename this".into(), Some(CommentOrigin::Review), &mut tx);
+        assert_eq!(s.review.comments.session(&ServerKey::sidecar(), &sid).map(|c| c.list.len()), Some(1));
         assert_eq!(s.agents.live.quotes.quotes().len(), 1, "it waits in the composer as a card");
-        let comment = PromptComment::File(FileComment { path, lines: Some((3, 3)), comment: "Rename this".into(), preview: None, origin: None, id: Some("lc-1".into()) });
+        let comment = PromptComment::File(FileComment { path, lines: Some((3, 3)), comment: "Rename this".into(), preview: None, origin: None, id: Some("lc-1".into()), side: None, end_side: None });
         sent(&mut s, &sid, &[comment]);
-        assert_eq!(s.review.comments.session(&sid).map(|c| c.list.len()), Some(0));
+        assert_eq!(s.review.comments.session(&ServerKey::sidecar(), &sid).map(|c| c.list.len()), Some(0));
     }
 }

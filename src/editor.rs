@@ -1,5 +1,5 @@
 //! The editor file links open in: one of OpenCode Desktop's macOS editors that's installed
-//! (opencode-rune's `open-in`: VS Code, Cursor, Zed, Sublime Text, ...), or the system's default
+//! (OpenCode Desktop's `open-in`: VS Code, Cursor, Zed, Sublime Text, ...), or the system's default
 //! app for the file (`Settings::editor` None). VS Code and Cursor open at the link's line, through
 //! their `file` URL scheme; the rest open the file.
 
@@ -117,7 +117,7 @@ fn open_now(t: &Target, editor: Option<&str>) -> Result<(), String> {
         return run("/usr/bin/open", &[&url]);
     }
     match editor.and_then(|id| APPS.iter().find(|a| a.id == id)) {
-        Some(app) => Mac.open(&path, Some(app.open_with)),
+        Some(app) => Mac.open(&path, None, Some(app.open_with)),
         None => run("/usr/bin/open", &["--", &path]),
     }
 }

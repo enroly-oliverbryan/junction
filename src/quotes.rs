@@ -41,7 +41,7 @@ impl QuoteHost for State {
         self.send_quote_alone(key, tx).then_some(None)
     }
     fn active_line_comment_card(&self) -> Option<u64> {
-        self.review.comments.active_card
+        self.review.comments.active_card_for(&opencode_kit::servers::ServerKey::sidecar(), |a, b| a == b)
     }
     /// A review comment's card opens the review on its lines.
     fn open_line_comment_card(&mut self, key: u64, tx: &mut Tx) {

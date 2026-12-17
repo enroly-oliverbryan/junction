@@ -1,4 +1,4 @@
-//! The chat pane: OpenCode Desktop's own session view (opencode-rune's `session-view`), hosted
+//! The chat pane: OpenCode Desktop's own session view (OpenCode Desktop's `session-view`), hosted
 //! by Junction's `State`. Its timeline draws the focused session's transcript, its composer
 //! sends replies, and its dock stands in for the composer while the session waits on an
 //! approval or a question. The live thread supplies the transcript and the requests
@@ -172,8 +172,9 @@ impl TimelineHost for State {
     fn open_subagent(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
         opencode_feature_subagents::open_child(self, parent, child, title, agent, tx);
     }
-    fn subagents_awaited(&self, session: &str) -> usize {
-        crate::subagents::awaited(self, session)
+    /// A subagent's row says so while it, or one below it, waits on me.
+    fn subagent_waiting(&self, child: &str) -> bool {
+        crate::subagents::waiting(self, child)
     }
     /// A web or mail link opens in the browser; a file link (a path, maybe with `:line`, or a
     /// path in inline code the reply named) opens in the editor Settings picked, read against
@@ -287,13 +288,30 @@ impl TimelineHost for State {
     fn session_revert(&self, session: &str) -> Option<&str> {
         crate::history::session_revert(self, session)
     }
-    /// Each prompt's menu: Copy, Fork from here, Undo or Revert to here.
-    /// None on a subagent's page: its prompt is its parent's call.
-    fn user_menu(&self, p: &Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<El> {
+    /// Each prompt's hover footer: Fork from here, Undo or Revert to here after Copy; the rest is
+    /// its right-click menu (`context_menu`). None on a subagent's page: its prompt is its parent's call.
+    fn user_actions(&self, p: &Pal, session: &str, id: &str) -> Option<El> {
         if self.agents.live.child.is_some() {
             return None;
         }
-        crate::history::user_menu(self, p, session, id, pending)
+        crate::history::user_actions(self, p, session, id)
+    }
+    fn user_actions_version(&self, session: &str, id: &str) -> u64 {
+        if self.agents.live.child.is_some() {
+            return 0;
+        }
+        crate::history::user_actions_version(self, session, id)
+    }
+    /// A right-click on a message: its menu (`history::message_menu`); on an image, the image's.
+    fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
+        if at.image.is_none()
+            && self.agents.live.child.is_none()
+            && let (Some(sid), Some(mid)) = (at.session.as_deref(), at.message.as_deref())
+            && crate::history::message_menu(self, sid, mid, press, tx)
+        {
+            return;
+        }
+        session_view::images::menu::open_default(self, at, press, tx);
     }
     fn user_menu_open_on(&self, id: &str) -> bool {
         crate::history::user_menu_open_on(self, id)
@@ -510,6 +528,21 @@ impl ComposerHost for State {
     }
 }
 
+/// An automation trigger in words: "Once, <date>", "Every 5 minutes", a cron line, or an event.
+fn automation_schedule(trigger: &opencode_kit::model::AutomationTrigger) -> String {
+    use opencode_kit::model::AutomationTrigger as T;
+    let zoned = |what: &str, tz: &Option<String>| match tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(tz) => format!("{what} {tz}"),
+        None => what.to_owned(),
+    };
+    match trigger {
+        T::At { at, tz } => format!("Once, {}", zoned(at, tz)),
+        T::Every { every, .. } => format!("Every {}", every.strip_prefix("1 ").unwrap_or(every)),
+        T::Cron { cron, tz } => zoned(cron, tz),
+        T::Event { server, event, .. } => format!("{event} from {server}"),
+    }
+}
+
 impl DockHost for State {
     fn dock(&self) -> &Dock {
         &self.agents.live.dock
@@ -528,6 +561,27 @@ impl DockHost for State {
     }
     fn dock_parent(&self, _id: &str) -> Option<String> {
         None
+    }
+    /// The approval's split button: Allow always, its arrow offering Allow once, as Desktop's.
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
+        use opencode_ui::popup::{Align, Item, Menu, MenuButton};
+        const KEY: &str = "perm-options";
+        let id = id.to_owned();
+        trigger.key(KEY).expanded(opencode_ui::popup::PopupHost::popup(self).open_at(KEY)).menu_button(KEY, move |s: &mut State, tx: &mut Tx| {
+            let menu = Menu::new("Permission options").item(Item::new("once", "Allow once")).above().align(Align::End).gap(6.0);
+            let id = id.clone();
+            opencode_ui::popup::open(s, menu, KEY, tx, move |s: &mut State, picked, tx| {
+                if let Some(decision) = picked
+                    && s.agents.live.request(&id).is_some()
+                {
+                    session_view::dock::permission::decide(s, &id, decision, tx);
+                }
+            });
+        })
+    }
+    /// What an automation's permission says of when it runs, as Desktop's pending trigger label.
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String {
+        automation_schedule(trigger)
     }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         let Some(session) = self.agents.live.request(id).map(|p| p.session().to_owned()) else { return };

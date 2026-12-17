@@ -1,9 +1,9 @@
-//! A session's history in the chat, from opencode-rune's `opencode-feature-history` with `State`
+//! A session's history in the chat, from OpenCode Desktop's `opencode-feature-history` with `State`
 //! as its host, as OpenCode Desktop has it:
-//! - each prompt's menu (its corner chevron): Copy, Fork from here, and Undo (the newest prompt)
-//!   or Revert to here, which stages a revert: the prompt and what followed leave the timeline
-//!   and the prompt goes back in the composer. Sending commits the revert; the bar over the
-//!   composer undoes it (`rewind`).
+//! - each prompt's hover footer, after Copy: Fork from here, and Undo (the newest prompt) or
+//!   Revert to here; a right-click on a message opens its menu with Copy too. A revert is
+//!   staged: the prompt and what followed leave the timeline and the prompt goes back in the
+//!   composer. Sending commits the revert; the bar over the composer undoes it (`rewind`).
 //! - Fork from here makes a new session of the conversation before that prompt, recorded under the
 //!   same ticket and opened in the chat with the prompt in its composer (`fork`).
 //! - ⌥⌘[ and ⌥⌘] step through the prompts, ⌥⌘G jumps to one (`message_nav`).
@@ -194,13 +194,34 @@ pub fn session_revert<'a>(s: &'a State, session: &str) -> Option<&'a str> {
     s.agents.live.history.infos.get(session).and_then(|i| i.revert())
 }
 
-/// The prompt chevron's menu, while its session is Junction's.
-pub fn user_menu(s: &State, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
-    rewind::user_menu(s, p, session, id, pending)
+/// A prompt's hover footer actions after Copy: Fork from here, then Undo or Revert to here.
+pub fn user_actions(s: &State, p: &Pal, session: &str, id: &str) -> Option<El> {
+    rewind::user_actions(s, p, session, id)
+}
+
+pub fn user_actions_version(s: &State, session: &str, id: &str) -> u64 {
+    rewind::user_actions_version(s, session, id)
 }
 
 pub fn user_menu_open_on(s: &State, id: &str) -> bool {
     s.agents.live.history.rewind.menu_open_on(id)
+}
+
+/// A right-click on message `message` in `session`: its menu (when it was sent, Copy, Fork from
+/// here, Undo or Revert to here) at the pointer. False when it has none.
+pub fn message_menu(s: &mut State, session: &str, message: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+    let menu = Menu::new("Message actions").min_width(160.0);
+    let Some(menu) = rewind::message_items(s, session, message, menu) else { return false };
+    s.agents.live.history.rewind.menu = Some((session.to_owned(), message.to_owned()));
+    let (sid, mid) = (session.to_owned(), message.to_owned());
+    tx.instant();
+    popup::open(s, menu, press, tx, move |s: &mut State, picked: Option<&str>, tx: &mut Tx| {
+        if picked == Some("copy") {
+            s.sound(crate::sounds::Sound::Copy);
+        }
+        rewind::on_message_menu_picked(s, &sid, &mid, picked, tx);
+    });
+    true
 }
 
 fn capture(s: &State, session: &str) -> SavedDraft {

@@ -8,13 +8,13 @@ hot = ["rune/hot"]
 
 [dependencies]
 # `native-file-dialog`: the folder picker for OpenCode checkouts (`Tx::open_folder`).
-rune = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232", features = ["markdown"] }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "4bf84a69e6ae56ce0d8fafde52e988208bd79aba", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "4bf84a69e6ae56ce0d8fafde52e988208bd79aba", features = ["markdown"] }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "4bf84a69e6ae56ce0d8fafde52e988208bd79aba" }
 # session-view's tuning values (`TimelineHost::knobs`); Junction keeps the defaults.
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "4bf84a69e6ae56ce0d8fafde52e988208bd79aba" }
 # OpenCode's fonts (Inter variable, IBM Plex Mono), so the chat's session view draws as in OpenCode.
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "4bf84a69e6ae56ce0d8fafde52e988208bd79aba" }
 async-trait = "0.1.92"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "native-tls", "query"] }
@@ -27,46 +27,38 @@ oauth2 = { version = "5", default-features = false }
 htmd = "0.6.1"
 # Splitting the `react` tool's emoji into graphemes (ZWJ sequences, flags, skin tones whole).
 unicode-segmentation = "1"
-# OpenCode V2 client (service discovery, HTTP, `/api/event`). Pin to an opencode-rune commit whose Rune rev matches ours.
-opencode-kit = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+# OpenCode V2 client (service discovery, HTTP, `/api/event`). Pin to an opencode commit whose desktop workspace's Rune rev matches ours (`scripts/update-opencode`).
+opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # OpenCode Desktop's editor list and launcher (which are installed, open a file in one), for the
 # editor setting that file links in the chat open in.
-opencode-feature-open-in = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-feature-open-in = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # OpenCode Desktop's composer menus: `@` (skills, subagents, sessions, the server's file search)
 # and `/` (the server's commands), with the suggestion machine that routes keys between them.
-opencode-feature-mentions = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-feature-composer-input = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-kernel = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-feature-mentions = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-feature-composer-input = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-kernel = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # The storage port OpenCode Rune's features save through (`storage.rs`).
-opencode-platform = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-platform = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # OpenCode Desktop's session features for the chat: the todos pill (timeline-extras), Find in the
 # transcript, message navigation, Rewind and Fork (history), subagents' pages and the running
 # list over the composer (subagents), and system notifications; opencode-ui
 # for the message menu's popup.
-opencode-feature-timeline-extras = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-feature-find = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-feature-history = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-feature-subagents = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-feature-timeline-extras = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-feature-find = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-feature-history = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-feature-subagents = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # Quoting the transcript into the composer with a comment, and line comments on the review's
 # diffs (annotations).
-opencode-feature-annotations = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-feature-annotations = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # The review pane beside the chat: the changes engine (review) and the diff viewer (code-view).
-opencode-feature-review = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-code-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
-opencode-ui = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+opencode-feature-review = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
-session-view = { git = "https://github.com/anomalyco/opencode-rune", rev = "2f3114d433a17e55a5221431f8d2b3cc1d746713" }
+session-view = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 
-# Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "d1bc8097ac0fc9231a1e20c6ba032f9107046232" }
-
-# No debug info for dependencies, as opencode-rune builds them: session-view's graph otherwise
+# No debug info for dependencies, as OpenCode Desktop builds them: session-view's graph otherwise
 # outgrows the linker's compact unwind encoding (`__eh_frame section too large`). Junction's own
 # code keeps its debug info.
 [profile.dev.package."*"]

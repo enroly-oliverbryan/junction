@@ -165,7 +165,7 @@ mod tests {
     use super::*;
 
     fn permission(id: &str, session: &str, required: bool) -> Pending {
-        Pending::Permission { id: id.into(), session: session.into(), action: "bash".into(), resources: vec!["ls".into()], message: String::new(), input: vec![], can_save: false, required }
+        Pending::Permission { id: id.into(), session: session.into(), action: "bash".into(), resources: vec!["ls".into()], message: String::new(), input: vec![], can_save: false, required, automation: None }
     }
 
     #[test]

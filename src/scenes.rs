@@ -133,6 +133,7 @@ pub(crate) fn scene_review_comment(s: &mut State) {
     let range = Range { start: 14, end: 15, side: Some(rune_kit::diff::Side::New), end_side: None };
     line_comments::add_comment_with_id(
         s,
+        &opencode_kit::servers::ServerKey::sidecar(),
         &sid,
         "lc-1".into(),
         path,

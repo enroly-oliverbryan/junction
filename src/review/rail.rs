@@ -114,7 +114,7 @@ pub fn rail(s: &State, p: &Pal, sid: &str) -> Option<El> {
             };
         }
         // The comments on the shown file, at the lines they're under.
-        let comments = s.line_comments().session(sid).into_iter().flat_map(|c| c.list.iter());
+        let comments = s.line_comments().session(&s.active_server(), sid).into_iter().flat_map(|c| c.list.iter());
         for (i, c) in comments.enumerate() {
             let Some(f) = doc.file_index(&c.file).filter(|f| doc.state.only().is_none_or(|o| o == *f)) else { continue };
             let Some(row) = doc.state.row_of_line(f, c.selection.anchor_side(), c.selection.anchor_line()) else { continue };

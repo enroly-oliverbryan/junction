@@ -1,4 +1,4 @@
-//! Subagents in the chat, as OpenCode Desktop shows them (opencode-rune's
+//! Subagents in the chat, as OpenCode Desktop shows them (OpenCode Desktop's
 //! `opencode-feature-subagents`), with `State` as their `SubagentsHost`.
 //!
 //! A subagent's row in the timeline (session-view's event row) opens its session in the chat in
@@ -72,8 +72,10 @@ impl SubagentsHost for State {
     fn navigate_to_session(&mut self, id: &str, _tx: &mut Tx) {
         show(self, id);
     }
+    /// Junction lists no jobs of its own: the running list reads them from the server.
+    fn working_jobs_changed(&mut self) {}
     /// The running list and the plan's list share the space over the composer.
-    fn on_activity_toggled(&mut self, open: bool) {
+    fn on_activity_open_changed(&mut self, open: bool) {
         if open {
             self.agents.live.todo_open = false;
         }
@@ -237,9 +239,9 @@ pub fn pending(s: &State, id: &str) -> Vec<Pending> {
     root.pending.iter().filter(|p| subagents::descends(s, p.session(), id)).cloned().collect()
 }
 
-/// How many subagents alone keep `session` going: its own run is over and they still run.
-pub fn awaited(s: &State, session: &str) -> usize {
-    if s.agents.live.running.contains(session) { 0 } else { subagents::running_subagents(s, session).len() }
+/// Whether subagent `child`, or one below it, has a permission or question waiting on me.
+pub fn waiting(s: &State, child: &str) -> bool {
+    !pending(s, child).is_empty()
 }
 
 #[cfg(test)]
@@ -311,7 +313,6 @@ mod tests {
     fn the_running_list_counts_whats_below_the_session_and_waits_on_it() {
         let s = state();
         assert_eq!(subagents::counts(&s, "ses_2"), (1, 0, 0), "the explorer runs, the reviewer is done");
-        assert_eq!(awaited(&s, "ses_2"), 1);
         assert!(capsule(&s, &session_view::palette::pal(true), "ses_2").is_some());
     }
 
@@ -323,5 +324,6 @@ mod tests {
         let ids = |v: Vec<Pending>| v.iter().map(|p| p.id().to_owned()).collect::<Vec<_>>();
         assert_eq!(ids(pending(&s, "ses_2")), ["per_c1", "per_c2"], "the parent's page has the family's");
         assert_eq!(ids(pending(&s, "ses_c1")), ["per_c1"]);
+        assert!(waiting(&s, "ses_c1"), "its row says it waits on me");
     }
 }
