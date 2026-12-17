@@ -6,9 +6,11 @@
 //! build doesn't have (every 30 minutes, built straight away unless that's off), or an agent's
 //! folder, when an agent in a Junction checkout calls the `junction` MCP's `install_build`. One
 //! build at a time: a new one replaces the one under way. A finished build waits for Restart,
-//! which saves what's open (`Restore`) and starts the installer, which quits Junction, swaps
-//! the bundle and opens the new build. That build reads `Restore` back and says what it is; a
-//! build that didn't start is put back by the installer, which says so instead.
+//! which saves what's open (`Restore`) and starts the staged build as Rune's `--apply-update`
+//! helper, then quits (`Updates::quit`): the helper swaps the bundle in as Junction exits and
+//! opens the new build (`self_update::hand_off`; `scripts/install-app` when that can't run). That
+//! build reads `Restore` back and says what it is; a build that didn't start is put back, which
+//! the old build, opened again, says instead.
 
 use std::time::{Duration, Instant};
 
@@ -63,6 +65,8 @@ pub struct Updates {
     pub build: Option<Build>,
     /// When Restart started the installer: Junction quits any moment.
     pub installing: Option<Instant>,
+    /// The `--apply-update` helper waits on Junction: `poll` quits.
+    quit: bool,
     pub open: bool,
     /// The master head last built automatically, so a failed or discarded one isn't built
     /// again on every check.
@@ -78,6 +82,7 @@ impl Default for Updates {
             checking: false,
             build: None,
             installing: None,
+            quit: false,
             open: false,
             auto_built: None,
             next_id: 1,
@@ -198,6 +203,7 @@ impl State {
                     self.sound(sound);
                 }
             }
+            Update::HandedOff => u_.quit = true,
             Update::Installing(e) => {
                 u_.installing = None;
                 if let Some(b) = u_.build.as_mut() {
@@ -234,7 +240,7 @@ impl State {
             let more = if title.ends_with(&r.label) { String::new() } else { r.label };
             self.toast_succeed(title, more);
         } else {
-            self.toast_file(format!("{} didn't start", r.label), "The installer put this build back.", "Open the installer's log", self_update::install_log());
+            self.toast_file(format!("{} didn't start", r.label), "The installer put this build back.", "Open the installer's log", self_update::last_install_log());
         }
     }
 
@@ -247,6 +253,10 @@ impl State {
 /// that changed what shows.
 pub fn poll(s: &mut State, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
+    if std::mem::take(&mut s.updates.quit) {
+        tx.quit();
+        return false;
+    }
     if let Some(at) = s.updates.installing {
         match INSTALL_WITHIN.checked_sub(at.elapsed()) {
             Some(left) if !left.is_zero() => tx.wake_after(left),

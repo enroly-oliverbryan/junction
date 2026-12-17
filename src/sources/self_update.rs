@@ -1,7 +1,10 @@
 //! Junction updating itself, the worker's half (`update.rs` is the UI's): which build is
 //! installed, whether master has moved past it, building a checkout into a staged update, and
-//! handing that to `scripts/install-app --staged`, which swaps the bundle and relaunches. The
-//! build makes and signs the bundle, so the install after Restart is only the swap.
+//! installing it on Restart. The build makes and signs the bundle, so the install is only the swap:
+//! the staged build runs as Rune's `--apply-update` helper (`hand_off`, as OpenCode Desktop's
+//! updater does), which waits for Junction to exit, swaps the bundle in atomically and opens it,
+//! putting the old one back if it doesn't draw its first frame. A Junction that isn't a bundle
+//! (`cargo run`), or a helper that won't start, falls back to `scripts/install-app --staged`.
 //!
 //! A build runs the checkout's own `scripts/install-app --stage` into `~/Library/Caches/Junction/
 //! updates`, with its own target directory there, so it never waits on the lock of a `cargo` the
@@ -163,6 +166,8 @@ pub enum Update {
     Built { id: u64, result: Result<Staged, String> },
     /// The installer didn't start.
     Installing(String),
+    /// The `--apply-update` helper is waiting for Junction to exit: quit now.
+    HandedOff,
 }
 
 /// Runs `job` off the worker's loop: checks and builds take seconds to minutes.
@@ -174,11 +179,15 @@ pub fn run(job: Job, emit: impl Fn(Update) + Send + 'static) {
             emit(Update::Built { id, result });
         }
         Job::Cancel(id) => cancel(id),
-        Job::Install(dir) => {
-            if let Err(e) = install(&dir) {
-                emit(Update::Installing(e));
+        Job::Install(dir) => match hand_off(&dir) {
+            Ok(()) => emit(Update::HandedOff),
+            Err(why) => {
+                crate::log::error(format_args!("update hand-off: {why}; using the installer"));
+                if let Err(e) = install(&dir) {
+                    emit(Update::Installing(e));
+                }
             }
-        }
+        },
     });
     if let Err(e) = spawned {
         crate::log::error(format_args!("update thread: {e}"));
@@ -214,6 +223,18 @@ pub fn build_log() -> PathBuf {
 /// The installer's output (`mac-app`'s swap, relaunch and any rollback).
 pub fn install_log() -> PathBuf {
     crate::log::dir().join("update.log")
+}
+
+/// Where the `--apply-update` helper keeps its receipts, `apply.log` and `apply-timing.json`.
+fn apply_dir() -> PathBuf {
+    caches().join("apply")
+}
+
+/// What the last install wrote: the helper's log, or the installer's if it ran since.
+pub fn last_install_log() -> PathBuf {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let (helper, installer) = (apply_dir().join("apply.log"), install_log());
+    if modified(&helper) >= modified(&installer) { helper } else { installer }
 }
 
 // --- The repository ---
@@ -515,6 +536,62 @@ fn open_log(path: &Path, append: bool) -> Result<std::fs::File, String> {
 
 // --- Installing ---
 
+/// The bundle Junction runs from: the `.app` its executable is in. None for `cargo run`.
+fn running_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
+    (exe.strip_prefix(&app).ok()? == Path::new("Contents/MacOS/junction")).then_some(app)
+}
+
+/// Starts the staged build as Rune's `--apply-update` helper, detached, for Junction to quit to:
+/// it waits for this process to exit, swaps the staged bundle into the running one's place,
+/// opens it, and puts the old one back (opening that) if it doesn't draw. It deletes the stage
+/// once the new build is up.
+pub fn hand_off(stage: &Path) -> Result<(), String> {
+    use rune_update::apply::{MacosApplyArgs, build_macos_apply_argv};
+    let dest = running_bundle().ok_or("Junction isn't running from a bundle")?;
+    let staged = stage.join("Junction.app");
+    let exe_rel = PathBuf::from("Contents/MacOS/junction");
+    if !staged.join(&exe_rel).is_file() {
+        return Err(format!("{} is gone: build the update again.", staged.display()));
+    }
+    let updates = apply_dir();
+    std::fs::create_dir_all(&updates).map_err(|e| format!("{}: {e}", updates.display()))?;
+    let version = std::fs::read_to_string(stage.join("revision")).map(|r| r.trim().to_owned()).unwrap_or_default();
+    let args = MacosApplyArgs {
+        wait: std::process::id(),
+        dest,
+        staged: staged.clone(),
+        ready_dir: stage.to_path_buf(),
+        exe_rel: exe_rel.clone(),
+        version,
+        sha256: String::new(),
+        updates,
+        relaunch: true,
+        // Opened behind the app in front, as a relaunch while Junction isn't in front was.
+        no_activate: !rune_update::macos::ls_fallback::current_app_is_active(),
+        rest: Vec::new(),
+    };
+    let mut log = open_log(&install_log(), true)?;
+    let _ = writeln!(log, "\n{} handing off to {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), staged.display());
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(staged.join(&exe_rel));
+    cmd.args(build_macos_apply_argv(&args))
+        .current_dir("/")
+        .env_remove("RUNE_RELAUNCH_AFTER")
+        .env_remove("RUNE_INSTANCE_HANDED")
+        .stdin(Stdio::null())
+        .stdout(log)
+        .stderr(err)
+        // Its own process group: it outlives the Junction it waits on.
+        .process_group(0);
+    let mut child = cmd.spawn().map_err(|e| format!("starting the update helper: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Starts the staged update's installer, detached: it asks Junction to quit, swaps the bundle
 /// and opens the new build (or puts the old one back if the new one doesn't start).
 pub fn install(stage: &Path) -> Result<(), String> {
@@ -586,6 +663,13 @@ mod tests {
         assert_eq!(numbered(&clone.0, &head(&clone)), (Some(2), 1), "a branch off Version 2");
         let r = check(Some(clone.0.to_str().unwrap()), None).unwrap();
         assert_eq!((r.head, r.version), (head(&origin), Some(3)));
+    }
+
+    #[test]
+    fn outside_a_bundle_restart_falls_back_to_the_installer() {
+        assert_eq!(running_bundle(), None, "cargo test runs from target/, not a .app");
+        let stage = std::env::temp_dir().join("junction-hand-off-test");
+        assert!(hand_off(&stage).is_err());
     }
 
     #[test]

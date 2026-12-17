@@ -592,6 +592,9 @@ const WINDOW_NAME: &str = "Junction";
 const DEFAULT_SIZE: (f32, f32) = (1480.0, 880.0);
 
 fn main() {
+    // The staged build run as Restart's `--apply-update` helper: it installs and exits here,
+    // before AppKit starts (`self_update::hand_off`).
+    rune_update::macos::run_if_asked(|| None);
     // A relaunch by `scripts/install-app` while Junction isn't in front stays behind.
     rune_mac::launch();
     fonts::declare_weights();

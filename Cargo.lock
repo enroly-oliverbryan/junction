@@ -959,6 +959,7 @@ dependencies = [
  "rune-knobs",
  "rune-mac",
  "rune-theme-opencode",
+ "rune-update",
  "rusqlite",
  "serde",
  "serde_json",
