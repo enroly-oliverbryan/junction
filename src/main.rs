@@ -595,6 +595,11 @@ fn main() {
     // The staged build run as Restart's `--apply-update` helper: it installs and exits here,
     // before AppKit starts (`self_update::hand_off`).
     rune_update::macos::run_if_asked(|| None);
+    // A staged build's warm run (`self_update::warm`) exits here; then the update helper hears
+    // `main` was reached, the launch runs at foreground priority, and the executable's pages are
+    // read ahead from the last launch's record (in Junction's caches).
+    let caches = sources::self_update::caches();
+    rune::handoff::Handoff::new().cache_dir(&caches).init();
     // A relaunch by `scripts/install-app` while Junction isn't in front stays behind.
     rune_mac::launch();
     fonts::declare_weights();

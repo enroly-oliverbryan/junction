@@ -196,7 +196,7 @@ pub fn run(job: Job, emit: impl Fn(Update) + Send + 'static) {
 
 // --- Where things go ---
 
-fn caches() -> PathBuf {
+pub(crate) fn caches() -> PathBuf {
     home().join("Library/Caches/Junction")
 }
 
@@ -472,13 +472,24 @@ pub fn build(id: u64, source: &Source, step: &dyn Fn(String)) -> Result<Staged, 
         return Err("Cancelled.".into());
     }
     match status {
-        Ok(s) if s.success() && staged_complete(&stage) => Ok(Staged { dir: stage, version }),
+        Ok(s) if s.success() && staged_complete(&stage) => {
+            step("Preparing to restart".into());
+            warm(&stage);
+            Ok(Staged { dir: stage, version })
+        }
         Ok(s) => {
             let _ = std::fs::remove_dir_all(&stage);
             Err(failure(&tail).unwrap_or_else(|| format!("The build exited ({s}).")))
         }
         Err(e) => Err(format!("waiting for the build: {e}")),
     }
+}
+
+/// Runs the staged build once (`--stage-warm`: it compiles its Metal pipelines and exits), as
+/// OpenCode Desktop's updater does after staging: macOS checks a new executable's signature on its
+/// first run, seconds for one this size, and it does that now instead of on Restart's path.
+fn warm(stage: &Path) {
+    rune_update::macos::bundle::warm_staged_bundle(&stage.join("Junction.app"), Path::new("Contents/MacOS/junction"), &[]);
 }
 
 /// A staged update has its signed bundle and the installer for it.
