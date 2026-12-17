@@ -84,7 +84,8 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from mac_app_install import build
 build(Path(sys.argv[2]), argparse.Namespace(bundle=None, bin=sys.argv[3], icon=sys.argv[4], name="Junction",
-      id="dev.junction.app", exe="junction", scheme=None, mic=None))
+      id="dev.junction.app", exe="junction", scheme=None,
+      mic="Junction listens while you hold ⇧⌘M to talk to the master."))
 PY
   # A Junction from before bundles were staged checks for DIR/junction.
   ln -sf Junction.app/Contents/MacOS/junction "$out/junction"

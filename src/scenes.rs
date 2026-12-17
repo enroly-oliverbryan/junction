@@ -106,6 +106,7 @@ pub const ALL: &[Scene] = &[
     ("settings-master", scene_settings_master),
     ("master-light", scene_master_light),
     ("master-voice", scene_master_voice),
+    ("master-talk", scene_master_talk),
 ];
 
 /// The review beside the chat (`review/`): the session's three changed files, the first's
@@ -440,6 +441,13 @@ pub(crate) fn scene_master_voice(s: &mut State) {
     s.settings.voice.on = true;
     s.voice.status = crate::voice::Status::Ready;
     s.voice.speaking = true;
+}
+
+/// The talk key held over the master's chat: Hex's words so far in its composer (`voice/listen.rs`).
+pub(crate) fn scene_master_talk(s: &mut State) {
+    scene_master_chat(s);
+    s.voice.status = crate::voice::Status::Ready;
+    s.talk_fixture("Is anything on LUM eight eighty still waiting on me, or can");
 }
 
 /// Settings › Master with the master on.

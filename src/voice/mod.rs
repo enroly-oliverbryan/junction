@@ -10,12 +10,15 @@
 //! and go to the speaker. While voice is on, Caramel-2 stays loaded, so the first sentence is
 //! heard about a tenth of a second after the master writes it.
 
+pub mod listen;
 pub mod speaker;
 pub mod spoken;
 
 use std::path::PathBuf;
+use std::time::Instant;
 
-use rune::{El, Icon, Tx, icon, row, text};
+use listen::{Heard, Take};
+use rune::{El, Icon, KeyEvent, Tx, icon, row, text};
 use session_view::palette::Pal;
 use serde::{Deserialize, Serialize};
 use speaker::{Cmd, Config, Event, Speaker};
@@ -83,7 +86,44 @@ pub struct Voice {
     pub speaking: bool,
     /// The session whose reply is being spoken.
     session: Option<String>,
+    /// The talk key was used this run: Caramel-2 stays loaded for its replies, whatever the
+    /// toggle says.
+    talked: bool,
+    /// The take under way.
+    pub talk: Option<Talk>,
+    /// The next send is the take's words: a voice prompt.
+    spoken: bool,
 }
+
+/// A take of the talk key (⇧⌘M): a hold talks until the key comes up, a tap until the next press.
+pub struct Talk {
+    take: Take,
+    pressed: Instant,
+    /// The key that started it, to match its release.
+    physical: Option<rune::PhysicalKeyCode>,
+    /// The composer's draft before it: the words go after it.
+    draft: String,
+    /// Hex is listening (the microphone is open).
+    pub listening: bool,
+    /// The key came up or was pressed again: the words are on their way.
+    pub finishing: bool,
+}
+
+/// A press held longer than this is push-to-talk: the take ends when the key comes up. Shorter is
+/// a tap, and the next press ends it. As OpenCode Desktop's dictation.
+const HOLD: f64 = 0.3;
+
+/// The talk key: ⇧⌘M.
+fn is_talk_key(ev: &KeyEvent) -> bool {
+    ev.is_command('m') && ev.mods.shift
+}
+
+/// A microphone: the toggle while listening.
+static MIC: Icon = Icon {
+    name: "junction-voice-mic",
+    view: 16.0,
+    body: r#"<rect x="5.8" y="1.8" width="4.4" height="8" rx="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M3.6 7.6C3.6 10 5.6 12 8 12C10.4 12 12.4 10 12.4 7.6M8 12V14.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+};
 
 /// A speaker with sound waves: the composer's voice toggle.
 static SPEAKER: Icon = Icon {
@@ -102,7 +142,7 @@ static STOP: Icon = Icon {
 impl State {
     /// Whether Caramel-2 should be loaded: voice on, for a master that's on, in a windowed run.
     fn voice_wanted(&self) -> bool {
-        self.settings.voice.on && self.settings.master && crate::live()
+        (self.settings.voice.on || self.voice.talked) && self.settings.master && crate::live()
     }
 
     /// Starts or stops the speaker to match the settings, and passes changes to one running.
@@ -162,9 +202,143 @@ impl State {
         changed
     }
 
-    /// Whether a prompt to `session` now is a voice prompt.
-    pub(crate) fn voice_prompt(&self, session: &str) -> bool {
-        self.voice_wanted() && self.is_master(session) && !matches!(self.voice.status, Status::Failed(_))
+    /// Whether a prompt to `session` now is a voice prompt: the talk key's words, or anything
+    /// typed while the toggle is on.
+    pub(crate) fn voice_prompt(&mut self, session: &str) -> bool {
+        let spoken = std::mem::take(&mut self.voice.spoken);
+        self.is_master(session) && !matches!(self.voice.status, Status::Failed(_)) && (spoken || (self.settings.voice.on && self.voice_wanted()))
+    }
+
+    /// The talk key and Escape while a take is under way. Whether it took the key.
+    pub(crate) fn talk_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if ev.key == rune::Key::Escape && self.voice.talk.is_some() {
+            self.end_talk(true);
+            return true;
+        }
+        if !is_talk_key(ev) {
+            return false;
+        }
+        if tx.key_repeat() {
+            return true;
+        }
+        match &mut self.voice.talk {
+            // A tap's second press finishes it.
+            Some(t) if !t.finishing => {
+                t.finishing = true;
+                t.take.send(listen::Cmd::Finish);
+            }
+            Some(_) => {}
+            None => self.start_talk(tx),
+        }
+        tx.instant();
+        true
+    }
+
+    /// The talk key coming up: a hold finishes.
+    pub(crate) fn talk_key_up(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let Some(t) = &mut self.voice.talk else { return false };
+        let same = match (t.physical, tx.physical_key()) {
+            (Some(down), Some(up)) => down == up,
+            _ => matches!(&ev.key, rune::Key::Command(c) if c.eq_ignore_ascii_case(&'m')) || matches!(&ev.key, rune::Key::Text(s) if s.eq_ignore_ascii_case("m")),
+        };
+        if !same || t.finishing || t.pressed.elapsed().as_secs_f64() < HOLD {
+            return false;
+        }
+        t.finishing = true;
+        t.take.send(listen::Cmd::Finish);
+        tx.instant();
+        true
+    }
+
+    /// The window lost focus: a hold's key-up may never come, so it finishes.
+    pub(crate) fn talk_unfocused(&mut self) {
+        if let Some(t) = self.voice.talk.as_mut().filter(|t| !t.finishing && t.pressed.elapsed().as_secs_f64() >= HOLD) {
+            t.finishing = true;
+            t.take.send(listen::Cmd::Finish);
+        }
+    }
+
+    fn start_talk(&mut self, tx: &mut Tx) {
+        if !self.settings.master || !self.settings.opencode || self.master_session().is_none() {
+            self.toast_fail("Talk to the master", "Turn the master on in Settings › Master first");
+            return;
+        }
+        let Some(wake) = self.agents.live.waker.clone() else { return };
+        self.open_master();
+        self.sync_agent_focus();
+        // What's being said stops: the take is the next thing it hears.
+        self.voice_stop();
+        self.voice.talked = true;
+        self.sync_voice();
+        let draft = self.agents.live.composer.text.trim_end().to_owned();
+        let take = if crate::live() { Take::start(wake) } else { Take::dormant() };
+        self.voice.talk = Some(Talk { take, pressed: Instant::now(), physical: tx.physical_key(), draft, listening: false, finishing: false });
+    }
+
+    /// A take under way with `words` heard so far, for scenes.
+    pub(crate) fn talk_fixture(&mut self, words: &str) {
+        let draft = self.agents.live.composer.text.trim_end().to_owned();
+        self.voice.talk = Some(Talk { take: Take::dormant(), pressed: Instant::now(), physical: None, draft: draft.clone(), listening: true, finishing: false });
+        self.set_composer(&if draft.is_empty() { words.to_owned() } else { format!("{draft} {words}") });
+    }
+
+    /// Ends the take: cancelled, or done with its words (sent by `poll_talk`).
+    fn end_talk(&mut self, cancel: bool) {
+        if let Some(t) = self.voice.talk.take()
+            && cancel
+        {
+            self.set_composer(&t.draft);
+        }
+    }
+
+    /// The draft, then the words.
+    fn set_composer(&mut self, text: &str) {
+        let c = &mut self.agents.live.composer;
+        let focused = c.focused;
+        *c = rune::TextEdit::new(text);
+        c.focused = focused;
+        c.set_caret(text.len());
+    }
+
+    /// What the take heard: the words so far go in the composer after the draft, and all of them
+    /// go to the master as a voice prompt. Whether anything shown changed.
+    pub(crate) fn poll_talk(&mut self, tx: &mut Tx) -> bool {
+        let Some(t) = &self.voice.talk else { return false };
+        let heard: Vec<Heard> = t.take.heard.try_iter().collect();
+        let changed = !heard.is_empty();
+        for h in heard {
+            let Some(t) = &mut self.voice.talk else { break };
+            let draft = t.draft.clone();
+            let with = |words: &str| if draft.is_empty() { words.to_owned() } else { format!("{draft} {words}") };
+            match h {
+                Heard::Listening => t.listening = true,
+                Heard::Partial(words) => {
+                    if !words.is_empty() {
+                        self.set_composer(&with(&words));
+                    }
+                }
+                Heard::Words(words) => {
+                    self.voice.talk = None;
+                    if words.is_empty() {
+                        self.set_composer(&draft);
+                        self.toast_fail("Talk to the master", "Hex heard nothing");
+                        continue;
+                    }
+                    self.set_composer(&with(&words));
+                    if self.agents.live.focused.as_deref().is_some_and(|f| self.is_master(f)) {
+                        self.voice.spoken = true;
+                        session_view::composer::ComposerHost::composer_send(self, tx);
+                        self.voice.spoken = false;
+                    }
+                }
+                Heard::Failed(why) => {
+                    self.voice.talk = None;
+                    self.set_composer(&draft);
+                    self.toast_fail("Talk to the master", why);
+                }
+            }
+        }
+        changed
     }
 
     /// A voice prompt is going to `session`: what's being said stops, and its reply is spoken.
@@ -207,8 +381,14 @@ pub fn toggle(s: &State, p: &Pal) -> Option<El> {
     if !s.is_master(focused) || !s.settings.master {
         return None;
     }
-    let on = s.settings.voice.on;
+    let talk = s.voice.talk.as_ref().map(|t| (t.listening, t.finishing));
+    let on = s.settings.voice.on || talk.is_some();
     let (glyph, label, help) = match (&s.voice.status, s.voice.speaking) {
+        _ if talk.is_some() => match talk {
+            Some((_, true)) => (&MIC, "Transcribing…", "Hex is writing it down"),
+            Some((true, _)) => (&MIC, "Listening", "Release ⇧⌘M, or press here, to send"),
+            _ => (&MIC, "Starting…", "Opening the microphone"),
+        },
         (_, true) => (&STOP, "Speaking", "Stop speaking"),
         (Status::Loading, _) => (&SPEAKER, "Voice…", "Caramel-2 is loading. Press to turn voice off"),
         (Status::Failed(_), _) => (&SPEAKER, "Voice failed", "Caramel-2 stopped. Press to turn voice off"),
@@ -230,7 +410,10 @@ pub fn toggle(s: &State, p: &Pal) -> Option<El> {
         .press(p.pressed)
         .child(icon(glyph, 15.0).color(if on { p.text } else { p.icon_muted }))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            if speaking {
+            if let Some(t) = s.voice.talk.as_mut().filter(|t| !t.finishing) {
+                t.finishing = true;
+                t.take.send(listen::Cmd::Finish);
+            } else if speaking {
                 s.voice_stop();
             } else {
                 s.toggle_voice();
@@ -257,5 +440,57 @@ mod tests {
         assert!(!s.voice_prompt(&master));
         let p = crate::chat::palette(&crate::theme::kit(&s.settings.look()));
         assert!(toggle(&s, &p).is_some(), "the master's chat shows the toggle");
+    }
+
+    fn talk_key() -> KeyEvent {
+        KeyEvent { key: rune::Key::Command('m'), mods: rune::Mods { cmd: true, shift: true, ..Default::default() } }
+    }
+
+    #[test]
+    fn escape_cancels_a_take_and_puts_the_draft_back() {
+        let mut s = crate::init();
+        crate::scene_master_chat(&mut s);
+        s.agents.live.waker = Some(std::sync::Arc::new(|| {}));
+        s.agents.live.composer = rune::TextEdit::new("About LUM-880:");
+        let mut tx = Tx::default();
+        assert!(s.talk_key(&talk_key(), &mut tx));
+        assert!(s.voice.talk.is_some());
+        assert!(s.talk_key(&KeyEvent { key: rune::Key::Escape, mods: Default::default() }, &mut tx));
+        assert!(s.voice.talk.is_none());
+        assert_eq!(s.agents.live.composer.text, "About LUM-880:");
+    }
+
+    #[test]
+    fn a_tap_listens_until_the_next_press() {
+        let mut s = crate::init();
+        crate::scene_master_chat(&mut s);
+        s.agents.live.waker = Some(std::sync::Arc::new(|| {}));
+        let mut tx = Tx::default();
+        s.talk_key(&talk_key(), &mut tx);
+        assert!(!s.talk_key_up(&talk_key(), &mut tx), "a quick release is a tap");
+        assert!(!s.voice.talk.as_ref().unwrap().finishing);
+        s.talk_key(&talk_key(), &mut tx);
+        assert!(s.voice.talk.as_ref().unwrap().finishing, "the second press finishes");
+    }
+
+    #[test]
+    fn the_words_go_to_the_master_as_a_voice_prompt() {
+        let mut s = crate::init();
+        crate::scene_master_chat(&mut s);
+        let master = s.master_session().map(|m| m.id.clone()).unwrap();
+        let (take, heard) = listen::Take::fake();
+        s.voice.talk = Some(Talk { take, pressed: Instant::now(), physical: None, draft: String::new(), listening: false, finishing: true });
+        let before = s.agents.live.transcript.as_ref().map_or(0, |t| t.messages.len());
+        heard.send(Heard::Partial("Anything new on".into())).unwrap();
+        s.poll_talk(&mut Tx::default());
+        assert_eq!(s.agents.live.composer.text, "Anything new on");
+        heard.send(Heard::Words("Anything new on LUM-880?".into())).unwrap();
+        s.poll_talk(&mut Tx::default());
+        assert!(s.voice.talk.is_none());
+        let t = s.agents.live.transcript.as_ref().unwrap();
+        assert_eq!(t.session, master);
+        assert_eq!(t.messages.len(), before + 1, "sent");
+        assert!(s.agents.live.composer.text.is_empty());
+        assert!(!s.voice.spoken, "only that send was a voice prompt");
     }
 }

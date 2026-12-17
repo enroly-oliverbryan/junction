@@ -484,7 +484,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
     s.sync_voice();
-    let chat_changed = s.poll_voice() | chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
+    let chat_changed = s.poll_voice() | s.poll_talk(tx) | chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -612,7 +612,17 @@ fn main() {
     };
     // Closing the board hides it and keeps the app (its agents' notifications too) running; the
     // Dock icon brings it back.
-    let mut main_app = App::new(main_spec).chrome(chrome).keep_running();
+    // The master's talk key (⇧⌘M) and its Escape, wherever focus is, and its release (`voice/`).
+    let mut main_app = App::new(main_spec)
+        .chrome(chrome)
+        .keep_running()
+        .on_key_capture(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.talk_key(ev, tx))
+        .on_key_up_capture(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| s.talk_key_up(ev, tx))
+        .on_focus(|s: &mut State, focused: bool, _: &mut Tx| {
+            if !focused {
+                s.talk_unfocused();
+            }
+        });
     let main_handle = main_app.handle();
     if live() {
         for item in menu(main_handle.clone()) {

@@ -31,6 +31,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
                 ("Keyboard shortcuts", Chords(&["mod+slash"])),
                 ("Settings", Chords(&["mod+comma"])),
                 ("New OpenCode session", Chords(&["mod+n"])),
+                ("Talk to the master (hold, or press twice)", Chords(&["shift+mod+m"])),
                 ("Refresh", Chords(&["mod+r"])),
                 ("Zoom in", Chords(&["mod+="])),
                 ("Zoom out", Chords(&["mod+-"])),

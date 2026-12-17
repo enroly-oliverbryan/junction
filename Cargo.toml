@@ -48,6 +48,8 @@ opencode-feature-find = { git = "https://github.com/anomalyco/opencode", rev = "
 opencode-feature-history = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 opencode-feature-subagents = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 opencode-feature-notifications = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+# Hex's local API: the master's talk key streams the microphone to Hex for live transcription (`voice/listen.rs`).
+hex-client = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # Quoting the transcript into the composer with a comment, and line comments on the review's
 # diffs (annotations).
 opencode-feature-annotations = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
