@@ -1,4 +1,4 @@
-//! System notifications for Junction's OpenCode sessions, from opencode-rune's
+//! System notifications for Junction's OpenCode sessions, from OpenCode Desktop's
 //! `opencode-feature-notifications` (OpenCode Desktop's), with `State` as its host: a permission
 //! asked, a question waiting or a run finished (on by default), a run failed (off), each a switch
 //! in Settings. Only while Junction isn't the focused app; a click opens the session's chat, and a

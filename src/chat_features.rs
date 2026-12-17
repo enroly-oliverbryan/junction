@@ -1,4 +1,4 @@
-//! OpenCode Desktop's session features in the chat, from opencode-rune's feature crates, with
+//! OpenCode Desktop's session features in the chat, from OpenCode Desktop's feature crates, with
 //! `State` as their host: the agent's plan as a pill over the composer
 //! (`opencode-feature-timeline-extras::todos`), the session's context usage in the composer's
 //! toolbar (Desktop's Context plugin, read through session-view's `usage`), compacting the

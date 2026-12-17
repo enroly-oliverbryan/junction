@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Moves Junction to a newer opencode-rune: its crates (opencode-kit, session-view) and the Rune
-that opencode-rune builds against, which Junction must build against too (one Rune in the graph).
+"""Moves Junction to a newer OpenCode Desktop: its crates (opencode-kit, session-view, ...), which
+live in anomalyco/opencode under `packages/desktop/` (anomalyco/opencode-rune until it was archived),
+and the Rune they build against, which Junction must build against too (one Rune in the graph).
 
-    scripts/update-opencode-rune                 # opencode-rune's latest `dev` commit
-    scripts/update-opencode-rune <commit>        # a given opencode-rune commit
-    scripts/update-opencode-rune --dry-run       # say what would change, change nothing
-    scripts/update-opencode-rune --no-verify     # update the pins, skip check, tests and snapshots
+    scripts/update-opencode                 # opencode's latest `dev` commit
+    scripts/update-opencode <commit>        # a given opencode commit
+    scripts/update-opencode --dry-run       # say what would change, change nothing
+    scripts/update-opencode --no-verify     # update the pins, skip check, tests and snapshots
 
-It points every opencode-rune and Rune pin in Cargo.toml at the new pair, rebuilds the
-`[patch.crates-io]` list from Rune's own at that rev (AGENTS.md, "Depending on Rune"), updates the
+It points every opencode and Rune pin in Cargo.toml at the new pair, rebuilds the
+`[patch.crates-io]` list from Rune's own at that rev (none since Rune `4bf84a6`, which drops the section), updates the
 short revs AGENTS.md and OPENCODE.md quote, moves Cargo.lock to them, installs the rune CLI at
 the new Rune rev (whenever it's at another, even with the pins already current), then runs
-`rune check` and `cargo test` and renders the chat scenes to target/opencode-rune-update/ to
+`rune check` and `cargo test` and renders the chat scenes to target/opencode-update/ to
 compare. A failure leaves the change in place
 to fix; `git checkout Cargo.toml Cargo.lock AGENTS.md OPENCODE.md` undoes it.
 """
@@ -28,13 +29,15 @@ ROOT = Path(__file__).resolve().parent.parent
 CARGO = ROOT / "Cargo.toml"
 DOCS = [ROOT / "AGENTS.md", ROOT / "OPENCODE.md"]
 RUNE_URL = "https://github.com/anomalyco/rune"
-OCR_URL = "https://github.com/anomalyco/opencode-rune"
-SNAP_DIR = ROOT / "target" / "opencode-rune-update"
+OC_URL = "https://github.com/anomalyco/opencode"
+# The Rust workspace inside the opencode repo, where the desktop crates are.
+OC_WORKSPACE = "packages/desktop/Cargo.toml"
+SNAP_DIR = ROOT / "target" / "opencode-update"
 SCENES = ["agent-live", "agent-chat", "agent-question", "agent-commit", "board"]
 
 
 def die(msg):
-    print(f"update-opencode-rune: {msg}", file=sys.stderr)
+    print(f"update-opencode: {msg}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -49,22 +52,22 @@ def raw(repo_url, rev, path):
 
 
 def latest_dev():
-    out = subprocess.run(["git", "ls-remote", OCR_URL, "refs/heads/dev"], capture_output=True, text=True)
+    out = subprocess.run(["git", "ls-remote", OC_URL, "refs/heads/dev"], capture_output=True, text=True)
     if out.returncode != 0 or not out.stdout.strip():
-        die(f"git ls-remote {OCR_URL} dev: {out.stderr.strip()}")
+        die(f"git ls-remote {OC_URL} dev: {out.stderr.strip()}")
     return out.stdout.split()[0]
 
 
 def resolve(rev):
-    """A full commit hash for `rev` (a short hash or a branch) on opencode-rune."""
+    """A full commit hash for `rev` (a short hash or a branch) on opencode."""
     if re.fullmatch(r"[0-9a-f]{40}", rev):
         return rev
-    out = subprocess.run(["git", "ls-remote", OCR_URL], capture_output=True, text=True).stdout
+    out = subprocess.run(["git", "ls-remote", OC_URL], capture_output=True, text=True).stdout
     for line in out.splitlines():
         sha, ref = line.split("\t")
         if sha.startswith(rev) or ref in (rev, f"refs/heads/{rev}"):
             return sha
-    die(f"no opencode-rune commit or branch {rev} (a commit not at a branch head needs its full hash)")
+    die(f"no opencode commit or branch {rev} (a commit not at a branch head needs its full hash)")
 
 
 def current_pins(text):
@@ -74,45 +77,57 @@ def current_pins(text):
             die(f"Cargo.toml has no {url} dependency pinned by rev")
         return m.group(1)
 
-    return rev_of(RUNE_URL), rev_of(OCR_URL)
+    return rev_of(RUNE_URL), rev_of(OC_URL)
 
 
-def upstream_rune_rev(ocr_rev):
-    """The Rune rev opencode-rune's workspace builds against at `ocr_rev`."""
-    ws = tomllib.loads(raw(OCR_URL, ocr_rev, "Cargo.toml"))
+def upstream_rune_rev(oc_rev):
+    """The Rune rev opencode's desktop workspace builds against at `oc_rev`."""
+    ws = tomllib.loads(raw(OC_URL, oc_rev, OC_WORKSPACE))
     rune = ws.get("workspace", {}).get("dependencies", {}).get("rune", {})
     if rune.get("git") != RUNE_URL or "rev" not in rune:
-        die(f"opencode-rune {ocr_rev[:7]} doesn't pin rune by rev on {RUNE_URL}: {rune}")
+        die(f"opencode {oc_rev[:7]} doesn't pin rune by rev on {RUNE_URL}: {rune}")
     return rune["rev"]
 
 
 def patch_names(rune_rev):
     """The crates Rune patches at `rune_rev`, in its order: every app that builds Rune patches them too."""
     cargo = tomllib.loads(raw(RUNE_URL, rune_rev, "Cargo.toml"))
-    names = list(cargo.get("patch", {}).get("crates-io", {}))
-    if not names:
-        die(f"Rune {rune_rev[:7]} has no [patch.crates-io]")
-    return names
+    # Empty since Rune stopped vendoring forks (`4bf84a6` has none).
+    return list(cargo.get("patch", {}).get("crates-io", {}))
 
 
-def rewrite_cargo(text, old_rune, new_rune, old_ocr, new_ocr, patches):
+PATCH_NOTE = "# Cargo does not inherit [patch.crates-io] from dependencies; keep these on the same URL and rev as `rune`.\n"
+
+
+def rewrite_cargo(text, old_rune, new_rune, old_oc, new_oc, patches):
     text = text.replace(f'git = "{RUNE_URL}", rev = "{old_rune}"', f'git = "{RUNE_URL}", rev = "{new_rune}"')
-    text = text.replace(f'git = "{OCR_URL}", rev = "{old_ocr}"', f'git = "{OCR_URL}", rev = "{new_ocr}"')
-    # The patch section's entries become Rune's list at the new rev, where the first one was;
-    # every other line (comments, the next section's) stays as it is.
+    text = text.replace(f'git = "{OC_URL}", rev = "{old_oc}"', f'git = "{OC_URL}", rev = "{new_oc}"')
+    # The patch section's Rune entries become Rune's list at the new rev, where the first one was;
+    # every other line (comments, the next section's) stays as it is. With no Rune patches left and
+    # nothing else in it, the section and its note go.
     lines = text.splitlines(keepends=True)
+    entries = [f'{name} = {{ git = "{RUNE_URL}", rev = "{new_rune}" }}\n' for name in patches]
     try:
-        start = lines.index("[patch.crates-io]\n") + 1
+        head = lines.index("[patch.crates-io]\n")
     except ValueError:
-        die("Cargo.toml has no [patch.crates-io]")
+        if not entries:
+            return text
+        return text.rstrip("\n") + "\n\n" + PATCH_NOTE + "[patch.crates-io]\n" + "".join(entries)
+    start = head + 1
     end = next((i for i in range(start, len(lines)) if lines[i].startswith("[")), len(lines))
     entry = re.compile(rf'^[\w-]+ = \{{ git = "{re.escape(RUNE_URL)}", rev = "[0-9a-f]{{40}}" \}}\n?$')
     at = [i for i in range(start, end) if entry.match(lines[i])]
-    if not at:
-        die("Cargo.toml's [patch.crates-io] has no Rune entries")
-    entries = [f'{name} = {{ git = "{RUNE_URL}", rev = "{new_rune}" }}\n' for name in patches]
+    others = [i for i in range(start, end) if i not in at and lines[i].strip() and not lines[i].startswith("#")]
+    if not entries and not others:
+        # From its note to its last entry and the blank line after; comments past that are the next section's.
+        first = head - 1 if head > 0 and lines[head - 1] == PATCH_NOTE else head
+        last = (at[-1] if at else head) + 1
+        if last < len(lines) and not lines[last].strip():
+            last += 1
+        return "".join(lines[:first] + lines[last:])
+    first = at[0] if at else start
     kept = [line for i, line in enumerate(lines) if i not in at]
-    first = at[0] - sum(1 for i in at if i < at[0])
+    first -= sum(1 for i in at if i < first)
     return "".join(kept[:first] + entries + kept[first:])
 
 
@@ -136,19 +151,19 @@ def install_cli(rune_rev):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("rev", nargs="?", help="opencode-rune commit or branch (default: dev's latest)")
+    ap.add_argument("rev", nargs="?", help="opencode commit or branch (default: dev's latest)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-verify", action="store_true")
     args = ap.parse_args()
 
     text = CARGO.read_text()
-    old_rune, old_ocr = current_pins(text)
-    new_ocr = resolve(args.rev) if args.rev else latest_dev()
-    new_rune = upstream_rune_rev(new_ocr)
+    old_rune, old_oc = current_pins(text)
+    new_oc = resolve(args.rev) if args.rev else latest_dev()
+    new_rune = upstream_rune_rev(new_oc)
 
-    print(f"opencode-rune {old_ocr[:7]} -> {new_ocr[:7]}  {OCR_URL}/compare/{old_ocr[:7]}...{new_ocr[:7]}")
+    print(f"opencode      {old_oc[:7]} -> {new_oc[:7]}  {OC_URL}/compare/{old_oc[:7]}...{new_oc[:7]}")
     print(f"rune          {old_rune[:7]} -> {new_rune[:7]}  {RUNE_URL}/compare/{old_rune[:7]}...{new_rune[:7]}")
-    if (old_ocr, old_rune) == (new_ocr, new_rune):
+    if (old_oc, old_rune) == (new_oc, new_rune):
         if not args.dry_run:
             install_cli(new_rune)
         print("Already up to date.")
@@ -160,15 +175,15 @@ def main():
     if toolchain not in rustc:
         print(f"note: Rune {new_rune[:7]} builds with Rust {toolchain}; this machine has {rustc}")
 
-    new_text = rewrite_cargo(text, old_rune, new_rune, old_ocr, new_ocr, patches)
+    new_text = rewrite_cargo(text, old_rune, new_rune, old_oc, new_oc, patches)
     if args.dry_run:
-        print(f"[patch.crates-io] at Rune {new_rune[:7]}: {', '.join(patches)}")
+        print(f"[patch.crates-io] at Rune {new_rune[:7]}: {', '.join(patches) or 'none'}")
         print("Dry run: nothing changed.")
         return
     CARGO.write_text(new_text)
     for doc in DOCS:
         d = doc.read_text()
-        d2 = d.replace(f"`{old_rune[:7]}`", f"`{new_rune[:7]}`").replace(f"`{old_ocr[:7]}`", f"`{new_ocr[:7]}`")
+        d2 = d.replace(f"`{old_rune[:7]}`", f"`{new_rune[:7]}`").replace(f"`{old_oc[:7]}`", f"`{new_oc[:7]}`")
         if d2 != d:
             doc.write_text(d2)
     print("Updated Cargo.toml, AGENTS.md and OPENCODE.md.")
@@ -177,7 +192,7 @@ def main():
 
     # Cargo.lock still names the old revs until a cargo command resolves the manifest again, and
     # `rune check` reads the lock before running one. `cargo metadata` moves only what the
-    # manifest changed (the Rune and opencode-rune git sources), not crates.io versions.
+    # manifest changed (the Rune and opencode git sources), not crates.io versions.
     if not run(["cargo", "metadata", "--format-version", "1"], stdout=subprocess.DEVNULL):
         die("cargo couldn't resolve the new pins: see above.")
     if args.no_verify:
@@ -185,7 +200,7 @@ def main():
     if not run(["rune", "check"]):
         die("rune check failed: see above. The pins are updated; fix the build, or undo with git checkout.")
     if not run(["cargo", "test"]):
-        die("cargo test failed: see above. opencode-rune may have changed an API Junction uses.")
+        die("cargo test failed: see above. opencode may have changed an API Junction uses.")
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     for scene in SCENES:
         out = SNAP_DIR / f"{scene}.png"

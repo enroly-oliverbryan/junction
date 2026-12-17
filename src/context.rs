@@ -1,5 +1,5 @@
 //! The context popover's breakdown of the chat's session context: OpenCode Desktop's Context tab
-//! (opencode-rune `plugins/context/tab.js`, `analyze.js`, `palette.js`) drawn in Rust, since
+//! (OpenCode Desktop's `plugins/context/tab.js`, `analyze.js`, `palette.js`) drawn in Rust, since
 //! Desktop's plugin host doesn't come apart from Desktop. The same reading
 //! (`GET /api/experimental/session/{id}/context/usage`, `LiveCommand::ReadContext`) and the same
 //! parts: the share of the window used with the auto-compact tick, the proportional map of what

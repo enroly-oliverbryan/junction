@@ -1,4 +1,4 @@
-//! OpenCode, through its V2 server. `opencode-kit` (opencode-rune's client) finds the local
+//! OpenCode, through its V2 server. `opencode-kit` (OpenCode Desktop's client) finds the local
 //! service where OpenCode's own clients look: the registration `opencode serve --service` writes
 //! (`~/.local/state/opencode/service.json`: URL and password), else `OPENCODE_SERVER_URL`, else
 //! `http://127.0.0.1:4096`. Junction connects to a service that's already running; it doesn't

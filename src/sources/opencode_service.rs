@@ -1,5 +1,5 @@
 //! Starts OpenCode's background service when it isn't running, as OpenCode Desktop's sidecar
-//! does (`apps/desktop/src/workspace/servers/sidecar` in opencode-rune): find the `opencode`
+//! does (`apps/desktop/src/workspace/servers/sidecar` in anomalyco/opencode's `packages/desktop`): find the `opencode`
 //! CLI, run `opencode serve --service` detached with the login shell's environment (a Finder
 //! launch has a bare PATH, and the agent's commands need the user's), and wait for the service
 //! to register and answer. The service outlives Junction and is shared with OpenCode Desktop and

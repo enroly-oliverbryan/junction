@@ -1,7 +1,7 @@
 //! The login shell's environment, and finding a CLI with it. A Finder launch has a bare PATH, so
 //! the CLIs Junction runs (`opencode`, `claude`, `codex`) are found on the user's login shell's
 //! PATH and run with its environment, as OpenCode Desktop's sidecar does
-//! (`apps/desktop/src/workspace/servers/sidecar/shell_env.rs` in opencode-rune).
+//! (`apps/desktop/src/workspace/servers/sidecar/shell_env.rs` in anomalyco/opencode's `packages/desktop`).
 
 use std::collections::HashMap;
 use std::io::Read;
