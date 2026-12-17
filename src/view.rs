@@ -884,6 +884,8 @@ fn list_section(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
 const ROW_KEY_W: f32 = 112.0;
 /// Pull requests on a list row before "+N more".
 const ROW_PRS: usize = 2;
+/// How far the selected list row's outline sits in from the row's edges.
+const ROW_RING_INSET: f32 = 2.0;
 
 /// A ticket in the list layout: type and key, then the summary over a line of what needs me,
 /// status, pull requests and active sessions.
@@ -936,8 +938,13 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         .child(col().grow(1.0).shrink().w(0.0).gap(3.0).child(head).child(meta))
         .on_press(move |s: &mut State| s.press_ticket(&id));
     // An accent outline marks the selection, as on a card; a muted bar marks my tickets among others'.
+    // The outline is inset: on the row's own edges the list's border, drawn over its rows, hides it.
     if selected {
-        body = body.radius(k.radius.md).border(1.5, c.bg_accent);
+        body = body.child(
+            el().pin(Some(ROW_RING_INSET), Some(ROW_RING_INSET), Some(ROW_RING_INSET), Some(ROW_RING_INSET))
+                .radius(k.radius.md)
+                .border(1.5, c.bg_accent),
+        );
     } else if show_others && t.mine {
         body = body.border_sides([0.0, 0.0, 0.0, 2.0], mine_outline(k));
     }
