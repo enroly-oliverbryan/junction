@@ -515,8 +515,38 @@ impl Runner {
                 }
             }
             Incoming::Event { ty, data } => self.event(&ty, &data),
-            _ => {}
+            m => self.streamed(m),
         }
+    }
+
+    /// What a reply streams arrives parsed rather than as an `Event` (opencode-kit's fast paths:
+    /// text and reasoning, their starts and ends, a step streamed, tool calls and their
+    /// progress), so it goes into the focused transcript as OpenCode Desktop applies it
+    /// (`session/events`). Nothing else here reads these types.
+    fn streamed(&mut self, m: Incoming) {
+        let Some(t) = &mut self.transcript else { return };
+        let now = now_ms();
+        let ordinal = |o: Option<u64>| o.map(|o| o as usize);
+        let hit = match m {
+            Incoming::Delta(d) => t.apply_delta_direct(&d.session_id, &d.assistant_message_id, d.kind.is_text(), ordinal(d.ordinal), &d.delta, now),
+            Incoming::StepStreamed(s) => t.apply_step_streamed_direct(&s.session_id, &s.assistant_message_id, s.event_created.unwrap_or(now)),
+            Incoming::PartLifecycle(p) => t.apply_part_lifecycle_direct(
+                &p.session_id,
+                &p.assistant_message_id,
+                p.kind.is_text(),
+                p.kind.is_ended(),
+                ordinal(p.ordinal),
+                p.text.as_deref(),
+                p.text_phase,
+                now,
+            ),
+            Incoming::ToolProgress { session_id, assistant_message_id, id, raw_metadata, mut prepared, .. } => {
+                t.apply_tool_progress_prepared(&session_id, &assistant_message_id, &id, &raw_metadata, &mut prepared)
+            }
+            Incoming::ToolEvent(e) => t.apply_tool_event_prepared(&e.session_id, &e.assistant_message_id, &e.id, &e.payload, now),
+            _ => None,
+        };
+        self.transcript_dirty |= hit.is_some();
     }
 
     fn event(&mut self, ty: &str, data: &Value) {
@@ -1686,6 +1716,70 @@ mod tests {
         assert!(r.transcript_dirty);
         r.unecho("ses_root", "msg_1");
         assert!(r.transcript.as_ref().unwrap().messages.is_empty());
+    }
+
+    /// The stream hands a reply's text, its step's end of streaming and its tools' progress over
+    /// parsed, not as `Event`s: dropped, the chat showed the run as it stood at its first tool
+    /// call until the session was opened again.
+    #[test]
+    fn what_a_reply_streams_reaches_the_focused_transcript() {
+        use opencode_kit::client::{DeltaKind, PartLifecycleKind, StreamDelta, StreamPartLifecycle, StreamStep};
+        use opencode_kit::model::{Part, ToolStatus};
+        let (tx, _rx) = mpsc::channel();
+        let mut r = Runner::new(tx, context_tool::Reads::none(), Box::new(|_| {}));
+        r.focus = Some("ses_root".into());
+        r.transcript = Some(transcript("ses_root", vec![]));
+        let (sid, mid) = ("ses_root", "msg_a");
+        r.event("session.step.started", &json!({"sessionID": sid, "assistantMessageID": mid, "agent": "build", "model": {"id": "opus", "providerID": "claude-agent"}}));
+        let part = |kind, text: Option<&str>| {
+            Incoming::PartLifecycle(StreamPartLifecycle {
+                kind,
+                session_id: sid.into(),
+                assistant_message_id: mid.into(),
+                ordinal: Some(0),
+                part_id: None,
+                text: text.map(str::to_owned),
+                text_phase: None,
+                raw_native: None,
+                location: None,
+                hub_at_us: None,
+            })
+        };
+        let delta = |text: &str| {
+            Incoming::Delta(StreamDelta {
+                kind: DeltaKind::Text,
+                session_id: sid.into(),
+                assistant_message_id: mid.into(),
+                ordinal: Some(0),
+                part_id: None,
+                delta: text.into(),
+                location: None,
+                hub_at_us: None,
+            })
+        };
+        r.incoming(part(PartLifecycleKind::TextStarted, None));
+        r.transcript_dirty = false;
+        r.incoming(delta("The build "));
+        assert!(r.transcript_dirty, "a delta is a change to send");
+        r.incoming(delta("has started."));
+        r.incoming(part(PartLifecycleKind::TextEnded, Some("The build has started.")));
+        r.event("session.tool.called", &json!({"sessionID": sid, "assistantMessageID": mid, "id": "toolu_1", "name": "execute", "input": {"code": "return 1"}}));
+        r.incoming(Incoming::ToolProgress {
+            session_id: sid.into(),
+            assistant_message_id: mid.into(),
+            id: "toolu_1".into(),
+            location: None,
+            raw_metadata: r#"{"toolCalls":[{"tool":"junction.install_build","status":"running"}]}"#.into(),
+            prepared: None,
+        });
+        r.incoming(Incoming::StepStreamed(StreamStep { event_created: Some(5), session_id: sid.into(), assistant_message_id: mid.into(), location: None, hub_at_us: None }));
+        let t = r.transcript.as_ref().unwrap();
+        let Some(Message::Assistant(a)) = t.messages.first() else { panic!("the reply: {:?}", t.messages) };
+        assert!(a.parts.iter().any(|p| matches!(p, Part::Text { text } if text == "The build has started.")), "{:?}", a.parts);
+        let tool = a.parts.iter().find_map(|p| match p { Part::Tool(t) => Some(t), _ => None }).expect("the call");
+        assert_eq!(tool.status, ToolStatus::Running);
+        assert_ne!(tool.payload.summary().metadata_hash, 0, "its progress");
+        assert!(a.streamed.is_some(), "its step streamed");
     }
 
     #[test]
