@@ -114,7 +114,7 @@ impl SettingsPage {
             SettingsPage::OpenCode => "service cli install update version start serve",
             SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
             SettingsPage::Models => "providers start agent picker show hide",
-            SettingsPage::Master => "session model compaction threshold digest",
+            SettingsPage::Master => "session model compaction threshold digest voice speak talk caramel hex microphone mic input tone volume",
             SettingsPage::Usage => "claude code codex plan limits",
             SettingsPage::Updates => "version build master restart repository check",
         }
@@ -289,6 +289,9 @@ impl State {
         self.form.open = None;
         if matches!(page, SettingsPage::Models | SettingsPage::Master) && self.settings.opencode {
             self.send(Command::ListModels);
+        }
+        if page == SettingsPage::Master {
+            self.refresh_voice_setup();
         }
         if page == SettingsPage::Checkouts {
             self.form.confirm_purge = false;
@@ -518,7 +521,7 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::OpenCode => vec![opencode_section(s, k)],
         SettingsPage::Checkouts => vec![checkouts_section(s, k), session_folders_section(s, k, layer)],
         SettingsPage::Models => models_sections(s, k),
-        SettingsPage::Master => vec![crate::master::settings_section(s, k, layer)],
+        SettingsPage::Master => vec![crate::master::settings_section(s, k, layer), crate::voice::settings::section(s, k, layer)],
         SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
         SettingsPage::Updates => vec![crate::update::settings_section(s, k)],
     }
@@ -596,7 +599,8 @@ mod tests {
         let hits = |q: &str| SettingsPage::all().filter(|p| p.matches(q)).collect::<Vec<_>>();
         assert_eq!(hits("").len(), 13, "no query lists every page");
         assert_eq!(hits("accent"), [SettingsPage::Appearance]);
-        assert_eq!(hits("volume"), [SettingsPage::Notifications]);
+        assert_eq!(hits("volume"), [SettingsPage::Notifications, SettingsPage::Master], "sounds' and the voice's");
+        assert_eq!(hits("microphone"), [SettingsPage::Master]);
         assert_eq!(hits("usage"), [SettingsPage::Usage]);
         assert!(hits("zzz").is_empty());
         // The picked page stays while it matches; else the first match shows.

@@ -107,6 +107,8 @@ pub const ALL: &[Scene] = &[
     ("master-light", scene_master_light),
     ("master-voice", scene_master_voice),
     ("master-talk", scene_master_talk),
+    ("settings-voice", scene_settings_voice),
+    ("settings-voice-install", scene_settings_voice_install),
 ];
 
 /// The review beside the chat (`review/`): the session's three changed files, the first's
@@ -457,6 +459,34 @@ pub(crate) fn scene_settings_master(s: &mut State) {
     master_fixture(s);
     list_models(s);
     s.settings.master_model = Some(settings::ModelChoice { provider: "openai".into(), id: "gpt-6.2-sol".into() });
+}
+
+/// Settings › Master's Voice section with Caramel-2 loaded, Hex running and the Mac's own
+/// microphone picked (`voice/settings.rs`).
+pub(crate) fn scene_settings_voice(s: &mut State) {
+    use crate::voice::settings::{Hex, Setup};
+    scene_settings_master(s);
+    s.voice.status = crate::voice::Status::Ready;
+    s.settings.voice.input = Some("builtin".into());
+    s.voice.setup = Setup {
+        caramel: true,
+        hex: Some(Hex::Running),
+        mic: Some(rune::MicPermission::Granted),
+        inputs: vec![("builtin".into(), "MacBook Pro Microphone".into()), ("qc".into(), "Sam's QC Ultra Headphones".into())],
+        ..Setup::default()
+    };
+}
+
+/// The Voice section installing Caramel-2, its weights part downloaded, with no Hex yet.
+pub(crate) fn scene_settings_voice_install(s: &mut State) {
+    use crate::voice::settings::{Hex, Setup};
+    scene_settings_master(s);
+    s.voice.setup = Setup {
+        hex: Some(Hex::Missing),
+        mic: Some(rune::MicPermission::Undetermined),
+        step: Some(("Downloading the voice model".into(), Some(0.42))),
+        ..Setup::default()
+    };
 }
 
 /// Settings that make the board show, for scenes and tests.

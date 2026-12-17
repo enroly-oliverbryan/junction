@@ -484,7 +484,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
     s.sync_voice();
-    let chat_changed = s.poll_voice() | s.poll_talk(tx) | chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
+    let chat_changed = s.poll_voice() | s.poll_talk(tx) | s.poll_caramel_install() | chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();

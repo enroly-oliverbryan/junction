@@ -122,12 +122,12 @@ pub fn log_path() -> PathBuf {
 
 /// Whether Caramel-2 is installed at `caramel`: its venv's Python and its model code.
 pub fn installed(caramel: &Path) -> bool {
-    caramel.join(".venv/bin/python").exists() && caramel.join("caramel.py").exists()
+    super::install::installed(caramel)
 }
 
 fn start(caramel: &Path) -> Result<(Child, ChildStdin), String> {
     if !installed(caramel) {
-        return Err(format!("Caramel-2 isn't installed at {}", caramel.display()));
+        return Err(format!("Caramel-2 isn't installed at {}: install it in Settings › Master", caramel.display()));
     }
     let script = server_path();
     if std::fs::read_to_string(&script).ok().as_deref() != Some(SERVER) {

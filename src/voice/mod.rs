@@ -10,8 +10,10 @@
 //! and go to the speaker. While voice is on, Caramel-2 stays loaded, so the first sentence is
 //! heard about a tenth of a second after the master writes it.
 
+pub mod install;
 pub mod listen;
 pub mod prepare;
+pub mod settings;
 pub mod speaker;
 pub mod spoken;
 
@@ -45,11 +47,13 @@ pub struct VoiceSettings {
     pub tone: String,
     /// 0..=1.
     pub volume: f32,
+    /// The microphone the talk key records (`AudioInputDevice::id`). None: the system default.
+    pub input: Option<String>,
 }
 
 impl Default for VoiceSettings {
     fn default() -> Self {
-        VoiceSettings { on: false, caramel: None, speaker: "caramel-2-male".into(), tone: "serious".into(), volume: 0.8 }
+        VoiceSettings { on: false, caramel: None, speaker: "caramel-2-male".into(), tone: "serious".into(), volume: 0.8, input: None }
     }
 }
 
@@ -94,6 +98,8 @@ pub struct Voice {
     pub talk: Option<Talk>,
     /// The next send is the take's words: a voice prompt.
     spoken: bool,
+    /// Settings › Master › Voice (`settings.rs`).
+    pub setup: settings::Setup,
 }
 
 /// A take of the talk key (⇧⌘M): a hold talks until the key comes up, a tap until the next press.
@@ -167,7 +173,8 @@ impl State {
         if !self.voice_wanted() {
             if self.voice.started.is_some() {
                 self.voice_stop();
-                self.voice = Voice::default();
+                let setup = std::mem::take(&mut self.voice.setup);
+                self.voice = Voice { setup, ..Voice::default() };
             }
             return;
         }
@@ -293,7 +300,7 @@ impl State {
                 prepare::set_talking(true);
                 self.live(LiveCommand::VoiceBoard(master));
             }
-            Take::start(wake)
+            Take::start(wake, self.settings.voice.input.clone())
         } else {
             Take::dormant()
         };

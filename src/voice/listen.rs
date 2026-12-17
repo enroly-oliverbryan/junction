@@ -50,7 +50,8 @@ pub struct Take {
 }
 
 impl Take {
-    pub fn start(wake: rune::Waker) -> Take {
+    /// A take on microphone `input` (None: the system default).
+    pub fn start(wake: rune::Waker, input: Option<String>) -> Take {
         let (tx, rx) = mpsc::channel();
         let (heard_tx, heard) = mpsc::channel();
         let tell = move |h: Heard| {
@@ -58,7 +59,7 @@ impl Take {
             wake();
         };
         let _ = std::thread::Builder::new().name("junction-listen".into()).spawn(move || {
-            if let Err(e) = run(&rx, &tell) {
+            if let Err(e) = run(&rx, &tell, input) {
                 tell(Heard::Failed(e));
             }
         });
@@ -90,7 +91,7 @@ impl Drop for Take {
 }
 
 /// Hex's Application Support folder, where it writes `local-api.json` while it runs.
-fn hex_support() -> PathBuf {
+pub fn hex_support() -> PathBuf {
     crate::sources::shell_env::home().join("Library/Application Support/hex")
 }
 
@@ -130,7 +131,7 @@ fn permission() -> Result<(), String> {
     }
 }
 
-fn run(rx: &Receiver<Cmd>, tell: &(impl Fn(Heard) + Send + Sync)) -> Result<(), String> {
+fn run(rx: &Receiver<Cmd>, tell: &(impl Fn(Heard) + Send + Sync), input: Option<String>) -> Result<(), String> {
     permission()?;
     let hex = connect()?;
     // A press can come up before Hex answers: a cancel then ends it here.
@@ -138,7 +139,10 @@ fn run(rx: &Receiver<Cmd>, tell: &(impl Fn(Heard) + Send + Sync)) -> Result<(), 
         return Ok(());
     }
     let stream = hex.stream()?;
-    let mic = AudioInputStream::open(AudioInputConfig::new(STREAM_RATE, 1).buffer_duration(Duration::from_secs(4))).map_err(|e| {
+    let config = || AudioInputConfig::new(STREAM_RATE, 1).buffer_duration(Duration::from_secs(4));
+    // The microphone picked in Settings, else (unplugged) the system default.
+    let picked = input.and_then(|id| AudioInputStream::open(config().device_id(id)).ok());
+    let mic = picked.map_or_else(|| AudioInputStream::open(config()), Ok).map_err(|e| {
         hex.cancel_stream(&stream);
         format!("The microphone didn't open: {e:?}")
     })?;
@@ -271,7 +275,7 @@ mod tests {
     #[test]
     #[ignore = "needs Hex running and the microphone"]
     fn listens_through_hex() {
-        let take = Take::start(std::sync::Arc::new(|| {}));
+        let take = Take::start(std::sync::Arc::new(|| {}), None);
         let started = Instant::now();
         let mut finished = false;
         loop {
@@ -290,6 +294,21 @@ mod tests {
                 finished = true;
                 take.send(Cmd::Finish);
             }
+        }
+    }
+
+    /// Lists the microphones and opens each for a moment:
+    /// `cargo test opens_each_microphone -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the microphone"]
+    fn opens_each_microphone() {
+        for d in rune::list_audio_input_devices() {
+            let mic = AudioInputStream::open(AudioInputConfig::new(STREAM_RATE, 1).device_id(d.id()));
+            std::thread::sleep(Duration::from_millis(300));
+            let mut buf = vec![0f32; STREAM_RATE as usize];
+            let n = mic.as_ref().map_or(0, |m| m.try_read_samples(&mut buf));
+            eprintln!("{} ({}){}: {}", d.name(), d.id(), if d.is_default() { ", default" } else { "" }, if mic.is_ok() { format!("{n} samples") } else { "didn't open".into() });
+            assert!(mic.is_ok());
         }
     }
 
