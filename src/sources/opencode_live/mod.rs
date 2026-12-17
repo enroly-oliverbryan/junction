@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
@@ -176,6 +177,13 @@ pub enum LiveCommand {
     /// Speak the session's reply text from now until its run ends, as `LiveEvent::Spoken`
     /// sentences (`voice/`); None stops.
     Speak(Option<String>),
+    /// The talk key went down (`voice::prepare`): the board, as the master's `board` tool reads
+    /// it, goes to the master `session` to be read with the spoken prompt, unless it's the one
+    /// last sent to it. Read and sent on a thread of its own.
+    VoiceBoard(String),
+    /// What the user has said so far, at a pause (`voice::prepare`): into the master `session`,
+    /// waking it to read what it'll need.
+    VoiceDraft { session: String, words: String },
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -359,6 +367,8 @@ struct Runner {
     reads: context_tool::Reads,
     /// The reply being spoken (`LiveCommand::Speak`).
     speech: Option<Speech>,
+    /// The master and the board last sent to it with a spoken prompt (`LiveCommand::VoiceBoard`).
+    voice_board: Arc<Mutex<Option<(String, String)>>>,
 }
 
 /// A text part: its message and ordinal.
@@ -455,6 +465,7 @@ impl Runner {
             calls,
             reads,
             speech: None,
+            voice_board: Arc::default(),
         }
     }
 
@@ -867,6 +878,16 @@ impl Runner {
             }
             LiveCommand::ReadRun(session) => self.read_run(session),
             LiveCommand::Speak(session) => self.speech = session.map(Speech::new),
+            LiveCommand::VoiceBoard(session) => self.voice_board(session),
+            LiveCommand::VoiceDraft { session, words } => {
+                let Some(server) = self.server.clone() else { return };
+                let _ = std::thread::Builder::new().name("junction-voice-draft".into()).spawn(move || {
+                    let body = crate::voice::prepare::draft_body(&opencode_kit::client::message_id(), &words);
+                    if let Err(e) = server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)) {
+                        crate::log::error(format_args!("sending the master a voice draft: {e}"));
+                    }
+                });
+            }
             LiveCommand::LoadOlder(session) => self.read_older(&session),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
@@ -984,7 +1005,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) | LiveCommand::VoiceBoard(_) | LiveCommand::VoiceDraft { .. } => {}
             };
         };
         let (session, result) = match cmd {
@@ -1046,11 +1067,40 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) | LiveCommand::VoiceBoard(_) | LiveCommand::VoiceDraft { .. } => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
         }
+    }
+}
+
+impl Runner {
+    /// `LiveCommand::VoiceBoard`: the board, read off this thread (it runs git in each folder),
+    /// sent unless the master has it already.
+    fn voice_board(&self, session: String) {
+        let Some(server) = self.server.clone() else { return };
+        let env = crate::sources::master_tool::Env { reads: self.reads.clone(), server: Some(server.clone()), live: self.live.snapshot() };
+        let last = self.voice_board.clone();
+        let _ = std::thread::Builder::new().name("junction-voice-board".into()).spawn(move || {
+            let board = match crate::sources::master_tool::board_now(&env) {
+                Ok(b) => b,
+                Err(e) => return crate::log::error(format_args!("reading the board for the master: {e}")),
+            };
+            let sent = (session.clone(), board);
+            if last.lock().is_ok_and(|l| l.as_ref() == Some(&sent)) {
+                return;
+            }
+            let body = crate::voice::prepare::board_body(&opencode_kit::client::message_id(), &sent.1);
+            match server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)) {
+                Ok(_) => {
+                    if let Ok(mut l) = last.lock() {
+                        *l = Some(sent);
+                    }
+                }
+                Err(e) => crate::log::error(format_args!("sending the master the board: {e}")),
+            }
+        });
     }
 }
 

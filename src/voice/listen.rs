@@ -36,6 +36,8 @@ pub enum Heard {
     Listening,
     /// The words so far.
     Partial(String),
+    /// The words so far at a pause: a segment ended.
+    Pause(String),
     /// All of it.
     Words(String),
     Failed(String),
@@ -150,7 +152,11 @@ fn run(rx: &Receiver<Cmd>, tell: &(impl Fn(Heard) + Send + Sync)) -> Result<(), 
                 for e in events {
                     match e {
                         StreamEvent::Partial { segment, stable, tentative } => words.partial(segment, &stable, &tentative),
-                        StreamEvent::Segment(s) => words.segment(s.segment, &s.text),
+                        StreamEvent::Segment(s) => {
+                            words.segment(s.segment, &s.text);
+                            tell(Heard::Pause(words.text()));
+                            continue;
+                        }
                         _ => break,
                     }
                     tell(Heard::Partial(words.text()));
@@ -272,7 +278,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(40), "Hex didn't answer");
             match take.heard.recv_timeout(Duration::from_millis(200)) {
                 Ok(Heard::Listening) => eprintln!("listening after {:?}", started.elapsed()),
-                Ok(Heard::Partial(w)) => eprintln!("partial at {:?}: {w}", started.elapsed()),
+                Ok(Heard::Partial(w) | Heard::Pause(w)) => eprintln!("partial at {:?}: {w}", started.elapsed()),
                 Ok(Heard::Words(w)) => {
                     eprintln!("words at {:?}: {w:?}", started.elapsed());
                     break;

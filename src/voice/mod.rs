@@ -11,6 +11,7 @@
 //! heard about a tenth of a second after the master writes it.
 
 pub mod listen;
+pub mod prepare;
 pub mod speaker;
 pub mod spoken;
 
@@ -107,6 +108,21 @@ pub struct Talk {
     pub listening: bool,
     /// The key came up or was pressed again: the words are on their way.
     pub finishing: bool,
+    /// The words last sent to the master as a draft (`prepare.rs`).
+    drafted: String,
+}
+
+impl Talk {
+    fn new(take: Take, physical: Option<rune::PhysicalKeyCode>, draft: String) -> Talk {
+        Talk { take, pressed: Instant::now(), physical, draft, listening: false, finishing: false, drafted: String::new() }
+    }
+}
+
+/// While a take is under way the master's acting tools wait (`prepare::refused`).
+impl Drop for Talk {
+    fn drop(&mut self) {
+        prepare::set_talking(false);
+    }
 }
 
 /// A press held longer than this is push-to-talk: the take ends when the key comes up. Shorter is
@@ -271,14 +287,25 @@ impl State {
         self.voice.talked = true;
         self.sync_voice();
         let draft = self.agents.live.composer.text.trim_end().to_owned();
-        let take = if crate::live() { Take::start(wake) } else { Take::dormant() };
-        self.voice.talk = Some(Talk { take, pressed: Instant::now(), physical: tx.physical_key(), draft, listening: false, finishing: false });
+        let take = if crate::live() {
+            // The master gets the board now, to answer from without a tool call (`prepare.rs`).
+            if let Some(master) = self.master_session().map(|m| m.id.clone()) {
+                prepare::set_talking(true);
+                self.live(LiveCommand::VoiceBoard(master));
+            }
+            Take::start(wake)
+        } else {
+            Take::dormant()
+        };
+        self.voice.talk = Some(Talk::new(take, tx.physical_key(), draft));
     }
 
     /// A take under way with `words` heard so far, for scenes.
     pub(crate) fn talk_fixture(&mut self, words: &str) {
         let draft = self.agents.live.composer.text.trim_end().to_owned();
-        self.voice.talk = Some(Talk { take: Take::dormant(), pressed: Instant::now(), physical: None, draft: draft.clone(), listening: true, finishing: false });
+        let mut talk = Talk::new(Take::dormant(), None, draft.clone());
+        talk.listening = true;
+        self.voice.talk = Some(talk);
         self.set_composer(&if draft.is_empty() { words.to_owned() } else { format!("{draft} {words}") });
     }
 
@@ -316,6 +343,18 @@ impl State {
                     if !words.is_empty() {
                         self.set_composer(&with(&words));
                     }
+                }
+                // At a pause the master reads what it'll need while the user goes on (`prepare.rs`).
+                Heard::Pause(words) => {
+                    let words = with(&words);
+                    let draft = prepare::worth_a_draft(&words, &t.drafted).then(|| words.clone());
+                    if let Some(d) = draft {
+                        t.drafted = d.clone();
+                        if let Some(session) = self.master_session().map(|m| m.id.clone()) {
+                            self.live(LiveCommand::VoiceDraft { session, words: d });
+                        }
+                    }
+                    self.set_composer(&words);
                 }
                 Heard::Words(words) => {
                     self.voice.talk = None;
@@ -474,12 +513,40 @@ mod tests {
     }
 
     #[test]
+    fn pauses_send_the_master_drafts_with_new_words() {
+        let mut s = crate::init();
+        crate::scene_master_chat(&mut s);
+        let master = s.master_session().map(|m| m.id.clone()).unwrap();
+        let (commands, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        s.link = Some(crate::sync::Link { commands, events: std::sync::mpsc::channel().1 });
+        let (take, heard) = listen::Take::fake();
+        s.voice.talk = Some(Talk::new(take, None, String::new()));
+        let mut drafts = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .filter_map(|c| match c {
+                    crate::sync::Command::Live(LiveCommand::VoiceDraft { session, words }) => Some((session, words)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for pause in ["What did the export session", "What did the export session get", "What did the export session get stuck on?"] {
+            heard.send(Heard::Pause(pause.into())).unwrap();
+        }
+        s.poll_talk(&mut Tx::default());
+        let sent = drafts();
+        assert_eq!(sent, vec![(master.clone(), "What did the export session".to_owned()), (master, "What did the export session get stuck on?".to_owned())]);
+        assert_eq!(s.agents.live.composer.text, "What did the export session get stuck on?");
+    }
+
+    #[test]
     fn the_words_go_to_the_master_as_a_voice_prompt() {
         let mut s = crate::init();
         crate::scene_master_chat(&mut s);
         let master = s.master_session().map(|m| m.id.clone()).unwrap();
         let (take, heard) = listen::Take::fake();
-        s.voice.talk = Some(Talk { take, pressed: Instant::now(), physical: None, draft: String::new(), listening: false, finishing: true });
+        let mut talk = Talk::new(take, None, String::new());
+        talk.finishing = true;
+        s.voice.talk = Some(talk);
         let before = s.agents.live.transcript.as_ref().map_or(0, |t| t.messages.len());
         heard.send(Heard::Partial("Anything new on".into())).unwrap();
         s.poll_talk(&mut Tx::default());

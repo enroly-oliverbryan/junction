@@ -165,7 +165,10 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
     let store = Store::open(path).map_err(|e| format!("Junction's cache: {e}"))?;
     let sessions = store.agent_sessions().map_err(|e| format!("Junction's cache: {e}"))?;
     check_caller(root, &sessions)?;
-    let result = run(name, args, &store, &sessions, env, effect);
+    let result = match crate::voice::prepare::refused(name) {
+        Some(why) => Err(why.to_owned()),
+        None => run(name, args, &store, &sessions, env, effect),
+    };
     if result.is_ok() && ACTS.contains(&name) {
         effect(Effect::Acted);
     }
@@ -265,6 +268,15 @@ pub struct BoardSession {
     /// Why its folder is busy (its own run counts, as `start_session` counts it); empty when it
     /// isn't.
     pub busy: Vec<String>,
+}
+
+/// The board as `board` answers it, for the master's spoken prompts (`voice::prepare`).
+/// Blocking: it reads git in each session's folder.
+pub fn board_now(env: &Env) -> Result<String, String> {
+    let path = env.reads.store.as_deref().ok_or("Junction's cache isn't on disk.")?;
+    let store = Store::open(path).map_err(|e| format!("Junction's cache: {e}"))?;
+    let sessions = store.agent_sessions().map_err(|e| format!("Junction's cache: {e}"))?;
+    Ok(board(&store, &sessions, env))
 }
 
 fn board(store: &Store, sessions: &[AgentSession], env: &Env) -> String {
