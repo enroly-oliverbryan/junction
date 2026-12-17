@@ -553,7 +553,7 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .w_full()
         .center_y()
         .gap(6.0)
-        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { amber(k) } else { c.text_base }).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(text(countdown(e, now)).font(k.ty.body_medium).color(if soon { c.text_accent } else { c.text_base }).grow(1.0).shrink().min_w(0.0).truncate())
         .child(
             IconButton::new(&glyphs::CLOSE)
                 .variant(IconButtonVariant::GhostMuted)
@@ -572,7 +572,7 @@ fn next_meeting(e: &CalEvent, now: i64, k: &Kit) -> El {
         .gap(6.0)
         .radius(k.radius.md)
         .fill(c.layer_02)
-        .border(1.0, if soon { amber(k) } else { c.border_muted })
+        .border(1.0, if soon { c.bg_accent } else { c.border_muted })
         .child(head)
         .child(text(e.title.clone()).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
         .child(text(time_range(e)).font(k.ty.small).color(c.text_faint));
@@ -604,7 +604,7 @@ fn agenda_row(e: &CalEvent, now: i64, k: &Kit) -> El {
         .center_y()
         .radius(k.radius.sm)
         .fill(if on_now { c.layer_02 } else { Color::TRANSPARENT })
-        .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { amber(k) } else { c.text_muted }).w(38.0))
+        .child(text(clock_of(e.start)).font(k.ty.small_medium).color(if on_now { c.text_accent } else { c.text_muted }).w(38.0))
         .child(col().grow(1.0).shrink().w(0.0).child(title))
         .on_press(opens(url));
     let row_ = k.interactive(row_);
