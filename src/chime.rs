@@ -27,7 +27,7 @@ impl Chime {
 /// Chimes when a pull request newly needs me. Runs every poll.
 pub fn poll(s: &mut State) {
     let sessions = s.board_sessions();
-    let columns = board(&s.tickets, &s.prs, &sessions, s.settings.show_others, &s.settings.columns);
+    let columns = board(&s.tickets, &s.prs, &sessions, &s.settings.columns);
     let needs = columns
         .iter()
         .filter(|(c, _)| *c == Column::NeedsMe)

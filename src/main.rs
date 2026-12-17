@@ -312,8 +312,6 @@ impl State {
     }
 }
 
-/// Where "Show others' tickets" was kept before it joined `Settings`.
-const SHOW_OTHERS: &str = "show_others";
 /// How long a copy button shows its check.
 const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -420,14 +418,6 @@ fn init() -> State {
                         }
                     }
                     s.settings = loaded;
-                }
-                // "Show others' tickets" used to be its own row: it moves into the settings once.
-                if let Some(old) = db.setting(SHOW_OTHERS).ok().flatten() {
-                    s.settings.show_others = old == "true";
-                    let json = s.settings.to_json();
-                    if db.set_setting(settings::STORE_KEY, &json).and_then(|()| db.delete_setting(SHOW_OTHERS)).is_err() {
-                        crate::log::error(format_args!("moving show_others into the settings"));
-                    }
                 }
                 s.form = Form::new(&s.settings);
                 s.restore_pane_widths();
@@ -1045,18 +1035,13 @@ mod tests {
     }
 
     #[test]
-    fn show_others_toggle_reveals_their_tickets() {
-        let mut rt = runtime(|s| {
+    fn others_tickets_stay_off_the_board() {
+        let rt = runtime(|s| {
             scene_board(s);
             s.tickets.push(Ticket { key: "LUM-0".into(), mine: false, ..view::fixtures().remove(0) });
         });
-        assert!(rt.find("LUM-0").is_none(), "off by default");
-        let (x, y) = rt.find("show-others/segment1").expect("the toolbar's All");
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.settings.show_others);
-        assert!(rt.find("LUM-0").is_some());
+        assert!(rt.find("LUM-0").is_none());
+        assert!(rt.find("show-others").is_none(), "no toggle");
     }
 
     #[test]
@@ -1174,7 +1159,7 @@ mod tests {
         assert!(rt.find("col-doing-list").is_some());
         // LUM-871 is Awaiting Testing: Waiting by default.
         let in_col = |rt: &Runtime<State>, col: model::Column| {
-            model::board(&rt.state.tickets, &rt.state.prs, &rt.state.board_sessions(), false, &rt.state.settings.columns)
+            model::board(&rt.state.tickets, &rt.state.prs, &rt.state.board_sessions(), &rt.state.settings.columns)
                 .into_iter()
                 .find(|(c, _)| *c == col)
                 .is_some_and(|(_, cards)| cards.iter().any(|c| c.ticket.key == "LUM-871"))

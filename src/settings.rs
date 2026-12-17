@@ -77,8 +77,6 @@ pub struct Settings {
     pub board: BoardLayout,
     /// The list layout's folded sections. All open until folded.
     pub folded: Vec<Column>,
-    /// Show tickets assigned to other people (ones my pull requests name) in the status columns.
-    pub show_others: bool,
     /// Setup was finished once. Until then (or while Jira or GitHub isn't picked) the app shows
     /// setup instead of the board.
     pub onboarded: bool,
@@ -199,7 +197,6 @@ impl Default for Settings {
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             folded: Vec::new(),
-            show_others: false,
             onboarded: false,
             zoom: 1.0,
             agenda_open: false,

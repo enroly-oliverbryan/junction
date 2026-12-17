@@ -44,7 +44,6 @@ pub const ALL: &[Scene] = &[
     ("detail-env", scene_detail_env),
     ("light", scene_light),
     ("accent", scene_accent),
-    ("others", scene_others),
     ("meeting-now", scene_meeting_now),
     ("calendar-sign-in", scene_calendar_sign_in),
     ("sign-in", scene_sign_in),
@@ -552,11 +551,6 @@ pub(crate) fn scene_calendar_sign_in(s: &mut State) {
     scene_board(s);
     s.events.clear();
     s.calendar = SourceStatus { needs_sign_in: true, ..SourceStatus::default() };
-}
-
-pub(crate) fn scene_others(s: &mut State) {
-    scene_board(s);
-    s.settings.show_others = true;
 }
 
 /// The detail scene in the Light theme.

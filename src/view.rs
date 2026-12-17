@@ -191,7 +191,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let c = &k.c;
 
     let sessions = s.board_sessions();
-    let columns = board(&s.tickets, &s.prs, &sessions, s.settings.show_others, &s.settings.columns);
+    let columns = board(&s.tickets, &s.prs, &sessions, &s.settings.columns);
     let on_board = on_board(&columns);
     let mut layer = Vec::new();
     let widget = widget(s, &sessions, &on_board, &k, &mut layer);
@@ -621,7 +621,7 @@ impl State {
     /// layout), or one list in order with folded sections left out (list layout).
     pub(crate) fn walk_order(&self) -> Vec<Vec<String>> {
         let sessions = self.board_sessions();
-        let columns = board(&self.tickets, &self.prs, &sessions, self.settings.show_others, &self.settings.columns);
+        let columns = board(&self.tickets, &self.prs, &sessions, &self.settings.columns);
         let keys = |cards: &[Card]| cards.iter().map(|c| c.ticket.key.clone()).collect::<Vec<_>>();
         match self.settings.board {
             BoardLayout::Columns => columns.iter().map(|(_, cards)| keys(cards)).filter(|k| !k.is_empty()).collect(),
@@ -713,12 +713,6 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
             .build(k)
             .key("sync")
     };
-    let others = SegmentedControl::new(&["Just mine", "All"], Some(usize::from(s.settings.show_others)))
-        .label("Whose tickets")
-        .fit()
-        .on_pick(|s: &mut State, i, _| s.update_settings(|st| st.show_others = i == 1))
-        .build(k)
-        .key("show-others");
     let settings = IconButton::new(&SETTINGS)
         .variant(IconButtonVariant::GhostMuted)
         .label("Settings")
@@ -750,7 +744,6 @@ fn toolbar(s: &State, k: &Kit, layer: &mut Vec<El>) -> Toolbar {
         .gap(16.0)
         .on_layout(|s: &mut State, r| s.update_room.lead_end = r[0] + r[2])
         .child(layout)
-        .child(others)
         .child(status);
     let trailing = row().center_y().gap(10.0).on_layout(|s: &mut State, r| s.update_room.trail_start = r[0]).child(sync);
     // The update button sits in the middle of the window, whether the detail is open or not. The
@@ -809,7 +802,7 @@ fn column(s: &State, col_: Column, cards: &[Card], room: f32, k: &Kit) -> El {
     }
     for card in cards {
         let selected = s.shows_selected(&card.ticket.key);
-        list = list.child(ticket_card(card, selected, s.settings.show_others, k));
+        list = list.child(ticket_card(card, selected, k));
     }
     col().key(col_.key()).w(0.0).grow(1.0).min_w(COLUMN_MIN).h_full().pb(room).gap(10.0).child(header).child(list)
 }
@@ -875,7 +868,7 @@ fn list_section(s: &State, col_: Column, cards: &[Card], k: &Kit) -> El {
         if i > 0 {
             list = list.child(Divider::horizontal().build(k));
         }
-        list = list.child(ticket_row(card, s.shows_selected(&card.ticket.key), s.settings.show_others, k));
+        list = list.child(ticket_row(card, s.shows_selected(&card.ticket.key), k));
     }
     section.child(list)
 }
@@ -889,7 +882,7 @@ const ROW_RING_INSET: f32 = 2.0;
 
 /// A ticket in the list layout: type and key, then the summary over a line of what needs me,
 /// status, pull requests and active sessions.
-fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
+fn ticket_row(card: &Card, selected: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
     let key = type_and_key(t, k).w(ROW_KEY_W);
@@ -937,7 +930,7 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
         .child(el().pt(2.0).child(key))
         .child(col().grow(1.0).shrink().w(0.0).gap(3.0).child(head).child(meta))
         .on_press(move |s: &mut State| s.press_ticket(&id));
-    // An accent outline marks the selection, as on a card; a muted bar marks my tickets among others'.
+    // An accent outline marks the selection, as on a card.
     // The outline is inset: on the row's own edges the list's border, drawn over its rows, hides it.
     if selected {
         body = body.child(
@@ -945,8 +938,6 @@ fn ticket_row(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
                 .radius(k.radius.md)
                 .border(1.5, c.bg_accent),
         );
-    } else if show_others && t.mine {
-        body = body.border_sides([0.0, 0.0, 0.0, 2.0], mine_outline(k));
     }
     let body = k.interactive(body);
     if is_done(t) { body.opacity(0.5) } else { body }
@@ -986,11 +977,6 @@ fn more(n: usize, k: &Kit) -> Option<El> {
     (n > 0).then(|| text(format!("+{n} more")).font(k.ty.small).color(k.c.text_faint))
 }
 
-/// The outline that marks my tickets while other people's are shown.
-fn mine_outline(k: &Kit) -> Color {
-    tone(k, [0.78, 0.0, 0.0], [0.45, 0.0, 0.0])
-}
-
 /// The issue type's icon and the key, at the start of a card or a list row.
 fn type_and_key(t: &Ticket, k: &Kit) -> El {
     let mut key = row().center_y().gap(6.0);
@@ -1001,7 +987,7 @@ fn type_and_key(t: &Ticket, k: &Kit) -> El {
 }
 
 /// The clickable shell every card shares.
-fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k: &Kit) -> El {
+fn card_shell(id: &str, label: String, selected: bool, k: &Kit) -> El {
     let c = &k.c;
     let id_ = id.to_string();
     let body = col()
@@ -1013,15 +999,12 @@ fn card_shell(id: &str, label: String, selected: bool, outline: Option<Color>, k
         .gap(6.0)
         .radius(k.radius.md)
         .fill(if selected { c.layer_02 } else { c.layer_01 })
-        .border(
-            if selected || outline.is_some() { 1.5 } else { 1.0 },
-            if selected { c.bg_accent } else { outline.unwrap_or(c.border_muted) },
-        )
+        .border(if selected { 1.5 } else { 1.0 }, if selected { c.bg_accent } else { c.border_muted })
         .on_press(move |s: &mut State| s.press_ticket(&id_));
     k.interactive(body)
 }
 
-fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
+fn ticket_card(card: &Card, selected: bool, k: &Kit) -> El {
     let c = &k.c;
     let t = card.ticket;
     let parts = Parts::of(card, CARD_PRS, CARD_SESSIONS, k);
@@ -1029,8 +1012,7 @@ fn ticket_card(card: &Card, selected: bool, show_others: bool, k: &Kit) -> El {
     if !parts.badges.is_empty() {
         top = top.child(row().center_y().gap(4.0).children(parts.badges));
     }
-    let outline = (show_others && t.mine).then(|| mine_outline(k));
-    let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, outline, k).child(top);
+    let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, k).child(top);
     if let Some(why) = parts.needs {
         body = body.child(text(why).font(k.ty.small_medium).color(red(k)).wrap());
     }
