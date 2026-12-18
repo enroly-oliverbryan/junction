@@ -8,9 +8,8 @@
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
 //! goes after `BRIEFING`, `pr_tool`'s line on `suggest_pr`, `retract_tool`'s on
-//! `retract_suggestion`, `tell_master_tool`'s on
-//! `tell_master` and, while reactions are on, `react_tool`'s on `react`, in a Junction checkout followed by `BUILD_BRIEFING` on `self_update`'s
-//! `install_build` (`send_briefing`). It goes as a synthetic message of its own, not in the
+//! `retract_suggestion` and, while reactions are on, `react_tool`'s on `react`, in a Junction
+//! checkout followed by `BUILD_BRIEFING` on `self_update`'s `install_build` (`send_briefing`). It goes as a synthetic message of its own, not in the
 //! prompt's text: OpenCode titles a session from its first user message, which synthetic ones
 //! aren't, and the timeline doesn't show a synthetic without a description. Older sessions have
 //! it in their first prompt's text, which the live thread takes out of the transcripts it hands
@@ -24,7 +23,6 @@ use serde_json::{Value, json};
 use super::pr_tool::BRIEFING as PR_BRIEFING;
 use super::react_tool::BRIEFING as REACT_BRIEFING;
 use super::retract_tool::BRIEFING as RETRACT_BRIEFING;
-use super::tell_master_tool::BRIEFING as MASTER_BRIEFING;
 use super::{git, self_update};
 use crate::model::{CommitState, CommitSuggestion};
 
@@ -70,19 +68,24 @@ const NO_CHECKOUT_BRIEFING: &str = "## Working in Junction\n\n\
 You're running in Junction, started without a checkout: this folder is a new empty one of your own, with no git repository. \
 Keep the files you make here. There's nothing to commit, so don't suggest commits or pull requests.";
 
+/// The line on the master's `tell_master` tool briefings carried while there was a master, still
+/// taken off the first prompts older Junctions put the briefing in.
+const MASTER_BRIEFING: &str = " \
+When you're blocked, or finish something Junction's master session should know about, tell it with the `junction` MCP's `tell_master` tool (in code mode: `tools.junction.tell_master`).";
+
 /// Between the briefing and the prompt in first prompts older Junctions sent.
 const BRIEFING_END: &str = "\n\n---\n\n";
 
 /// The briefing for a session in `dir`: `BRIEFING`, the other tools' lines (`react`'s while
 /// `reactions` are on), and `BUILD_BRIEFING` when `dir` is a Junction checkout. A folder without
-/// a checkout gets `NO_CHECKOUT_BRIEFING` and the master's and `react`'s lines.
+/// a checkout gets `NO_CHECKOUT_BRIEFING` and `react`'s line.
 fn briefing(dir: &Path, reactions: bool) -> String {
     let react = if reactions { REACT_BRIEFING } else { "" };
     if super::session_folders::owns(&dir.to_string_lossy()) {
-        return format!("{NO_CHECKOUT_BRIEFING}{MASTER_BRIEFING}{react}");
+        return format!("{NO_CHECKOUT_BRIEFING}{react}");
     }
     let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
-    format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{MASTER_BRIEFING}{react}{build}")
+    format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{react}{build}")
 }
 
 /// The briefing's synthetic message, sent ahead of the first prompt `prompt_id`. Its id comes
@@ -210,7 +213,7 @@ pub(crate) mod tests {
     #[test]
     fn a_session_is_briefed_on_reactions_while_theyre_on() {
         let p = briefing(Path::new("/nowhere"), true);
-        assert!(p.contains("tools.junction.react") && p.contains("tools.junction.tell_master"), "{p}");
+        assert!(p.contains("tools.junction.react"), "{p}");
         assert!(!briefing(Path::new("/nowhere"), false).contains("react"));
     }
 
@@ -222,7 +225,7 @@ pub(crate) mod tests {
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
         assert!(p.contains("tools.junction.suggest_pr"), "{p}");
         assert!(p.contains("tools.junction.retract_suggestion"), "{p}");
-        assert!(p.contains("tools.junction.tell_master") && p.contains("blocked"), "{p}");
+        assert!(!p.contains("tell_master"), "{p}");
         assert!(!p.contains("install_build"), "only a Junction checkout builds: {p}");
     }
 
@@ -232,7 +235,7 @@ pub(crate) mod tests {
         let p = briefing(&dir, true);
         assert!(p.starts_with("## Working in Junction") && p.contains("no git repository"), "{p}");
         assert!(!p.contains("tools.junction.suggest_commit") && !p.contains("tools.junction.suggest_pr"), "{p}");
-        assert!(p.contains("tools.junction.tell_master") && p.contains("tools.junction.react"), "{p}");
+        assert!(p.contains("tools.junction.react"), "{p}");
     }
 
     #[test]
@@ -261,6 +264,7 @@ pub(crate) mod tests {
         assert_eq!(unbriefed(&format!("{BRIEFING_BEFORE_ONE_LINE}{BUILD_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before suggest_pr");
         assert_eq!(unbriefed(&format!("{BRIEFING_BEFORE_ONE_LINE}{PR_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before one-line messages");
         assert_eq!(unbriefed(&format!("{BRIEFING}{PR_BRIEFING}{BUILD_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from before tell_master");
+        assert_eq!(unbriefed(&format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{MASTER_BRIEFING}{BRIEFING_END}Add a copy button")), "Add a copy button", "from while there was a master");
         assert_eq!(unbriefed("Add a copy button"), "Add a copy button");
     }
 

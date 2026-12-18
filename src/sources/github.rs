@@ -237,8 +237,6 @@ fn page_size(alias: &str) -> usize {
     if alias == "mine" { 25 } else { 50 }
 }
 const MIN_PAGE: usize = 5;
-/// My open pull requests whose feedback one query reads.
-const FEEDBACK_PER_QUERY: usize = 5;
 
 /// GitHub's gateway gave up on a query (502 or 504): a smaller page may get through.
 #[derive(Debug)]
@@ -370,40 +368,6 @@ impl GitHub {
             }
         }
         Ok((alias, json!({ "nodes": nodes })))
-    }
-
-    /// Review feedback on my open pull requests (`master::feedback`), a few to a query: the pull
-    /// requests read in full, and their feedback. A query that fails (logged) lists its pull
-    /// requests as failed, so they're neither forgotten nor marked old.
-    pub async fn feedback(&self, prs: &[PullRequest]) -> crate::master::feedback::Read {
-        let mine: Vec<&PullRequest> = prs.iter().filter(|p| p.mine && !p.merged).collect();
-        let mut read = crate::master::feedback::Read::default();
-        for chunk in mine.chunks(FEEDBACK_PER_QUERY) {
-            let parts: Vec<String> = chunk
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| {
-                    let (owner, name) = p.repo.split_once('/')?;
-                    Some(format!("p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ {} }} }}", json!(owner), json!(name), p.number, crate::master::feedback::FIELDS))
-                })
-                .collect();
-            let data = match self.post("feedback", &format!("query {{ {} }}", parts.join(" "))).await {
-                Ok(v) => v["data"].clone(),
-                Err(e) => {
-                    crate::log::error(format_args!("GitHub feedback: {e}"));
-                    read.failed.extend(chunk.iter().map(|p| p.id.clone()));
-                    continue;
-                }
-            };
-            for (i, p) in chunk.iter().enumerate() {
-                let node = &data[format!("p{i}")]["pullRequest"];
-                if node.is_object() {
-                    read.watched.push(p.id.clone());
-                    read.items.extend(crate::master::feedback::parse(&p.id, node, &self.account));
-                }
-            }
-        }
-        read
     }
 
     /// A GraphQL query's `data.s`. Errors beside data (a node GitHub couldn't resolve) are

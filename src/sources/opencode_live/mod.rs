@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opencode_kit::client::{EventHub, Incoming, Prompt, Server, Ticket, Write};
@@ -34,9 +33,8 @@ use crate::model::{CommitSuggestion, PrSuggestion, SessionState};
 
 /// A transcript as the chat shows it: older sessions' first prompts without the Junction
 /// briefing they carried (`commit_tool::unbriefed`; newer ones get it as a synthetic of its own,
-/// which the timeline doesn't show), and the master's quiet turns hidden (`master::quiet`).
+/// which the timeline doesn't show).
 fn unbriefed(mut t: Transcript) -> Transcript {
-    crate::master::quiet::hide(&mut t);
     for m in &mut t.messages {
         if let Message::User { text, .. } = m {
             let full = text.as_cow();
@@ -163,29 +161,12 @@ pub enum LiveCommand {
     /// chat as `description`, read by its model as `text`; `resume` wakes it. Without `resume`
     /// it steers: into a running turn, else with the next prompt (`synthetic_body`). `id` is a message
     /// id chosen beforehand, so sending it again returns the first copy. Answered as
-    /// `LiveEvent::SyntheticSent`; once it's delivered, `timeline` goes in the master's.
-    Synthetic { session: String, id: String, text: String, description: String, metadata: Value, resume: bool, timeline: Option<crate::master::timeline::Entry> },
-    /// Read the master's run that ended off its newest messages
-    /// (`GET /api/session/{id}/message?limit=5&order=desc`): its context tokens
-    /// (`master::reset::context_tokens`) and whether it said anything (`master::quiet::said`),
-    /// answered as `LiveEvent::MasterRun`.
-    ReadRun(String),
+    /// `LiveEvent::SyntheticSent`.
+    Synthetic { session: String, id: String, text: String, description: String, metadata: Value, resume: bool },
     /// Read the session's context breakdown (`GET /api/experimental/session/{id}/context/usage`,
     /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
     /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
     ReadContext { session: String, key: u64 },
-    /// Speak the reply to voice prompt `prompt` (its message id) in `session`, as
-    /// `LiveEvent::Spoken` sentences (`voice/`): from the prompt's delivery until its run ends
-    /// or something else is delivered into the run (a digest, a session's message), so nothing but
-    /// the answer to the user's voice is spoken. None stops.
-    Speak(Option<SpeakFor>),
-    /// The talk key went down (`voice::prepare`): the board, as the master's `board` tool reads
-    /// it, goes to the master `session` to be read with the spoken prompt, unless it's the one
-    /// last sent to it. Read and sent on a thread of its own.
-    VoiceBoard(String),
-    /// What the user has said so far, at a pause (`voice::prepare`): into the master `session`,
-    /// waking it to read what it'll need.
-    VoiceDraft { session: String, words: String },
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -245,27 +226,11 @@ pub enum LiveEvent {
     FilesEvent { ty: String, data: Value },
     /// A `LiveCommand::Synthetic`'s outcome, by its message id.
     SyntheticSent { id: String, result: Result<(), String> },
-    /// A recorded session told the master something (`tell_master`), for the next digest.
-    ToldMaster { session: String, message: String },
-    /// The master answered compact or fresh (`recommend_reset`).
-    ResetRecommended { choice: String, reason: String },
-    /// A `LiveCommand::ReadRun`'s answer: the tokens in the session's context, when its messages
-    /// say, whether the run's turn said something other than `NO_REPLY` (or failed), and when
-    /// the session went idle (Unix ms), for marking a quiet run seen.
-    MasterRun { session: String, tokens: Option<u64>, said: bool, idle: Option<i64> },
-    /// The master acted: one of its `message_session`, `start_session` or `stop_session` calls
-    /// went through.
-    MasterActed,
     /// A `LiveCommand::ReadContext`'s answer: the server's breakdown, or why it couldn't be read.
     Context { session: String, key: u64, result: Result<Value, String> },
-    /// The recorded sessions after the master started one (`start_session`), numbered as the
-    /// worker's `sync::Event::AgentSessions` are.
-    AgentSessions { seq: u64, sessions: Vec<crate::model::AgentSession> },
     /// An agent reacted to one of my prompts (`react`, already in the store): the message's
     /// reactions now.
     Reacted { message: String, emoji: Vec<String> },
-    /// A sentence of the reply `LiveCommand::Speak` asked for, cleaned to be read aloud.
-    Spoken { session: String, text: String },
 }
 
 enum Msg {
@@ -280,7 +245,7 @@ enum Msg {
     Build { session: String, directory: String },
     /// A `LiveCommand::Background` answered on its own thread.
     Background(Box<SubagentReply>),
-    /// An event for the UI from a call's thread (the master's tools, `tell_master`).
+    /// An event for the UI from a thread of its own.
     Emit(LiveEvent),
     Stop,
 }
@@ -367,108 +332,6 @@ struct Runner {
     calls: Sender<McpCall>,
     /// Where `session_context` calls read from.
     reads: context_tool::Reads,
-    /// The reply being spoken (`LiveCommand::Speak`).
-    speech: Option<Speech>,
-    /// The master and the board last sent to it with a spoken prompt (`LiveCommand::VoiceBoard`).
-    voice_board: Arc<Mutex<Option<(String, String)>>>,
-}
-
-/// A text part: its message and ordinal.
-type PartKey = (String, Option<u64>);
-
-/// The voice prompt whose reply is spoken (`LiveCommand::Speak`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpeakFor {
-    pub session: String,
-    /// The prompt's message id, which is its inbox item's id.
-    pub prompt: String,
-}
-
-/// A session's reply text on its way to being spoken: its sentences go as they complete.
-struct Speech {
-    session: String,
-    prompt: String,
-    /// The prompt was delivered into a run: its reply's text is spoken from here.
-    admitted: bool,
-    /// Inbox items that come with the voice prompt (the board, drafts: `voice::prepare`), whose
-    /// delivery doesn't end the reply.
-    companions: Vec<String>,
-    split: crate::voice::spoken::Splitter,
-    /// The text part being read, and its text so far.
-    part: Option<PartKey>,
-    fed: String,
-}
-
-/// What an inbox event means for the spoken reply.
-#[derive(Debug, PartialEq)]
-enum SpeechInbox {
-    Nothing,
-    /// The voice prompt went in: speak from here.
-    Admitted,
-    /// Something else went into the run after it: stop speaking.
-    Interrupted,
-}
-
-impl Speech {
-    fn new(f: SpeakFor) -> Speech {
-        Speech { session: f.session, prompt: f.prompt, admitted: false, companions: Vec::new(), split: Default::default(), part: None, fed: String::new() }
-    }
-
-    /// A `session.inbox.*` event for the session.
-    fn inbox(&mut self, ty: &str, d: &Value) -> SpeechInbox {
-        let id = d["inboxID"].as_str().unwrap_or("");
-        match ty {
-            "session.inbox.enqueued" => {
-                let kind = d["item"]["payload"]["metadata"]["kind"].as_str().unwrap_or("");
-                if ["voice-board", "voice-draft"].contains(&kind) {
-                    self.companions.push(id.to_owned());
-                }
-                SpeechInbox::Nothing
-            }
-            "session.inbox.delivered" if id == self.prompt => {
-                self.admitted = true;
-                SpeechInbox::Admitted
-            }
-            "session.inbox.delivered" if self.admitted && !self.companions.iter().any(|c| c == id) => SpeechInbox::Interrupted,
-            _ => SpeechInbox::Nothing,
-        }
-    }
-
-    /// A piece of a text part's text: the sentences it completes. A new part ends the last.
-    fn delta(&mut self, part: PartKey, delta: &str) -> Vec<String> {
-        let mut out = self.switch(part);
-        self.fed.push_str(delta);
-        out.extend(self.split.push(delta));
-        out
-    }
-
-    /// A text part ended, with its whole text when the event has it: what streaming missed
-    /// goes too, then the rest.
-    fn end(&mut self, part: PartKey, text: Option<&str>) -> Vec<String> {
-        let mut out = self.switch(part);
-        out.extend(self.end_part(text));
-        out
-    }
-
-    fn switch(&mut self, part: PartKey) -> Vec<String> {
-        if self.part.as_ref() == Some(&part) {
-            return Vec::new();
-        }
-        let out = self.end_part(None);
-        self.part = Some(part);
-        out
-    }
-
-    fn end_part(&mut self, text: Option<&str>) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Some(rest) = text.and_then(|t| t.strip_prefix(self.fed.as_str())) {
-            out.extend(self.split.push(rest));
-        }
-        out.extend(self.split.flush());
-        self.part = None;
-        self.fed.clear();
-        out
-    }
 }
 
 fn now_ms() -> i64 {
@@ -510,8 +373,6 @@ impl Runner {
             mcp: HashMap::new(),
             calls,
             reads,
-            speech: None,
-            voice_board: Arc::default(),
         }
     }
 
@@ -634,10 +495,7 @@ impl Runner {
                 }
             }
             Incoming::Event { ty, data } => self.event(&ty, &data),
-            m => {
-                self.speak_streamed(&m);
-                self.streamed(m)
-            }
+            m => self.streamed(m),
         }
     }
 
@@ -671,21 +529,6 @@ impl Runner {
         self.transcript_dirty |= hit.is_some();
     }
 
-    /// The spoken reply's text, from the same fast-path events as the transcript, for its
-    /// session whether or not it's focused.
-    fn speak_streamed(&mut self, m: &Incoming) {
-        let Some(sp) = self.speech.as_mut().filter(|sp| sp.admitted) else { return };
-        let sentences = match m {
-            Incoming::Delta(d) if d.kind.is_text() && d.session_id == sp.session => sp.delta((d.assistant_message_id.clone(), d.ordinal), &d.delta),
-            Incoming::PartLifecycle(p) if p.kind.is_text() && p.kind.is_ended() && p.session_id == sp.session => sp.end((p.assistant_message_id.clone(), p.ordinal), p.text.as_deref()),
-            _ => return,
-        };
-        let session = sp.session.clone();
-        for text in sentences {
-            (self.emit)(LiveEvent::Spoken { session: session.clone(), text });
-        }
-    }
-
     fn event(&mut self, ty: &str, data: &Value) {
         let sid = data["sessionID"].as_str().unwrap_or("");
         if ty.starts_with("session.revert.") && self.live.roots.iter().any(|r| r == sid) {
@@ -711,13 +554,6 @@ impl Runner {
         self.dirty |= changed;
         self.notice(ty, data);
         if let Some(root) = ended {
-            // The spoken reply ends with its run: the one its prompt went into, not one that ended
-            // before it was delivered (a draft's).
-            if let Some(mut sp) = self.speech.take_if(|sp| sp.session == root && sp.admitted) {
-                for text in sp.end_part(None) {
-                    (self.emit)(LiveEvent::Spoken { session: root.clone(), text });
-                }
-            }
             self.refresh(&root);
             self.suggest_next(&root);
         }
@@ -726,22 +562,9 @@ impl Runner {
         {
             self.transcript_dirty = true;
         }
-        self.speech_inbox(ty, data);
         self.inbox_event(ty, data);
     }
 
-    /// The spoken reply's inbox: its prompt delivered starts it, anything else delivered after
-    /// ends it, with what it had said so far finished.
-    fn speech_inbox(&mut self, ty: &str, data: &Value) {
-        let Some(sp) = self.speech.as_mut().filter(|sp| ty.starts_with("session.inbox.") && data["sessionID"].as_str() == Some(sp.session.as_str())) else { return };
-        if sp.inbox(ty, data) == SpeechInbox::Interrupted
-            && let Some(mut sp) = self.speech.take()
-        {
-            for text in sp.end_part(None) {
-                (self.emit)(LiveEvent::Spoken { session: sp.session.clone(), text });
-            }
-        }
-    }
 
     /// Passes on what a system notification may be posted for (`LiveEvent::Notice`), for watched
     /// families only, and the requests that settled.
@@ -937,18 +760,6 @@ impl Runner {
                     let _ = tx.send(Msg::Background(Box::new(reply)));
                 });
             }
-            LiveCommand::ReadRun(session) => self.read_run(session),
-            LiveCommand::Speak(session) => self.speech = session.map(Speech::new),
-            LiveCommand::VoiceBoard(session) => self.voice_board(session),
-            LiveCommand::VoiceDraft { session, words } => {
-                let Some(server) = self.server.clone() else { return };
-                let _ = std::thread::Builder::new().name("junction-voice-draft".into()).spawn(move || {
-                    let body = crate::voice::prepare::draft_body(&opencode_kit::client::message_id(), &words);
-                    if let Err(e) = server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)) {
-                        crate::log::error(format_args!("sending the master a voice draft: {e}"));
-                    }
-                });
-            }
             LiveCommand::LoadOlder(session) => self.read_older(&session),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
@@ -965,22 +776,6 @@ impl Runner {
                 });
             }
             other => self.write(other),
-        }
-    }
-
-    /// The master's run that ended, from its newest messages: its context tokens and whether it
-    /// said anything. Nothing when the read fails.
-    fn read_run(&mut self, session: String) {
-        let Some(server) = &self.server else { return };
-        match server.read(&format!("/api/session/{session}/message?limit=5&order=desc")) {
-            Ok(v) => {
-                let messages = parse_messages(&v);
-                let tokens = crate::master::reset::context_tokens(&messages);
-                let said = crate::master::quiet::said(&messages);
-                let idle = server.get(&format!("/api/session/{session}")).ok().and_then(|v| parse_session(v.get("data").unwrap_or(&v)).idle.get());
-                (self.emit)(LiveEvent::MasterRun { session, tokens, said, idle });
-            }
-            Err(e) => crate::log::error(format_args!("reading {session}'s last run: {e}")),
         }
     }
 
@@ -1066,7 +861,7 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) | LiveCommand::VoiceBoard(_) | LiveCommand::VoiceDraft { .. } => {}
+                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadContext { .. } => {}
             };
         };
         let (session, result) = match cmd {
@@ -1108,14 +903,9 @@ impl Runner {
                 self.recheck_at = Some(Instant::now() + RECHECK_AFTER_STOP);
                 (session, r.and(cancelled))
             }
-            LiveCommand::Synthetic { session, id, text, description, metadata, resume, timeline } => {
+            LiveCommand::Synthetic { session, id, text, description, metadata, resume } => {
                 let body = synthetic_body(&id, &text, &description, metadata, resume);
                 let result = server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)).map(|_| ()).map_err(|e| e.to_string());
-                if result.is_ok()
-                    && let Some(entry) = &timeline
-                {
-                    crate::master::timeline::append(entry);
-                }
                 return (self.emit)(LiveEvent::SyntheticSent { id, result });
             }
             LiveCommand::Viewed { session, idle } => {
@@ -1128,40 +918,11 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadRun(_) | LiveCommand::ReadContext { .. } | LiveCommand::Speak(_) | LiveCommand::VoiceBoard(_) | LiveCommand::VoiceDraft { .. } => return,
+            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadContext { .. } => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
         }
-    }
-}
-
-impl Runner {
-    /// `LiveCommand::VoiceBoard`: the board, read off this thread (it runs git in each folder),
-    /// sent unless the master has it already.
-    fn voice_board(&self, session: String) {
-        let Some(server) = self.server.clone() else { return };
-        let env = crate::sources::master_tool::Env { reads: self.reads.clone(), server: Some(server.clone()), live: self.live.snapshot() };
-        let last = self.voice_board.clone();
-        let _ = std::thread::Builder::new().name("junction-voice-board".into()).spawn(move || {
-            let board = match crate::sources::master_tool::board_now(&env) {
-                Ok(b) => b,
-                Err(e) => return crate::log::error(format_args!("reading the board for the master: {e}")),
-            };
-            let sent = (session.clone(), board);
-            if last.lock().is_ok_and(|l| l.as_ref() == Some(&sent)) {
-                return;
-            }
-            let body = crate::voice::prepare::board_body(&opencode_kit::client::message_id(), &sent.1);
-            match server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)) {
-                Ok(_) => {
-                    if let Ok(mut l) = last.lock() {
-                        *l = Some(sent);
-                    }
-                }
-                Err(e) => crate::log::error(format_args!("sending the master the board: {e}")),
-            }
-        });
     }
 }
 
@@ -1235,39 +996,12 @@ mod tests {
     use super::suggest::suggestion;
     use super::*;
 
-    fn inbox(ty: &str, id: &str, kind: Option<&str>) -> (String, Value) {
-        let mut d = json!({ "sessionID": "ses_m", "inboxID": id });
-        if let Some(k) = kind {
-            d["item"] = json!({ "type": "synthetic", "payload": { "metadata": { "kind": k } } });
-        }
-        (format!("session.inbox.{ty}"), d)
-    }
-
-    #[test]
-    fn only_the_answer_to_the_voice_prompt_is_spoken() {
-        let mut sp = Speech::new(SpeakFor { session: "ses_m".into(), prompt: "msg_voice".into() });
-        let mut step = |ty: &str, id: &str, kind: Option<&str>| {
-            let (ty, d) = inbox(ty, id, kind);
-            sp.inbox(&ty, &d)
-        };
-        // A digest that went in before the prompt (the run the prompt joins) isn't a reason to stop.
-        assert_eq!(step("enqueued", "msg_digest_1", Some("digest")), SpeechInbox::Nothing);
-        assert_eq!(step("delivered", "msg_digest_1", None), SpeechInbox::Nothing);
-        assert_eq!(step("enqueued", "msg_board", Some("voice-board")), SpeechInbox::Nothing);
-        assert_eq!(step("delivered", "msg_voice", None), SpeechInbox::Admitted);
-        // The board and drafts come with the prompt.
-        assert_eq!(step("delivered", "msg_board", None), SpeechInbox::Nothing);
-        // A digest steered into the reply's run ends what's spoken.
-        assert_eq!(step("enqueued", "msg_digest_2", Some("digest")), SpeechInbox::Nothing);
-        assert_eq!(step("delivered", "msg_digest_2", None), SpeechInbox::Interrupted);
-    }
-
     #[test]
     fn a_synthetic_that_doesnt_resume_steers() {
         let quiet = synthetic_body("msg_1", "t", "d", json!({}), false);
         assert_eq!((quiet["resume"].as_bool(), quiet["delivery"].as_str()), (Some(false), Some("steer")));
         let waking = synthetic_body("msg_2", "t", "d", json!({}), true);
-        assert_eq!((waking["resume"].as_bool(), waking.get("delivery")), (Some(true), None), "the server's default, as the master's digests had");
+        assert_eq!((waking["resume"].as_bool(), waking.get("delivery")), (Some(true), None), "the server's default");
     }
 
     fn live() -> Live {
@@ -1790,7 +1524,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. }) => {}
-                    Ok(LiveEvent::ToldMaster { .. } | LiveEvent::ResetRecommended { .. } | LiveEvent::MasterRun { .. } | LiveEvent::MasterActed | LiveEvent::Context { .. } | LiveEvent::AgentSessions { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Spoken { .. }) => {}
+                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_)) => {}
                 }
             }
         };

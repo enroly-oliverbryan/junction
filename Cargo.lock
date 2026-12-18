@@ -585,20 +585,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
-name = "hex-client"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/opencode?rev=7e1feaf89deef451fd9e725edb5e50de3ba839ef#7e1feaf89deef451fd9e725edb5e50de3ba839ef"
-dependencies = [
- "harness-log",
- "net-trust",
- "serde_json",
- "ureq",
- "ureq-web",
- "web-time",
- "windows",
-]
-
-[[package]]
 name = "htmd"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -946,7 +932,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
- "hex-client",
  "htmd",
  "oauth2",
  "objc2-foundation",

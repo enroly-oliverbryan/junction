@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::master::feedback::Feedback;
-use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Role, Ticket};
+use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Ticket};
 
 pub struct Store {
     conn: Connection,
@@ -37,7 +36,7 @@ pub struct SyncState {
     pub last_error: Option<String>,
 }
 
-/// `~/Library/Application Support/Junction`: the cache, and the master's folder.
+/// `~/Library/Application Support/Junction`: the cache, and the folders of sessions without a checkout.
 pub fn app_dir() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join("Library/Application Support/Junction")
@@ -174,8 +173,8 @@ const MIGRATIONS: &[&str] = &[
          state      TEXT NOT NULL DEFAULT 'pending',
          url        TEXT
      );",
-    // What a session is to Junction (`model::Role`): '' an ordinary one, 'master' the master's,
-    // 'master-archived' one a fresh start replaced.
+    // What a session was to Junction: '' an ordinary one, 'master' the master's, 'master-archived'
+    // one a fresh start replaced. Dropped with the master, below.
     "ALTER TABLE agent_sessions ADD COLUMN role TEXT NOT NULL DEFAULT '';",
     // Emoji agents reacted to my prompts with (`react_tool`, `reactions.rs`), by message id, in
     // the order they came.
@@ -187,7 +186,7 @@ const MIGRATIONS: &[&str] = &[
          created_at INTEGER NOT NULL,
          PRIMARY KEY (message_id, emoji)
      );",
-    // Review feedback on my open pull requests (`master/feedback.rs`), by GitHub's node id:
+    // Review feedback on my open pull requests (the master's, since removed), by GitHub's node id:
     // 'old' (there when its pull request was first watched), 'new' (to send), 'delivered' (to
     // `session_id`), 'unrouted' (no session worked on it) or 'dropped' (its pull request left).
     // `pr_feedback_watch` holds the pull requests watched, so one's first look marks what it has
@@ -204,6 +203,12 @@ const MIGRATIONS: &[&str] = &[
          pr    TEXT PRIMARY KEY,
          since INTEGER NOT NULL
      );",
+    // The master is gone: its sessions' records, their role and the review feedback it gated.
+    "DELETE FROM first_prompt_files WHERE session_id IN (SELECT session_id FROM agent_sessions WHERE role != '');
+     DELETE FROM agent_sessions WHERE role != '';
+     ALTER TABLE agent_sessions DROP COLUMN role;
+     DROP TABLE IF EXISTS pr_feedback;
+     DROP TABLE IF EXISTS pr_feedback_watch;",
 ];
 
 impl Store {
@@ -244,58 +249,6 @@ impl Store {
     pub fn replace_prs(&mut self, prs: &[PullRequest], now: i64) -> rusqlite::Result<()> {
         let rows = prs.iter().map(|p| (p.id.as_str(), serde_json::to_string(p).expect("PullRequest serialises")));
         self.replace("prs", "id", "github", rows, now)
-    }
-
-    /// Records a fetch of review feedback (`read.watched`: the pull requests it read in full). One
-    /// watched for the first time has what it has marked old; after that, an item not seen before
-    /// is new. Pull requests no longer watched (merged, closed) are forgotten, but not those whose
-    /// read failed (`read.failed`): forgotten, their next look would be a first one, marking what
-    /// arrived meanwhile old, never sent.
-    pub fn record_feedback(&mut self, read: &crate::master::feedback::Read, now: i64) -> rusqlite::Result<()> {
-        let (watched, items) = (&read.watched, &read.items);
-        let tx = self.conn.transaction()?;
-        let known: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT pr FROM pr_feedback_watch")?;
-            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        for pr in known.iter().filter(|k| !watched.contains(k) && !read.failed.contains(k)) {
-            tx.execute("DELETE FROM pr_feedback WHERE pr = ?1", [pr])?;
-            tx.execute("DELETE FROM pr_feedback_watch WHERE pr = ?1", [pr])?;
-        }
-        {
-            let mut ins = tx.prepare("INSERT OR IGNORE INTO pr_feedback (id, pr, data, state, seen_at) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-            for pr in watched {
-                let state = if known.contains(pr) { "new" } else { "old" };
-                for f in items.iter().filter(|f| f.pr == *pr) {
-                    ins.execute(params![f.id, f.pr, serde_json::to_string(f).expect("Feedback serialises"), state, now])?;
-                }
-            }
-        }
-        for pr in watched.iter().filter(|w| !known.contains(w)) {
-            tx.execute("INSERT INTO pr_feedback_watch (pr, since) VALUES (?1, ?2)", params![pr, now])?;
-        }
-        tx.commit()
-    }
-
-    /// Feedback waiting to be sent, by pull request, oldest seen first.
-    pub fn new_feedback(&self) -> rusqlite::Result<Vec<Feedback>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM pr_feedback WHERE state = 'new' ORDER BY pr, seen_at, id")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        Ok(rows.filter_map(|r| r.ok()).filter_map(|s| serde_json::from_str(&s).ok()).collect())
-    }
-
-    pub fn settle_feedback(&self, ids: &[&str], state: &str, session: Option<&str>) -> rusqlite::Result<()> {
-        let mut stmt = self.conn.prepare("UPDATE pr_feedback SET state = ?2, session_id = ?3 WHERE id = ?1")?;
-        for id in ids {
-            stmt.execute(params![id, state, session])?;
-        }
-        Ok(())
-    }
-
-    /// Forgets every watched pull request and its feedback: with the master off nothing is
-    /// fetched, and turning it on again starts from what's there then.
-    pub fn forget_feedback(&self) -> rusqlite::Result<()> {
-        self.conn.execute_batch("DELETE FROM pr_feedback; DELETE FROM pr_feedback_watch;")
     }
 
     fn replace<'a>(
@@ -351,7 +304,7 @@ impl Store {
     /// Every agent session, newest first.
     pub fn agent_sessions(&self) -> rusqlite::Result<Vec<AgentSession>> {
         let mut stmt = self.conn.prepare(
-            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error, role
+            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error
              FROM agent_sessions ORDER BY created_at DESC, session_id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -366,7 +319,6 @@ impl Store {
                 created_at: r.get(7)?,
                 sent: r.get(8)?,
                 error: r.get(9)?,
-                role: Role::parse(&r.get::<_, String>(10)?),
             })
         })?;
         rows.collect()
@@ -376,9 +328,9 @@ impl Store {
     pub fn add_agent_session(&self, s: &AgentSession, prompt: &FirstPrompt) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, role)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at, s.role.as_str()],
+            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at],
         )?;
         let mut insert = tx.prepare("INSERT INTO first_prompt_files (session_id, position, name, mime, path, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
         let mut position = 0;
@@ -428,12 +380,6 @@ impl Store {
     /// A session moved to another folder (`session.moved`), maybe in another checkout.
     pub fn move_agent_session(&self, session_id: &str, directory: &str, checkout: &str, worktree: bool) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET directory = ?2, checkout = ?3, worktree = ?4 WHERE session_id = ?1", params![session_id, directory, checkout, worktree])?;
-        Ok(())
-    }
-
-    /// Sets a session's role: a fresh start archives the master it replaces (`Role::MasterArchived`).
-    pub fn set_agent_role(&self, session_id: &str, role: Role) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE agent_sessions SET role = ?2 WHERE session_id = ?1", params![session_id, role.as_str()])?;
         Ok(())
     }
 
@@ -689,7 +635,6 @@ mod tests {
             created_at: 10,
             sent: false,
             error: None,
-            role: Role::Session,
         };
         let prompt = FirstPrompt {
             text: "plan ENROLY-1".into(),
@@ -720,40 +665,24 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_role_round_trips_and_older_rows_are_ordinary() {
-        // A row from before the role column, then the migration adding it.
+    fn the_masters_records_go_with_it() {
+        // Rows from before the master was removed: an ordinary session, the master and an
+        // archived one, then the migration dropping them.
         let conn = Connection::open_in_memory().unwrap();
         for step in &MIGRATIONS[..MIGRATIONS.len() - 1] {
             conn.execute_batch(step).unwrap();
         }
         conn.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len() - 1)).unwrap();
-        conn.execute(
-            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
-             VALUES ('ses_old', 'LUM-1', 'local', 'lumen', '/w/lumen', 0, 'LUM-1: Old', '', 'msg_1', 5)",
-            [],
-        )
-        .unwrap();
+        for (id, role) in [("ses_old", ""), ("ses_m", "master"), ("ses_a", "master-archived")] {
+            conn.execute(
+                "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, role)
+                 VALUES (?1, '', 'local', 'lumen', '/w/lumen', 0, 'A session', '', 'msg_1', 5, ?2)",
+                [id, role],
+            )
+            .unwrap();
+        }
         let s = Store::init(conn).unwrap();
-        assert_eq!(s.agent_sessions().unwrap()[0].role, Role::Session);
-
-        let master = AgentSession { id: "ses_m".into(), title: "Master".into(), directory: "/m".into(), created_at: 10, role: Role::Master, ..Default::default() };
-        record_sent_for_test(&s, &master);
-        let read = s.agent_sessions().unwrap();
-        assert_eq!(read[0], AgentSession { sent: true, ..master });
-        let archived = AgentSession { id: "ses_a".into(), created_at: 1, role: Role::MasterArchived, ..Default::default() };
-        record_sent_for_test(&s, &archived);
-        assert_eq!(s.agent_sessions().unwrap().iter().map(|a| a.role).collect::<Vec<_>>(), [Role::Master, Role::Session, Role::MasterArchived]);
-
-        // A fresh start: the master is archived, a new one takes its role.
-        s.set_agent_role("ses_m", Role::MasterArchived).unwrap();
-        s.set_agent_role("ses_a", Role::Master).unwrap();
-        let roles: Vec<(String, Role)> = s.agent_sessions().unwrap().into_iter().map(|a| (a.id, a.role)).collect();
-        assert_eq!(roles, [("ses_m".into(), Role::MasterArchived), ("ses_old".into(), Role::Session), ("ses_a".into(), Role::Master)]);
-    }
-
-    fn record_sent_for_test(s: &Store, a: &AgentSession) {
-        s.add_agent_session(a, &FirstPrompt::default()).unwrap();
-        s.first_prompt_result(&a.id, None, a.created_at).unwrap();
+        assert_eq!(s.agent_sessions().unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>(), ["ses_old"]);
     }
 
     #[test]
@@ -847,37 +776,5 @@ mod tests {
         s.replace_tickets(&[], 100).unwrap();
         s.record_error("jira", "HTTP 500").unwrap();
         assert_eq!(s.sync_state("jira").unwrap(), SyncState { last_ok: Some(100), last_error: Some("HTTP 500".into()) });
-    }
-
-    #[test]
-    fn feedback_is_new_only_after_its_pull_requests_first_look() {
-        use crate::master::feedback::Read;
-        let mut s = Store::in_memory().unwrap();
-        let f = |id: &str, pr: &str| Feedback { id: id.into(), pr: pr.into(), author: "thomas".into(), ..Default::default() };
-        let read = |watched: &[&str], failed: &[&str], items: Vec<Feedback>| Read {
-            watched: watched.iter().map(|w| w.to_string()).collect(),
-            failed: failed.iter().map(|w| w.to_string()).collect(),
-            items,
-        };
-        s.record_feedback(&read(&["x/y#1"], &[], vec![f("a", "x/y#1")]), 1).unwrap();
-        assert!(s.new_feedback().unwrap().is_empty(), "there on the first look: old");
-        // A pull request with nothing on it at first still has its later feedback count.
-        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("a", "x/y#1")]), 2).unwrap();
-        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("a", "x/y#1"), f("b", "x/y#1"), f("c", "x/y#2")]), 3).unwrap();
-        let ids = |s: &Store| s.new_feedback().unwrap().into_iter().map(|f| f.id).collect::<Vec<_>>();
-        assert_eq!(ids(&s), ["b", "c"]);
-        s.settle_feedback(&["b"], "delivered", Some("ses_1")).unwrap();
-        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("b", "x/y#1"), f("c", "x/y#2")]), 4).unwrap();
-        assert_eq!(ids(&s), ["c"], "settled once, never again");
-        // A read that failed keeps what's known: what arrived meanwhile is new on the next read.
-        s.record_feedback(&read(&["x/y#1"], &["x/y#2"], vec![]), 5).unwrap();
-        s.record_feedback(&read(&["x/y#1", "x/y#2"], &[], vec![f("c", "x/y#2"), f("e", "x/y#2")]), 6).unwrap();
-        assert_eq!(ids(&s), ["c", "e"], "not a first look again");
-        // Merged: forgotten.
-        s.record_feedback(&read(&["x/y#1"], &[], vec![]), 7).unwrap();
-        assert!(ids(&s).is_empty());
-        s.forget_feedback().unwrap();
-        s.record_feedback(&read(&["x/y#1"], &[], vec![f("d", "x/y#1")]), 8).unwrap();
-        assert!(ids(&s).is_empty(), "after forgetting, a first look again");
     }
 }

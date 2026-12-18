@@ -189,7 +189,7 @@ impl State {
     }
 
     /// Asks the server to compact `session` on `model` (None: the one it runs). The caller
-    /// checks it isn't running: the server refuses then. The master's resets use it too.
+    /// checks it isn't running: the server refuses then.
     pub(crate) fn compact(&mut self, session: String, model: Option<opencode_kit::model::ModelRef>) {
         use opencode_kit::client::Write;
         let id = opencode_kit::client::message_id();

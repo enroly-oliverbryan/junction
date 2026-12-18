@@ -408,7 +408,6 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         created_at: now,
         sent: false,
         error: None,
-        role: Default::default(),
     };
     let text = match &req.ticket {
         Some(t) => {
@@ -463,7 +462,6 @@ pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> 
         created_at: now,
         sent: true,
         error: None,
-        role: Default::default(),
     })
 }
 

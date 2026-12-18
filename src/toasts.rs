@@ -211,13 +211,4 @@ mod tests {
         assert!(s.agents.deleting.is_empty(), "sent once its toast went");
         assert!(!s.agents.sessions.iter().any(|a| a.id == id));
     }
-
-    #[test]
-    fn the_master_cant_be_deleted() {
-        let mut s = crate::init();
-        crate::scene_master_chat(&mut s);
-        let master = s.agents.sessions.iter().find(|a| a.is_master()).unwrap().id.clone();
-        s.ask_delete(&master);
-        assert!(s.agents.confirm_delete.is_none());
-    }
 }

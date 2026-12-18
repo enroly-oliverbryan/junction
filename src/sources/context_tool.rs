@@ -91,9 +91,8 @@ pub fn gather(reads: &Reads, root: &str) -> Result<Context, String> {
     Ok(Context { session, ticket, prs, branch, unpushed, commits, pr_suggestion })
 }
 
-/// Ticket `key` from Jira, else the board's copy, else why neither. Blocking (Jira). The
-/// master's `ticket` tool reads any ticket this way (`master_tool`).
-pub fn read_ticket(reads: &Reads, store: &Store, key: &str) -> TicketRead {
+/// Ticket `key` from Jira, else the board's copy, else why neither. Blocking (Jira).
+fn read_ticket(reads: &Reads, store: &Store, key: &str) -> TicketRead {
     let board = || store.tickets().unwrap_or_default().into_iter().find(|t| t.key == key);
     let reader = reads.jira.lock().ok().and_then(|r| r.clone());
     let read = match reader {

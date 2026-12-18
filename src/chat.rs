@@ -118,16 +118,6 @@ impl TimelineHost for State {
     fn active_session_id(&self) -> Option<&str> {
         self.agents.live.shown()
     }
-    /// Desktop's default, but the master's chat is its activity feed: each digest Junction
-    /// sends it stands as a row of its own rather than folding into the work after it.
-    fn timeline_detail(&self) -> session_view::detail::Detail {
-        use session_view::detail::{Activity, Category, Detail, Placement};
-        let mut d = Detail::default();
-        if self.agents.live.shown().is_some_and(|id| self.is_master(id)) {
-            d.set(Category::Notices, Activity { placement: Placement::Separate, expanded: false });
-        }
-        d
-    }
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(session)
     }
@@ -405,12 +395,7 @@ impl ComposerHost for State {
     }
     /// The attach button, then the model and effort pickers (`pickers.rs`).
     fn composer_toolbar_items(&self, p: &Pal, _scope: &str, _queues: bool) -> Vec<El> {
-        let mut items = crate::pickers::toolbar(self, p);
-        // The master's voice toggle, after the attach button (`voice/`).
-        if let Some(voice) = crate::voice::toggle(self, p) {
-            items.insert(1.min(items.len()), voice);
-        }
-        items
+        crate::pickers::toolbar(self, p)
     }
     /// The default effort shows while the pointer is over the composer.
     fn composer_set_hovered(&mut self, hovered: bool) {
@@ -503,9 +488,6 @@ impl ComposerHost for State {
             Some((_, args)) => args.clone(),
             None => opencode_kit::quote::model_text(&attach::path_lines(&wire.text, &paths), &quotes),
         };
-        // A voice prompt tells the master its reply is read aloud, and its reply is (`voice/`).
-        let voice = command.is_none() && self.voice_prompt(&session);
-        let body = if voice { format!("{} {body}", crate::voice::TAG) } else { body };
         let prompt = Prompt {
             id: Some(id.clone()),
             text: body,
@@ -524,9 +506,6 @@ impl ComposerHost for State {
         crate::review::sent(self, &session, &prompt.comments);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
-        if voice {
-            self.voice_turn(&session, &id);
-        }
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();
     }
@@ -879,10 +858,6 @@ pub fn overlays(s: &State, k: &Kit, cx: &mut Cx<State>) -> Vec<El> {
 /// where Enter or leaving it saves and Escape doesn't.
 fn title(s: &State, a: &crate::model::AgentSession, k: &Kit) -> El {
     let c = &k.c;
-    // The master is "Master": no rename.
-    if a.is_master() {
-        return text(crate::master::folder::TITLE).font(k.ty.body_medium).color(c.text_base).key("chat-title");
-    }
     if s.agents.live.rename.as_deref() == Some(a.id.as_str()) {
         return rune_kit::TextInput::new(&s.agents.live.rename_edit)
             .label("Session name")
@@ -919,7 +894,7 @@ fn title(s: &State, a: &crate::model::AgentSession, k: &Kit) -> El {
 impl State {
     /// The chat header's title becomes a field holding it, selected.
     pub fn start_rename(&mut self, id: &str) {
-        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id && !a.is_master()) else { return };
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id) else { return };
         let mut edit = TextEdit::new(a.short_title());
         edit.anchor = 0;
         edit.focus = edit.text.len();
@@ -982,12 +957,8 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
         return pane;
     };
     let mut top = row().w_full().center_y().gap(8.0);
-    // The master's folder is Junction's, not a checkout: no place, Push or Disconnect.
-    let master = a.is_master();
     if under_ticket {
         top = top.child(el().grow(1.0).shrink().min_w(0.0).child(crate::agent_live::status_line(s, &a.id, k)));
-    } else if master {
-        top = top.child(text("Junction").font(k.ty.ui_medium).color(c.text_muted)).child(el().grow(1.0));
     } else {
         // A standalone session goes by its checkout, and its worktree's name when it has one.
         let mut place = row().center_y().gap(8.0).shrink().min_w(0.0).child(text(a.checkout.clone()).font(k.ty.ui_medium).color(c.text_muted));
@@ -1013,13 +984,11 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
     };
     // The review of what the session changed, beside the chat (`review/`); a session without a
     // checkout has no repository to review.
-    if !a.no_checkout() && !master {
+    if !a.no_checkout() {
         top = top.child(crate::review::view::toggle(s, k));
     }
     top = top.child(open.key("open-in-editor"));
-    if !master {
-        top = push_and_disconnect(s, a, top, k, layer);
-    }
+    top = push_and_disconnect(s, a, top, k, layer);
     let mut head = col().w_full().gap(6.0).px(16.0).pt(if under_ticket { 8.0 } else { 16.0 }).pb(8.0);
     if under_ticket {
         head = head.child(top);

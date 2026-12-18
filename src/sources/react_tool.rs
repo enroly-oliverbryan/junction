@@ -121,7 +121,7 @@ pub fn check(args: &Value, settings: &Settings, on: &[String]) -> Result<Vec<Str
 }
 
 /// The newest of the user's own prompts among `GET /api/session/{id}/message`'s, by when it
-/// was delivered: synthetic messages (Junction's briefing, the master's) aren't the user's.
+/// was delivered: synthetic messages (Junction's briefing, its notes) aren't the user's.
 pub fn latest_prompt(messages: &Value) -> Option<String> {
     let list = messages.get("data").unwrap_or(messages).as_array()?;
     list.iter()

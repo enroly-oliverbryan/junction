@@ -32,11 +32,12 @@ pub fn marked_unread(db: &crate::store::Store) -> HashSet<String> {
 
 /// A right-click on a session: Mark as Unread while it rests, Mark as Read while it shows a run
 /// unseen (nothing while it runs or waits on me); rename and title, copy and export; then
-/// Disconnect… and Delete…, each asking first (not on the master).
+/// Disconnect… and Delete…, each asking first.
 pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     use opencode_ui::popup::{self, Item, Menu};
-    let Some(a) = s.agents.sessions.iter().find(|a| a.id == id) else { return };
-    let master = a.is_master();
+    if !s.agents.sessions.iter().any(|a| a.id == id) {
+        return;
+    }
     let mut menu = Menu::new("Session");
     let read = match s.session_state(id) {
         Some(SessionState::Idle) => Some(Item::new("unread", "Mark as Unread")),
@@ -46,18 +47,17 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
     if let Some(item) = read {
         menu = menu.item(item).separator();
     }
-    // The master is "Master": no rename.
-    if !master {
-        let generating = s.agents.live.generating.contains(id);
-        menu = menu
-            .item(Item::new("rename", "Rename"))
-            .item(Item::new("generate", if generating { "Generating Title…" } else { "Regenerate Title" }).enabled(!generating))
-            .separator();
-    }
-    menu = menu.item(Item::new("copy-id", "Copy Session ID")).item(Item::new("copy-title", "Copy Title")).item(Item::new("export", "Export…"));
-    if !master {
-        menu = menu.separator().item(Item::new("disconnect", "Disconnect…")).item(Item::new("delete", "Delete…"));
-    }
+    let generating = s.agents.live.generating.contains(id);
+    menu = menu
+        .item(Item::new("rename", "Rename"))
+        .item(Item::new("generate", if generating { "Generating Title…" } else { "Regenerate Title" }).enabled(!generating))
+        .separator()
+        .item(Item::new("copy-id", "Copy Session ID"))
+        .item(Item::new("copy-title", "Copy Title"))
+        .item(Item::new("export", "Export…"))
+        .separator()
+        .item(Item::new("disconnect", "Disconnect…"))
+        .item(Item::new("delete", "Delete…"));
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
         Some("unread") => s.set_marked_unread(&id, true),
@@ -340,8 +340,7 @@ impl State {
         if !self.settings.opencode {
             return;
         }
-        // An archived master isn't followed: nothing shows it.
-        let ids: Vec<String> = self.agents.sessions.iter().filter(|s| s.role != crate::model::Role::MasterArchived).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = self.agents.sessions.iter().map(|s| s.id.clone()).collect();
         if ids != self.agents.live.watched {
             self.agents.live.watched = ids.clone();
             // What was kept per session goes with the sessions no longer recorded.
@@ -510,7 +509,6 @@ impl State {
             live.dock = session_view::dock::Dock::default();
             if let Some(id) = want {
                 self.set_marked_unread(&id, false);
-                self.master_shown(&id);
                 crate::notifications::seen(self, &id);
                 crate::history::focused(self, &id);
                 self.unpark_quotes(&id);
@@ -628,48 +626,24 @@ impl State {
                 if ty.starts_with("session.execution.") {
                     self.check_commits(&root);
                 }
-                // A subagent's request waits on me too; only the root's run ending counts. The
-                // master runs on every digest: its runs ending stay quiet.
-                let master = self.is_master(&root);
+                // A subagent's request waits on me too; only the root's run ending counts.
                 // A permission auto-accept answers asks nothing of me.
                 if self.auto_accepted_notice(&ty, &data, &root) {
                     return;
                 }
                 let sound = match ty.as_str() {
                     "permission.asked" | "form.created" => Some(crate::sounds::Sound::Waiting),
-                    "session.execution.succeeded" if session == root && !running_child && !master => Some(crate::sounds::Sound::Finished),
-                    "session.execution.failed" if session == root && !master => Some(crate::sounds::Sound::Failed),
+                    "session.execution.succeeded" if session == root && !running_child => Some(crate::sounds::Sound::Finished),
+                    "session.execution.failed" if session == root => Some(crate::sounds::Sound::Failed),
                     _ => None,
                 };
                 if let Some(sound) = sound {
                     self.sound(sound);
                 }
-                // The master hears of it with the next digest (not of its own runs).
-                let heard = match ty.as_str() {
-                    "session.execution.succeeded" if session == root && !running_child => Some(crate::master::digest::Happened::Finished),
-                    "session.execution.failed" if session == root => Some(crate::master::digest::Happened::Failed),
-                    "permission.asked" => Some(crate::master::digest::Happened::Permission),
-                    "form.created" => Some(crate::master::digest::Happened::Question),
-                    _ => None,
-                };
-                if let Some(what) = heard {
-                    self.master_heard(&root, what);
-                }
-                // The master's own run ending: read for its tokens (compacting) and whether it
-                // said anything (the circle's count).
-                if session == root && matches!(ty.as_str(), "session.execution.succeeded" | "session.execution.failed") {
-                    self.master_run_ended(&root);
-                }
                 crate::notifications::event(self, &ty, &data, &session, &root, running_child);
             }
-            LiveEvent::CommitSuggested(c) => {
-                self.master_heard(&c.session, crate::master::digest::Happened::Commits(vec![c.message.clone()]));
-                self.got_commit(c);
-            }
-            LiveEvent::PrSuggested(p) => {
-                self.master_heard(&p.session, crate::master::digest::Happened::Pr(p.title.clone()));
-                self.got_pr(p);
-            }
+            LiveEvent::CommitSuggested(c) => self.got_commit(c),
+            LiveEvent::PrSuggested(p) => self.got_pr(p),
             LiveEvent::Retracted { commits, pr } => {
                 for id in commits {
                     self.retracted_commit(id);
@@ -678,19 +652,9 @@ impl State {
                     self.retracted_pr(id);
                 }
             }
-            LiveEvent::SyntheticSent { id, result } => {
-                if !self.told(&id, &result) {
-                    self.master_sent(&id, result);
-                }
-            }
-            LiveEvent::ToldMaster { session, message } => self.master_heard(&session, crate::master::digest::Happened::Said(message)),
+            LiveEvent::SyntheticSent { id, result } => self.told(&id, &result),
             LiveEvent::Reacted { message, emoji } => self.agents.reactions.set(message, emoji),
-            LiveEvent::Spoken { session, text } => self.voice_spoken(&session, text),
-            LiveEvent::ResetRecommended { choice, reason } => self.master_reset_recommended(choice, reason),
-            LiveEvent::MasterRun { session, tokens, said, idle } => self.master_run(&session, tokens, said, idle),
-            LiveEvent::MasterActed => self.master.acted = true,
             LiveEvent::Context { session, key, result } => self.got_context(session, key, result),
-            LiveEvent::AgentSessions { seq, sessions } => self.got_agent_sessions(seq, sessions),
             LiveEvent::BuildRequested { session, directory } => self.start_build(crate::update::Origin::Session { session, directory }),
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
@@ -745,8 +709,7 @@ impl State {
             if before == Some(l.title.as_str()) {
                 continue;
             }
-            // The master is "Master" whatever OpenCode calls it.
-            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && a.title != l.title && !a.is_master()) {
+            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && a.title != l.title) {
                 a.title = l.title.clone();
                 changed.push((a.id.clone(), a.title.clone()));
             }
@@ -760,7 +723,7 @@ impl State {
     /// move made while Junction was closed): the folder, and the checkout it belongs to, so a
     /// session started with No checkout and moved into a repository commits, pushes and gets the
     /// `junction` MCP there (`watch_agents` serves the new folder). As with titles, only a folder
-    /// that changed since the last report counts. The master stays in its own folder.
+    /// that changed since the last report counts.
     fn relocate(&mut self, fresh: &[LiveSession]) -> bool {
         let mut moved = Vec::new();
         for l in fresh.iter().filter(|l| !l.directory.is_empty()) {
@@ -769,7 +732,7 @@ impl State {
                 continue;
             }
             let checkouts = &self.settings.checkouts;
-            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && !a.is_master() && std::path::Path::new(&a.directory) != std::path::Path::new(&l.directory)) {
+            if let Some(a) = self.agents.sessions.iter_mut().find(|a| a.id == l.id && std::path::Path::new(&a.directory) != std::path::Path::new(&l.directory)) {
                 let (checkout, worktree) = placed(&l.directory, checkouts);
                 a.directory = l.directory.clone();
                 a.checkout = checkout;
@@ -783,7 +746,6 @@ impl State {
         }
         any
     }
-
 }
 
 /// The checkout a session in `dir` is recorded under, and whether `dir` is a worktree: No checkout
@@ -802,8 +764,7 @@ impl State {
         if !self.settings.opencode {
             return all;
         }
-        // The master has its circle instead.
-        for a in self.agents.sessions.iter().filter(|a| !a.is_master()) {
+        for a in &self.agents.sessions {
             let Some(l) = self.agents.live.get(&a.id) else { continue };
             let at = if l.updated > 0 { l.updated / 1000 } else { a.created_at };
             all.push(Session {
@@ -822,10 +783,6 @@ impl State {
     }
 
     pub(crate) fn stop_agent(&mut self, session: String) {
-        // Stopping the master's run stops its voice too.
-        if self.is_master(&session) {
-            self.voice_stop();
-        }
         self.live(LiveCommand::Stop(session));
     }
 

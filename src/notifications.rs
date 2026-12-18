@@ -42,15 +42,7 @@ pub fn event(s: &mut State, ty: &str, data: &Value, session: &str, root: &str, r
     if session != root {
         s.agents.live.notices.roots.insert(session.to_owned(), root.to_owned());
     }
-    if quiet(s, ty, root) {
-        return;
-    }
     notifications::notify_event(s, ty, data, session, running_child, &mut |want| want);
-}
-
-/// The master runs on every digest: only what it asks of me posts, not its runs ending.
-fn quiet(s: &State, ty: &str, root: &str) -> bool {
-    ty.starts_with("session.execution.") && s.is_master(root)
 }
 
 /// A request was answered or cancelled, here or elsewhere: its notification goes.
@@ -127,18 +119,6 @@ mod tests {
         event(&mut s, "permission.asked", &data, "ses_child", &root, false);
         assert_eq!(s.root_session_id("ses_child"), root);
         assert!(s.is_tab_open(&root));
-    }
-
-    #[test]
-    fn the_masters_runs_ending_are_quiet_but_its_requests_arent() {
-        let mut s = crate::tests::agent_state();
-        let master = crate::model::AgentSession { id: "ses_m".into(), title: "Master".into(), role: crate::model::Role::Master, sent: true, ..Default::default() };
-        s.agents.sessions.push(master);
-        assert!(quiet(&s, "session.execution.succeeded", "ses_m"), "it runs on every digest");
-        assert!(quiet(&s, "session.execution.failed", "ses_m"));
-        assert!(!quiet(&s, "permission.asked", "ses_m"));
-        let root = s.agents.sessions[0].id.clone();
-        assert!(!quiet(&s, "session.execution.succeeded", &root));
     }
 
     #[test]

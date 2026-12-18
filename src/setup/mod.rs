@@ -46,7 +46,6 @@ pub enum SettingsPage {
     OpenCode,
     Checkouts,
     Models,
-    Master,
     Usage,
     Updates,
 }
@@ -55,7 +54,7 @@ pub enum SettingsPage {
 const GROUPS: [(&str, &[SettingsPage]); 4] = [
     ("General", &[SettingsPage::Appearance, SettingsPage::Board, SettingsPage::Chat, SettingsPage::Notifications]),
     ("Connections", &[SettingsPage::Jira, SettingsPage::GitHub, SettingsPage::Calendar, SettingsPage::OpenCode]),
-    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Master, SettingsPage::Usage]),
+    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Usage]),
     ("Junction", &[SettingsPage::Updates]),
 ];
 
@@ -76,7 +75,6 @@ impl SettingsPage {
             SettingsPage::OpenCode => "OpenCode",
             SettingsPage::Checkouts => "Checkouts",
             SettingsPage::Models => "Models",
-            SettingsPage::Master => "Master",
             SettingsPage::Usage => "Usage limits",
             SettingsPage::Updates => "Updates",
         }
@@ -95,7 +93,6 @@ impl SettingsPage {
             SettingsPage::OpenCode => "opencode",
             SettingsPage::Checkouts => "checkouts",
             SettingsPage::Models => "models",
-            SettingsPage::Master => "master",
             SettingsPage::Usage => "usage",
             SettingsPage::Updates => "updates",
         }
@@ -114,7 +111,6 @@ impl SettingsPage {
             SettingsPage::OpenCode => "service cli install update version start serve",
             SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
             SettingsPage::Models => "providers start agent picker show hide",
-            SettingsPage::Master => "session model compaction threshold digest voice speak talk caramel hex microphone mic input tone volume",
             SettingsPage::Usage => "claude code codex plan limits",
             SettingsPage::Updates => "version build master restart repository check",
         }
@@ -287,11 +283,8 @@ impl State {
     fn show_settings_page(&mut self, page: SettingsPage) {
         self.form.page = page;
         self.form.open = None;
-        if matches!(page, SettingsPage::Models | SettingsPage::Master) && self.settings.opencode {
+        if page == SettingsPage::Models && self.settings.opencode {
             self.send(Command::ListModels);
-        }
-        if page == SettingsPage::Master {
-            self.refresh_voice_setup();
         }
         if page == SettingsPage::Checkouts {
             self.form.confirm_purge = false;
@@ -377,7 +370,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .color(c.text_muted)
                 .wrap(),
         );
-    // Setup is for what Junction needs: the master, models and updates can wait for Settings.
+    // Setup is for what Junction needs: models and updates can wait for Settings.
     let panel = col()
         .key(PANEL)
         .w_full()
@@ -521,7 +514,6 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::OpenCode => vec![opencode_section(s, k)],
         SettingsPage::Checkouts => vec![checkouts_section(s, k), session_folders_section(s, k, layer)],
         SettingsPage::Models => models_sections(s, k),
-        SettingsPage::Master => vec![crate::master::settings_section(s, k, layer), crate::voice::settings::section(s, k, layer)],
         SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
         SettingsPage::Updates => vec![crate::update::settings_section(s, k)],
     }
@@ -597,14 +589,13 @@ mod tests {
     #[test]
     fn search_finds_pages_by_what_is_on_them() {
         let hits = |q: &str| SettingsPage::all().filter(|p| p.matches(q)).collect::<Vec<_>>();
-        assert_eq!(hits("").len(), 13, "no query lists every page");
+        assert_eq!(hits("").len(), 12, "no query lists every page");
         assert_eq!(hits("accent"), [SettingsPage::Appearance]);
-        assert_eq!(hits("volume"), [SettingsPage::Notifications, SettingsPage::Master], "sounds' and the voice's");
-        assert_eq!(hits("microphone"), [SettingsPage::Master]);
+        assert_eq!(hits("volume"), [SettingsPage::Notifications]);
         assert_eq!(hits("usage"), [SettingsPage::Usage]);
         assert!(hits("zzz").is_empty());
         // The picked page stays while it matches; else the first match shows.
-        assert_eq!(shown_page(SettingsPage::Master, "model"), Some(SettingsPage::Master));
+        assert_eq!(shown_page(SettingsPage::Models, "model"), Some(SettingsPage::Models));
         assert_eq!(shown_page(SettingsPage::Jira, "model"), Some(SettingsPage::Models));
         assert_eq!(shown_page(SettingsPage::Jira, "zzz"), None);
     }

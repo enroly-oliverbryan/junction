@@ -342,8 +342,7 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
         .child(el().grow(1.0))
         .on_press(|s: &mut State| s.update_settings(|st| st.sessions_open = !st.sessions_open));
     let (linked, standalone) = if folded { (&[][..], &[][..]) } else { (linked, standalone) };
-    // The master's circle stays in the header, folded or not.
-    let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle)).children(crate::master::circle(s, k));
+    let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle));
     if s.settings.opencode {
         head = head.child(
             IconButton::new(&glyphs::PLUS)

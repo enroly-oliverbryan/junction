@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::master::signals::{self, Change, Snapshot};
 use crate::model::{AgentSession, CalEvent, PullRequest, Ticket};
 use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
@@ -109,14 +108,6 @@ pub enum Command {
     ReadAttachment(std::path::PathBuf, crate::chat::AttachTo),
     /// Check for, build or install an update of Junction (answered with `Event::Update`).
     Update(self_update::Job),
-    /// Write the master's folder (`master::folder`) and, when `create`, create and record the
-    /// master session on `model` unless one is recorded (answered with `Event::AgentSessions`,
-    /// or `Event::MasterFailed`).
-    EnsureMaster { create: bool, model: Option<crate::settings::ModelChoice> },
-    /// Start the master fresh: a new master session in its folder on `model`, recorded as the
-    /// master, with `old` archived (answered with `Event::AgentSessions`, or
-    /// `Event::MasterFailed`).
-    FreshMaster { old: String, model: Option<crate::settings::ModelChoice> },
     /// Read what the folders of sessions without a checkout hold (answered with
     /// `Event::SessionFolders`).
     ReadSessionFolders,
@@ -156,10 +147,6 @@ pub enum Event {
     Tickets { tickets: Vec<Ticket>, at: i64 },
     Prs { prs: Vec<PullRequest>, at: i64 },
     Events { events: Vec<CalEvent>, at: i64 },
-    /// A sync round finished, with what it changed on the board (maybe nothing), for the
-    /// master; `away`: the first round since launch, so the changes happened while Junction was
-    /// closed. Sent after every round: the session events collected meanwhile go out then too.
-    Round { changes: Vec<Change>, away: bool },
     Failed(Source, String),
     /// No stored session for this source.
     NeedsSignIn(Source),
@@ -186,8 +173,6 @@ pub enum Event {
     /// Starting, connecting, forking or disconnecting on this ticket failed: what didn't, and why
     /// (a toast).
     AgentFailed { ticket_key: String, what: &'static str, error: String },
-    /// Creating the master session failed.
-    MasterFailed(String),
     Models(Box<Result<opencode::Models, String>>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
@@ -226,8 +211,7 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            let baseline = Snapshot { prs: store.prs().unwrap_or_default(), tickets: store.tickets().unwrap_or_default() };
-            let involved = involved_keys(&baseline.prs);
+            let involved = involved_keys(&store.prs().unwrap_or_default());
             let (done_tx, done_rx) = unbounded_channel();
             let worker = Worker {
                 store,
@@ -247,11 +231,6 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 service_tried: None,
                 round: None,
                 round_again: false,
-                feedback_sending: Arc::new(AtomicBool::new(false)),
-                baseline,
-                first_round: true,
-                rebaseline_next: false,
-                rebaseline_this: false,
             };
             rt.block_on(worker.run(cmd_rx, done_rx));
         })
@@ -335,9 +314,7 @@ enum Outcome<T> {
 
 /// A source task's result, for the worker to apply.
 enum Done {
-    /// `feedback`: the review feedback on my open pull requests, when it was read
-    /// (`GitHub::feedback`, with the master on): the pull requests read in full and their items.
-    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>>, feedback: Option<crate::master::feedback::Read> },
+    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>> },
     Jira { client: Option<Jira>, generation: u64, outcome: Outcome<Vec<Ticket>> },
     Calendar { client: Option<Calendar>, generation: u64, outcome: Outcome<Vec<CalEvent>> },
     /// What the OpenCode probe found, and whether to start the service if it's down.
@@ -370,17 +347,6 @@ struct Worker {
     round: Option<Round>,
     /// A round was asked for while one was under way: it's the next one.
     round_again: bool,
-    /// Review feedback is being sent (`round_finished`).
-    feedback_sending: Arc<AtomicBool>,
-    /// The board as the last round left it (at launch, as the store kept it), to tell what the
-    /// next round changed (`Event::Round`).
-    baseline: Snapshot,
-    /// No round has finished since launch: its changes happened while Junction was closed.
-    first_round: bool,
-    /// What the board covers changed (project, account, site): the next round to start takes
-    /// its board as the baseline without reporting changes, and the round under way does too.
-    rebaseline_next: bool,
-    rebaseline_this: bool,
 }
 
 /// Which source a sync round waits on: GitHub's pull requests first, then Jira's tickets.
@@ -491,8 +457,6 @@ impl Worker {
                     Some(Command::MoveAgent { session, directory, checkout, worktree }) => self.agent_thread(move |store, emit| move_agent(store, emit, &session, &directory, &checkout, worktree)),
                     Some(Command::RecordFork(session)) => self.agent_thread(move |store, emit| record_fork(store, emit, &session)),
                     Some(Command::ConnectAgent(req)) => self.agent_thread(move |store, emit| connect_agent(store, emit, &req)),
-                    Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
-                    Some(Command::FreshMaster { old, model }) => self.agent_thread(move |store, emit| fresh_master(store, emit, &old, model)),
                     Some(Command::ReadSessionFolders) => {
                         let emit = self.emit.clone();
                         tokio::task::spawn_blocking(move || emit.send(Event::SessionFolders(session_folders::usage())));
@@ -548,8 +512,6 @@ impl Worker {
                         }
                         if jira_changed {
                             self.jira.generation += 1;
-                            self.rebaseline_next = true;
-                            self.rebaseline_this |= self.round.is_some();
                             self.start_round();
                             round_tick.reset();
                         }
@@ -593,7 +555,6 @@ impl Worker {
             return;
         }
         self.round = Some(Round::GitHub);
-        self.rebaseline_this |= std::mem::take(&mut self.rebaseline_next);
         if !self.sync_github() {
             self.round_step();
         }
@@ -608,7 +569,6 @@ impl Worker {
             }
             Some(Round::Jira) => {
                 self.round = None;
-                self.round_finished();
                 if std::mem::take(&mut self.round_again) {
                     self.start_round();
                 }
@@ -617,60 +577,15 @@ impl Worker {
         }
     }
 
-    /// A round is over: what it changed since the last goes to the UI (nothing, too: the UI
-    /// sends the master what sessions did meanwhile), and its board is the next baseline. A
-    /// source that failed left the store as it was, so it changes nothing.
-    fn round_finished(&mut self) {
-        let after = match (self.store.prs(), self.store.tickets()) {
-            (Ok(prs), Ok(tickets)) => Snapshot { prs, tickets },
-            (Err(e), _) | (_, Err(e)) => {
-                crate::log::error(format_args!("reading the board after a sync: {e}"));
-                return self.send(Event::Round { changes: Vec::new(), away: false });
-            }
-        };
-        let away = std::mem::replace(&mut self.first_round, false);
-        let mut changes = if std::mem::take(&mut self.rebaseline_this) { Vec::new() } else { signals::diff(&self.baseline, &after) };
-        self.baseline = after;
-        // New review feedback goes to its sessions first, on a thread (git and OpenCode block),
-        // and the round's event says where it went. One send at a time: a round ending meanwhile
-        // leaves its feedback for the next.
-        if !self.feedback_on() || self.feedback_sending.swap(true, Ordering::AcqRel) {
-            return self.send(Event::Round { changes, away });
-        }
-        let sending = self.feedback_sending.clone();
-        self.agent_thread(move |store, emit| {
-            match store {
-                Ok(store) => changes.extend(crate::master::feedback::deliver(&store, &opencode::server(&opencode::endpoint().0))),
-                Err(e) => crate::log::error(format_args!("sending PR feedback: {e}")),
-            }
-            sending.store(false, Ordering::Release);
-            emit(Event::Round { changes, away });
-        });
-    }
-
-    /// Review feedback is read and sent while the master is on.
-    fn feedback_on(&self) -> bool {
-        self.settings.master && self.settings.opencode
-    }
-
     /// Applies a source task's result: the store and the UI hear of it here, and a run asked
     /// for meanwhile (or made stale by a settings change) starts.
     fn finished(&mut self, d: Done) {
         match d {
-            Done::GitHub { client, generation, outcome, feedback } => {
+            Done::GitHub { client, generation, outcome } => {
                 let (current, again) = self.github.finish(client, generation);
                 if current {
                     if let Outcome::Fetched(prs) = &outcome {
                         self.involved = involved_keys(prs);
-                        let recorded = match feedback {
-                            Some(read) if self.feedback_on() => self.store.record_feedback(&read, chrono::Utc::now().timestamp()),
-                            Some(_) => Ok(()),
-                            None if self.feedback_on() => Ok(()),
-                            None => self.store.forget_feedback(),
-                        };
-                        if let Err(e) = recorded {
-                            crate::log::error(format_args!("recording PR feedback: {e}"));
-                        }
                     }
                     self.apply(Source::GitHub, outcome, |store, prs, at| store.replace_prs(prs, at), |prs, at| Event::Prs { prs, at });
                 }
@@ -753,7 +668,6 @@ impl Worker {
     fn sync_github(&mut self) -> bool {
         let Some(account) = self.settings.github_account.clone() else { return false };
         let project = self.settings.jira_project.clone();
-        let feedback = self.feedback_on();
         let Some((client, generation)) = self.github.start() else { return true };
         // What a search that fails keeps (`GitHub::pull_requests`).
         let last = self.store.prs().unwrap_or_default();
@@ -769,18 +683,15 @@ impl Worker {
                     .await
                     .unwrap_or_else(|e| Err(format!("GitHub: {e}"))),
             };
-            let (client, outcome, feedback) = match client {
+            let (client, outcome) = match client {
                 Ok(g) => match g.pull_requests(&last).await {
-                    Ok(prs) => {
-                        let read = if feedback { Some(g.feedback(&prs).await) } else { None };
-                        (Some(g), Outcome::Fetched(prs), read)
-                    }
+                    Ok(prs) => (Some(g), Outcome::Fetched(prs)),
                     // Fetch a fresh token next time (it may have been rotated by `gh auth refresh`).
-                    Err(e) => (None, Outcome::Failed(e.to_string()), None),
+                    Err(e) => (None, Outcome::Failed(e.to_string())),
                 },
-                Err(e) => (None, Outcome::Failed(e), None),
+                Err(e) => (None, Outcome::Failed(e)),
             };
-            let _ = done.send(Done::GitHub { client, generation, outcome, feedback });
+            let _ = done.send(Done::GitHub { client, generation, outcome });
         });
         true
     }
@@ -1006,8 +917,7 @@ fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode
 
 /// Creates the session, records it and sends its first prompt, calling `recorded` once it's
 /// recorded and again once the prompt's outcome is: the recorded session, and whether its first
-/// prompt went. Err when there's no recorded session. Blocking (a worktree takes minutes). The
-/// worker's Start agent and the master's `start_session` (`master_tool`) both start this way.
+/// prompt went. Err when there's no recorded session. Blocking (a worktree takes minutes).
 pub(crate) fn start_recorded(store: &Store, req: &opencode::StartRequest, recorded: &dyn Fn(&Store)) -> Result<(AgentSession, Result<(), String>), String> {
     let created = opencode::create(req, chrono::Utc::now().timestamp())?;
     if let Err(e) = store.add_agent_session(&created.session, &created.prompt) {
@@ -1054,7 +964,7 @@ fn purge_session_folders(store: Result<Store, String>, emit: &dyn Fn(Event), kee
     let mut recorded = Vec::new();
     match store {
         Ok(store) => {
-            let gone: Vec<AgentSession> = store.agent_sessions().unwrap_or_default().into_iter().filter(|a| !a.is_master() && purged.removed.contains(&a.directory)).collect();
+            let gone: Vec<AgentSession> = store.agent_sessions().unwrap_or_default().into_iter().filter(|a| purged.removed.contains(&a.directory)).collect();
             for a in gone {
                 if let Err(e) = store.delete_agent_session(&a.id) {
                     purged.errors.push(format!("forgetting {}: {e}", a.id));
@@ -1199,65 +1109,6 @@ fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &openc
         return failed(format!("recording it: {e}"));
     }
     emit_sessions(&store, emit);
-}
-
-/// Writes the master's folder; with `create`, creates the master session there and records it,
-/// unless another start recorded one meanwhile. It has no first prompt: digests are its prompts.
-fn ensure_master(store: Result<Store, String>, emit: &dyn Fn(Event), create: bool, model: Option<crate::settings::ModelChoice>) {
-    if !create {
-        let dir = crate::master::folder::dir();
-        if let Err(e) = crate::master::folder::ensure(&dir) {
-            crate::log::error(format_args!("writing {}: {e}", dir.display()));
-        }
-        return;
-    }
-    let store = match store {
-        Ok(s) => s,
-        Err(e) => return emit(Event::MasterFailed(e)),
-    };
-    if store.agent_sessions().is_ok_and(|all| all.iter().any(|a| a.role == crate::model::Role::Master)) {
-        return emit_sessions(&store, emit);
-    }
-    let recorded = crate::master::folder::create(model.as_ref(), chrono::Utc::now().timestamp(), |s| record_sent(&store, s).map_err(|e| e.to_string()));
-    match recorded {
-        Ok(_) => emit_sessions(&store, emit),
-        Err(e) => emit(Event::MasterFailed(e)),
-    }
-}
-
-/// Starts the master fresh (`master::reset`): a new session in its folder, as `ensure_master`
-/// creates one, recorded as the master with `old` archived. Only while `old` is the recorded
-/// master; another start that replaced it meanwhile is reported as it is.
-fn fresh_master(store: Result<Store, String>, emit: &dyn Fn(Event), old: &str, model: Option<crate::settings::ModelChoice>) {
-    use crate::model::Role;
-    let store = match store {
-        Ok(s) => s,
-        Err(e) => return emit(Event::MasterFailed(e)),
-    };
-    let current = match store.agent_sessions() {
-        Ok(all) => all.into_iter().find(|a| a.role == Role::Master).map(|a| a.id),
-        Err(e) => return emit(Event::MasterFailed(format!("reading the sessions: {e}"))),
-    };
-    match current {
-        Some(id) if id == old => {}
-        Some(_) => return emit_sessions(&store, emit),
-        None => return emit(Event::MasterFailed("no master is recorded to start fresh".into())),
-    }
-    // The old one is archived first, so there's never two masters; put back if recording fails.
-    let record = |s: &AgentSession| -> Result<(), String> {
-        store.set_agent_role(old, Role::MasterArchived).map_err(|e| format!("archiving {old}: {e}"))?;
-        record_sent(&store, s).map_err(|e| {
-            let _ = store.delete_agent_session(&s.id);
-            if let Err(back) = store.set_agent_role(old, Role::Master) {
-                crate::log::error(format_args!("putting back master {old}: {back}"));
-            }
-            e.to_string()
-        })
-    };
-    match crate::master::folder::create(model.as_ref(), chrono::Utc::now().timestamp(), record) {
-        Ok(_) => emit_sessions(&store, emit),
-        Err(e) => emit(Event::MasterFailed(format!("starting it fresh: {e}"))),
-    }
 }
 
 /// Records a session whose prompts don't come from Junction.

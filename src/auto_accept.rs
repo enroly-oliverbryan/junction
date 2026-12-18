@@ -1,7 +1,7 @@
 //! Auto-accept permissions, as OpenCode Desktop has it (`opencode-feature-timeline-extras`'
 //! `auto_accept`, with `State` as its host): while it's on for a session, each permission it asks
 //! for is answered "once" the moment Junction hears of it, waiting ones included, with no card,
-//! sound, notification or digest entry. Questions, and permissions the server marks required,
+//! sound or notification. Questions, and permissions the server marks required,
 //! still wait for me. On or off by default (Settings › Chat), and per checkout: ⇧⌘A, or the
 //! composer's Auto-accept pill, sets it for the focused session's checkout (Desktop's project).
 //! The pill shows while the focused session auto-accepts.

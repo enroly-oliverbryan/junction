@@ -211,19 +211,17 @@ impl State {
         let id = opencode_kit::client::message_id();
         self.agents.commits.told.insert(id.clone());
         let metadata = serde_json::json!({ "source": "junction", "kind": kind });
-        self.live(crate::sources::opencode_live::LiveCommand::Synthetic { session: session.to_owned(), id, text, description, metadata, resume: false, timeline: None });
+        self.live(crate::sources::opencode_live::LiveCommand::Synthetic { session: session.to_owned(), id, text, description, metadata, resume: false });
     }
 
-    /// A `tell_agent` note's outcome: whether `id` was one. A failed one is logged; the agent
-    /// still has `session_context` and `retract_suggestion` to find out.
-    pub(crate) fn told(&mut self, id: &str, result: &Result<(), String>) -> bool {
-        if !self.agents.commits.told.remove(id) {
-            return false;
-        }
-        if let Err(e) = result {
+    /// A `tell_agent` note's outcome. A failed one is logged; the agent still has
+    /// `session_context` and `retract_suggestion` to find out.
+    pub(crate) fn told(&mut self, id: &str, result: &Result<(), String>) {
+        if self.agents.commits.told.remove(id)
+            && let Err(e) = result
+        {
             crate::log::error(format_args!("telling an agent about its suggestion ({id}): {e}"));
         }
-        true
     }
 
     pub fn dismiss_commit(&mut self, id: i64) {
@@ -786,10 +784,8 @@ mod tests {
         assert_eq!((session.as_str(), metadata["kind"].as_str(), resume), ("ses_2", Some("committed"), false));
         assert_eq!(description, "Committed 1a2b3c4: Hide archived tags (edited)");
         assert!(text.contains(&format!("suggestion {id} as 1a2b3c4 on `LUM-268`")) && text.contains("Hide archived tags (edited)"), "{text}");
-        let unread = s.master.unread;
         s.got_live(LiveEvent::SyntheticSent { id: msg, result: Ok(()) });
         assert!(s.agents.commits.told.is_empty());
-        assert_eq!(s.master.unread, unread, "not the master's digest");
     }
 
     #[test]
