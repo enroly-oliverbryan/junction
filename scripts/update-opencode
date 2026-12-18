@@ -10,11 +10,11 @@ and the Rune they build against, which Junction must build against too (one Rune
 
 It points every opencode and Rune pin in Cargo.toml at the new pair, rebuilds the
 `[patch.crates-io]` list from Rune's own at that rev (none since Rune `4bf84a6`, which drops the section), updates the
-short revs AGENTS.md and OPENCODE.md quote, moves Cargo.lock to them, installs the rune CLI at
+short revs AGENTS.md and docs/OPENCODE.md quote, moves Cargo.lock to them, installs the rune CLI at
 the new Rune rev (whenever it's at another, even with the pins already current), then runs
 `rune check` and `cargo test` and renders the chat scenes to target/opencode-update/ to
 compare. A failure leaves the change in place
-to fix; `git checkout Cargo.toml Cargo.lock AGENTS.md OPENCODE.md` undoes it.
+to fix; `git checkout Cargo.toml Cargo.lock AGENTS.md docs/OPENCODE.md` undoes it.
 """
 
 import argparse
@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CARGO = ROOT / "Cargo.toml"
-DOCS = [ROOT / "AGENTS.md", ROOT / "OPENCODE.md"]
+DOCS = [ROOT / "AGENTS.md", ROOT / "docs" / "OPENCODE.md"]
 RUNE_URL = "https://github.com/anomalyco/rune"
 OC_URL = "https://github.com/anomalyco/opencode"
 # The Rust workspace inside the opencode repo, where the desktop crates are.
@@ -186,7 +186,7 @@ def main():
         d2 = d.replace(f"`{old_rune[:7]}`", f"`{new_rune[:7]}`").replace(f"`{old_oc[:7]}`", f"`{new_oc[:7]}`")
         if d2 != d:
             doc.write_text(d2)
-    print("Updated Cargo.toml, AGENTS.md and OPENCODE.md.")
+    print("Updated Cargo.toml, AGENTS.md and docs/OPENCODE.md.")
 
     install_cli(new_rune)
 

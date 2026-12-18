@@ -62,9 +62,9 @@ Layout:
 - `scripts/snap` - renders scenes to PNGs (`target/snap/<scene>.png` by default), checking the names against `scenes::ALL`; `--all`, `--list`
 - `scripts/create-signing-identity` - makes the self-signed "Junction Dev" code-signing identity in the login keychain, once per Mac (asks for the password to trust it)
 - `docs/screenshots/` - the README's screenshots, rendered from the headless scenes (the README's Screenshots section has the command). Scene fixtures are a made-up "Lumen" product (`LUM-` keys, `lumen-labs/lumen`, Sam Rivera), not Enroly data, so screenshots can be shared; keep new fixtures that way
-- `todo.md` - known gaps and next steps
+- `docs/` - plans and notes: `todo.md` (known gaps and next steps), `MASTER.md` and `AUTOMATIONS.md` (the Master agent and automations, planned), `NONO.md` (sandboxing sessions with nono, a sketch), `OPENCODE.md`
 
-Slack was planned and dropped; see the end of `PLAN.md`. T3 Code sessions were read from T3's state database until OpenCode replaced them (`OPENCODE.md`).
+Slack was planned and dropped; see the end of `PLAN.md`. T3 Code sessions were read from T3's state database until OpenCode replaced them (`docs/OPENCODE.md`).
 
 Junction is for Enroly colleagues: Enroly values (the Atlassian site match, the `ENROLY` project, its workflow statuses, cas-shield feature envs) are defaults, and anything account-specific is a setting. Don't hardcode a new per-user value; add it to `Settings`.
 
