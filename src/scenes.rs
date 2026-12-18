@@ -93,6 +93,7 @@ pub const ALL: &[Scene] = &[
     ("agent-pr-open", scene_agent_pr_open),
     ("agent-pr-update", scene_agent_pr_update),
     ("agent-todos", scene_agent_todos),
+    ("agent-queued", scene_agent_queued),
     ("agent-todos-paused", scene_agent_todos_paused),
     ("agent-find", scene_agent_find),
     ("agent-reverted", scene_agent_reverted),
@@ -937,7 +938,7 @@ pub(crate) fn scene_agent_live(s: &mut State) {
         a.set_tokens(Some(opencode_kit::model::Tokens { input: 1_204, cache_read: 58_880, output: 1_310, ..Default::default() }));
         a.model = s.agents.live.sessions[0].model.clone().map(opencode_kit::model::intern_model);
     }
-    s.agents.live.transcript = Some(t);
+    s.agents.live.set_transcript(Some(t));
 }
 
 /// The agent running with nothing pending: the chat shows its composer.
@@ -976,7 +977,7 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
         let metadata = serde_json::json!({"sessionID": child, "status": if status == ToolStatus::Completed { "completed" } else { "running" }});
         tool_part(id, "task", status, serde_json::json!({"description": about, "subagent_type": agent, "prompt": about}), metadata)
     };
-    let t = s.agents.live.transcript.as_mut().expect("the chat's transcript");
+    let t = s.agents.live.transcript_mut().expect("the chat's transcript");
     if let Some(Message::Assistant(a)) = t.messages.get_mut(1) {
         pop_part(a);
         a.parts.push(Part::Text { text: "Two things to check before changing the query: who else calls it, and how archiving is tested.".into() });
@@ -1019,7 +1020,7 @@ pub(crate) fn scene_agent_subagent(s: &mut State) {
     scene_agent_subagents(s);
     crate::subagents::show(s, "ses_c1");
     let tool = titled_tool;
-    s.agents.live.transcript = Some(sources::opencode_live::transcript(
+    s.agents.live.set_transcript(Some(sources::opencode_live::transcript(
         "ses_c1",
         vec![
             Message::User { id: "msg_c1".into(), text: "Find every caller of TagService.list and say which pass includeArchived.".into() },
@@ -1035,7 +1036,7 @@ pub(crate) fn scene_agent_subagent(s: &mut State) {
                 ..Assistant::default()
             }),
         ],
-    ));
+    )));
 }
 
 /// The agent's run finished with three suggested commits: one as suggested, one whose files
@@ -1076,7 +1077,7 @@ pub(crate) fn scene_agent_commits(s: &mut State) {
         serde_json::json!({"toolCalls": calls}),
     );
     let summary = opencode_kit::model::Part::Text { text: "The change is in. I've suggested it as three commits for you to review.".into() };
-    if let Some(t) = &mut s.agents.live.transcript {
+    if let Some(t) = s.agents.live.transcript_mut() {
         t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
     use sources::git::Freshness;
@@ -1165,7 +1166,7 @@ pub(crate) fn scene_agent_pr(s: &mut State) {
         serde_json::json!({"toolCalls": [call]}),
     );
     let summary = opencode_kit::model::Part::Text { text: "Both commits are in. I've suggested the pull request for you to open.".into() };
-    if let Some(t) = &mut s.agents.live.transcript {
+    if let Some(t) = s.agents.live.transcript_mut() {
         t.messages.push(opencode_kit::model::Message::Assistant(opencode_kit::model::Assistant { id: "msg_3".into(), parts: vec![execute, summary].into(), ..Default::default() }));
     }
 }
@@ -1223,7 +1224,7 @@ pub(crate) fn scene_agent_todos(s: &mut State) {
         {"content": "Check the catalog page still lists them", "status": "pending"},
         {"content": "Open a pull request", "status": "pending"},
     ]});
-    if let Some(t) = s.agents.live.transcript.as_mut()
+    if let Some(t) = s.agents.live.transcript_mut()
         && let Some(Message::Assistant(a)) = t.messages.last_mut()
     {
         let mut parts = a.parts.to_vec();
@@ -1232,6 +1233,21 @@ pub(crate) fn scene_agent_todos(s: &mut State) {
     }
     s.agents.live.transcript_version += 1;
     s.agents.live.todo_open = true;
+}
+
+/// Prompts sent while the agent runs (`queue.rs`): two queued with ⌘Enter in the strip over the
+/// composer, and one steered from another app, Pending at the timeline's end until delivered.
+pub(crate) fn scene_agent_queued(s: &mut State) {
+    use opencode_kit::model::{Delivery, InboxItem};
+    scene_agent_chat(s);
+    s.agents.live.composer = rune::TextEdit::new("");
+    s.agents.live.paths.clear();
+    let item = |id: &str, text: &str, delivery| InboxItem { id: id.into(), text: text.into(), delivery, files: Vec::new() };
+    let inbox = s.agents.live.queue.inboxes.entry("ses_2".into()).or_default();
+    inbox.upsert(item("msg_q1", "Then run the catalog page's tests too, archived tags must still list there.", Delivery::Queue));
+    inbox.upsert(item("msg_q2", "Open a draft pull request once they pass.", Delivery::Queue));
+    inbox.upsert(item("msg_q3", "Keep the menu's query change small, no new helper.", Delivery::Steer));
+    s.agents.live.transcript_version += 1;
 }
 
 /// The plan's pill while the agent has stopped mid-plan to ask me something: it stays.
@@ -1253,7 +1269,7 @@ pub(crate) fn scene_agent_two_prompts(s: &mut State) {
     l.idle = Some(view::FIXTURE_NOW * 1000);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
-    if let Some(t) = s.agents.live.transcript.as_mut() {
+    if let Some(t) = s.agents.live.transcript_mut() {
         if let Some(Message::Assistant(a)) = t.messages.last_mut() {
             pop_part(a);
             a.completed = Some(view::FIXTURE_NOW * 1000).into();
@@ -1281,7 +1297,7 @@ pub(crate) fn scene_agent_media(s: &mut State) {
     if !clip.exists() {
         let _ = std::fs::write(&clip, b"");
     }
-    let t = s.agents.live.transcript.as_mut().expect("the chat's transcript");
+    let t = s.agents.live.transcript_mut().expect("the chat's transcript");
     if let Some(Message::Assistant(a)) = t.messages.last_mut() {
         let text = format!("Done: the menu's query filters archived tags. I recorded the menu with an archived tag in the list:\n\n`{}`", clip.display());
         a.parts = vec![Part::Text { text: text.into() }].into();

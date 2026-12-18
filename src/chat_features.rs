@@ -304,7 +304,7 @@ mod tests {
 
         s.agents.live.sessions[0].state = SessionState::Idle;
         let done = Compaction { id: "cmp_1".into(), status: CompactionStatus::Completed, manual: true, ..Default::default() };
-        s.agents.live.transcript.as_mut().unwrap().messages.push(Message::Compaction(done));
+        s.agents.live.transcript_mut().unwrap().messages.push(Message::Compaction(done));
         assert_eq!(compact_blocked(&s), Some("Nothing to compact yet"), "no step since the last compaction");
     }
 

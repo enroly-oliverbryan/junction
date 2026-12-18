@@ -93,7 +93,8 @@ pub fn toolbar(s: &State, p: &Pal) -> Vec<El> {
         items.extend(session_view::pickers::view::triggers(s, p));
     }
     items.extend(crate::auto_accept::pill(s, p));
-    items.push(rune::spacer().key("room").h(28.0).min_w(0.0));
+    // "Queue ⌘⏎" while the session runs (`queue.rs`).
+    items.push(rune::spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(crate::queue::hint(s, p)));
     items.extend(crate::chat_features::context_indicator(s, p));
     items
 }
@@ -181,10 +182,10 @@ mod tests {
         let mut s = state();
         assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 61_394, limit: Some(400_000) }));
         assert_eq!(context_usage(&s).and_then(|u| u.percent()), Some(15));
-        let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) else { panic!() };
+        let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript_mut().unwrap().messages.get_mut(1) else { panic!() };
         a.model = Some(opencode_kit::model::intern_model(ModelRef { provider: "elsewhere".into(), id: "unknown".into(), variant: String::new() }));
         assert_eq!(context_usage(&s).map(|u| (u.limit, u.percent())), Some((None, None)), "a model the catalog doesn't know has no window");
-        if let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript.as_mut().unwrap().messages.get_mut(1) {
+        if let Some(opencode_kit::model::Message::Assistant(a)) = s.agents.live.transcript_mut().unwrap().messages.get_mut(1) {
             a.set_tokens(None);
         }
         assert_eq!(context_usage(&s), Some(ContextUsage { tokens: 0, limit: Some(400_000) }), "none yet: the session's model's window, empty");

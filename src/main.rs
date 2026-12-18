@@ -22,6 +22,7 @@ mod notifications;
 mod pickers;
 mod pr_suggest;
 mod pr_watch;
+mod queue;
 mod quotes;
 mod reactions;
 mod review;
@@ -701,7 +702,7 @@ mod tests {
     }
 
     fn prompts(s: &State) -> Vec<String> {
-        let t = s.agents.live.transcript.as_ref().expect("a transcript");
+        let t = s.agents.live.transcript().expect("a transcript");
         let shown = t.visible_len(history::session_revert(s, "ses_2"));
         t.messages[..shown].iter().filter_map(|m| match m {
             opencode_kit::model::Message::User { text, .. } => Some(text.to_string()),
@@ -731,7 +732,7 @@ mod tests {
         scene_agent_reverted(&mut s);
         session_view::composer::ComposerHost::composer_send(&mut s, &mut rune::Tx::default());
         assert_eq!(history::session_revert(&s, "ses_2"), None);
-        let ids: Vec<&str> = s.agents.live.transcript.as_ref().unwrap().messages.iter().map(|m| m.id()).collect();
+        let ids: Vec<&str> = s.agents.live.transcript().unwrap().messages.iter().map(|m| m.id()).collect();
         assert_eq!(ids.len(), 3, "{ids:?}");
         assert_eq!(&ids[..2], ["msg_1", "msg_2"], "the reverted prompt and its answer are gone");
         assert_eq!(prompts(&s).last().map(String::as_str), Some("Filter in the menu's query, and add a test for archived tags."));

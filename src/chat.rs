@@ -121,6 +121,13 @@ impl TimelineHost for State {
     fn transcript(&self, session: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(session)
     }
+    /// A steered prompt waiting in the inbox shows Pending at the timeline's end (`queue.rs`).
+    fn inbox_for(&self, session: &str) -> Option<&opencode_kit::model::Inbox> {
+        opencode_feature_inbox::queue::inbox_for(self, session)
+    }
+    fn pending_steer_label(&self, item: &opencode_kit::model::InboxItem) -> String {
+        opencode_feature_inbox::queue::pending_label(item)
+    }
     /// The live thread reads the newest page of a transcript; older pages come as the timeline
     /// nears its top (`State::load_older`).
     fn more_above(&self, session: &str) -> bool {
@@ -387,6 +394,10 @@ impl ComposerHost for State {
         if crate::subagents::escape(self, ev, tx) {
             return true;
         }
+        // An open queued prompt's edit, ⌘↑ and ⌘Enter (`queue.rs`).
+        if crate::queue::key(self, ev, tx) {
+            return true;
+        }
         if ev.key == Key::Escape && crate::chat_features::escape(self, tx) {
             return true;
         }
@@ -420,99 +431,14 @@ impl ComposerHost for State {
     /// Attached files go with it: inline ones in the prompt, by-path ones as `Attached file:`
     /// lines the server reads, as OpenCode Desktop sends them. So do the quotes waiting in it:
     /// as lines in the text and as the prompt's comments, which its bubble shows (`quotes.rs`).
+    /// A queued prompt open for an edit goes back as edited instead (`queue.rs`).
     fn composer_send(&mut self, tx: &mut Tx) {
-        // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
-        // as the command and its arguments (`composer.rs`).
-        let (wire, command) = self.menus_wire();
-        self.close_menus(tx);
-        // Junction's own commands (`/compact`) run here and send nothing.
-        if opencode_feature_composer_input::slash::run_slash(self, &wire.text, tx) {
-            return;
+        if !self.confirm_queue_edit(false, tx) {
+            self.send_prompt(None, tx);
         }
-        // A model or effort picked for the session goes with it, switching the session first.
-        let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
-        // A staged revert is committed by the send: the messages it hid go first (`history.rs`).
-        // A command takes no quotes either: they wait for the next prompt.
-        let quotes = if command.is_none() { self.agents.live.quotes.quotes() } else { Vec::new() };
-        let live = &self.agents.live;
-        let empty = wire.text.is_empty() && live.files.is_empty() && live.paths.is_empty() && quotes.is_empty();
-        let sending = live.focused.clone().filter(|_| !empty);
-        let from_revert = sending.is_some_and(|session| crate::history::commit_revert(self, &session));
-        let live = &mut self.agents.live;
-        let text = wire.display.trim().to_owned();
-        let Some(session) = live.focused.clone() else { return };
-        if empty {
-            return;
-        }
-        if command.is_none() {
-            live.quotes.take();
-        }
-        let files = std::mem::take(&mut live.files);
-        // A command takes no path attachments: they wait for the next prompt.
-        let paths = if command.is_none() { std::mem::take(&mut live.paths) } else { Vec::new() };
-        // Its bubble shows now, under the id the server's copy will carry (the live thread
-        // echoes it into its own copy too, so its next snapshot keeps it), with its files.
-        let id = opencode_kit::client::message_id();
-        if !files.is_empty() {
-            opencode_kit::model::set_user_files(&id, files.clone());
-        }
-        if !paths.is_empty() {
-            opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
-        }
-        if !quotes.is_empty() {
-            opencode_kit::quote::set_user_comments(&id, quotes.clone());
-        }
-        opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
-        // A session started with nothing typed gets Junction's briefing with its first prompt.
-        let first = live.transcript.as_ref().is_some_and(|t| t.session == session && t.messages.is_empty());
-        let dir = std::path::PathBuf::from(self.session_directory(&session).unwrap_or_default());
-        let live = &mut self.agents.live;
-        if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
-            t.messages.push(Message::User { id: id.clone(), text: text.as_str().into() });
-            live.transcript_version += 1;
-        }
-        // The suggestion was for the run this reply follows.
-        live.suggestions.remove(&session);
-        // ↑ in the empty composer recalls it.
-        if !live.composer.text.trim().is_empty() {
-            live.menus.prompts.add(session_view::composer::history::Entry::of(&live.composer), false);
-        }
-        live.unsent = Some(crate::agent_live::Unsent {
-            id: id.clone(),
-            text: live.composer.text.clone(),
-            files: files.clone(),
-            paths: paths.clone(),
-            comments: quotes.clone(),
-        });
-        let focused = live.composer.focused;
-        live.composer = TextEdit::new("");
-        live.composer.focused = focused;
-        let briefing = first.then_some(dir);
-        let body = match &command {
-            Some((_, args)) => args.clone(),
-            None => opencode_kit::quote::model_text(&attach::path_lines(&wire.text, &paths), &quotes),
-        };
-        let prompt = Prompt {
-            id: Some(id.clone()),
-            text: body,
-            display_text: Some(text.clone()),
-            files: wire.files.into_iter().chain(attach::inputs(&files)).collect(),
-            agents: wire.agents,
-            skills: wire.skills,
-            attachments: paths,
-            command: command.map(|(name, _)| name),
-            comments: quotes,
-            agent,
-            model,
-            ..Prompt::default()
-        };
-        // The review's line comments it took leave the diff (`review/`).
-        crate::review::sent(self, &session, &prompt.comments);
-        session_view::composer::land(self, &session, &id, "prompt", tx);
-        self.sound(crate::sounds::Sound::Sent);
-        self.reset_pr_wakes(&session);
-        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
-        tx.instant();
+    }
+    fn composer_editing(&self) -> bool {
+        opencode_feature_inbox::queue::editing(self).is_some()
     }
     fn composer_has_extra_payload(&self) -> bool {
         !self.agents.live.files.is_empty() || !self.agents.live.paths.is_empty() || self.agents.live.quotes.any()
@@ -560,6 +486,116 @@ impl ComposerHost for State {
     }
     fn composer_face_bare(&self) -> bool {
         session_view::dock::bare(self)
+    }
+}
+
+impl State {
+    /// A reply goes to the session now: while it runs, the server steers the run with it, or,
+    /// with `delivery` Queue (⌘Enter), it waits in the queue strip until the run ends (`queue.rs`).
+    /// Attached files go with it: inline ones in the prompt, by-path ones as `Attached file:`
+    /// lines the server reads, as OpenCode Desktop sends them. So do the quotes waiting in it:
+    /// as lines in the text and as the prompt's comments, which its bubble shows (`quotes.rs`).
+    pub(crate) fn send_prompt(&mut self, delivery: Option<opencode_kit::model::Delivery>, tx: &mut Tx) {
+        let queued = delivery == Some(opencode_kit::model::Delivery::Queue);
+        // The draft's `@` pills go as the prompt's agents, skills and files; a `/command` draft
+        // as the command and its arguments (`composer.rs`).
+        let (wire, command) = self.menus_wire();
+        self.close_menus(tx);
+        // Junction's own commands (`/compact`) run here and send nothing.
+        if opencode_feature_composer_input::slash::run_slash(self, &wire.text, tx) {
+            return;
+        }
+        // A model or effort picked for the session goes with it, switching the session first.
+        let (agent, model) = session_view::pickers::PickerHost::picked_choice(self);
+        // A staged revert is committed by the send: the messages it hid go first (`history.rs`).
+        // A command takes no quotes either: they wait for the next prompt.
+        let quotes = if command.is_none() { self.agents.live.quotes.quotes() } else { Vec::new() };
+        let live = &self.agents.live;
+        let empty = wire.text.is_empty() && live.files.is_empty() && live.paths.is_empty() && quotes.is_empty();
+        let sending = live.focused.clone().filter(|_| !empty);
+        let from_revert = sending.is_some_and(|session| crate::history::commit_revert(self, &session));
+        let live = &mut self.agents.live;
+        let text = wire.display.trim().to_owned();
+        let Some(session) = live.focused.clone() else { return };
+        if empty {
+            return;
+        }
+        if command.is_none() {
+            live.quotes.take();
+        }
+        let files = std::mem::take(&mut live.files);
+        // A command takes no path attachments: they wait for the next prompt.
+        let paths = if command.is_none() { std::mem::take(&mut live.paths) } else { Vec::new() };
+        // Its bubble shows now, under the id the server's copy will carry (the live thread
+        // echoes it into its own copy too, so its next snapshot keeps it), with its files.
+        let id = opencode_kit::client::message_id();
+        if !files.is_empty() {
+            opencode_kit::model::set_user_files(&id, files.clone());
+        }
+        if !paths.is_empty() {
+            opencode_kit::mention::set_user_path_attachments(&id, paths.clone());
+        }
+        if !quotes.is_empty() {
+            opencode_kit::quote::set_user_comments(&id, quotes.clone());
+        }
+        opencode_feature_mentions::echo_wire_mentions(&id, wire.marks.clone());
+        // A session started with nothing typed gets Junction's briefing with its first prompt.
+        let first = live.transcript().is_some_and(|t| t.session == session && t.messages.is_empty());
+        let dir = std::path::PathBuf::from(self.session_directory(&session).unwrap_or_default());
+        let live = &mut self.agents.live;
+        // A queued one shows in the strip until it's delivered, a steer as its bubble.
+        if queued {
+            crate::queue::queued(self, &session, &id, &text, files.clone());
+        } else if let Some(t) = live.transcript_mut().filter(|t| t.session == session) {
+            t.messages.push(Message::User { id: id.clone(), text: text.as_str().into() });
+            live.transcript_version += 1;
+        }
+        let live = &mut self.agents.live;
+        // The suggestion was for the run this reply follows.
+        live.suggestions.remove(&session);
+        // ↑ in the empty composer recalls it.
+        if !live.composer.text.trim().is_empty() {
+            live.menus.prompts.add(session_view::composer::history::Entry::of(&live.composer), false);
+        }
+        live.unsent = Some(crate::agent_live::Unsent {
+            id: id.clone(),
+            text: live.composer.text.clone(),
+            files: files.clone(),
+            paths: paths.clone(),
+            comments: quotes.clone(),
+        });
+        let focused = live.composer.focused;
+        live.composer = TextEdit::new("");
+        live.composer.focused = focused;
+        let briefing = first.then_some(dir);
+        let body = match &command {
+            Some((_, args)) => args.clone(),
+            None => opencode_kit::quote::model_text(&attach::path_lines(&wire.text, &paths), &quotes),
+        };
+        let prompt = Prompt {
+            id: Some(id.clone()),
+            text: body,
+            display_text: Some(text.clone()),
+            files: wire.files.into_iter().chain(attach::inputs(&files)).collect(),
+            agents: wire.agents,
+            skills: wire.skills,
+            attachments: paths,
+            command: command.map(|(name, _)| name),
+            comments: quotes,
+            agent,
+            model,
+            delivery,
+            ..Prompt::default()
+        };
+        // The review's line comments it took leave the diff (`review/`).
+        crate::review::sent(self, &session, &prompt.comments);
+        if !queued {
+            session_view::composer::land(self, &session, &id, "prompt", tx);
+        }
+        self.sound(crate::sounds::Sound::Sent);
+        self.reset_pr_wakes(&session);
+        self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
+        tx.instant();
     }
 }
 
@@ -812,6 +848,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.poll_menus(tx);
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
+        changed |= crate::queue::poll(s, tx);
         changed |= crate::subagents::poll(s, tx);
         changed |= crate::fullscreen::poll(s, tx);
         changed |= opencode_feature_annotations::quote::poll(s, now, tx);
@@ -1025,7 +1062,7 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
     if let Some(bar) = crate::chat_features::find_bar(s, p) {
         head = head.child(bar);
     }
-    let timeline = session_view::timeline_area(s, p, id, live.transcript.as_ref(), Vec::new(), None);
+    let timeline = session_view::timeline_area(s, p, id, live.transcript(), Vec::new(), None);
     // A subagent's page: its timeline, then its status bar in the composer's place.
     if live.child.is_some() {
         return pane.child(head).child(el().w_full().grow(1.0).shrink().min_h(0.0).child(timeline)).child(crate::subagents::page_dock(s, p, id));
@@ -1045,6 +1082,8 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
         .children(commits)
         .children(revert)
         .children(pills)
+        // Prompts queued while it runs, over the composer (`queue.rs`).
+        .child(crate::queue::strip(s, p, id))
         .child(session_view::composer::dock(s, p));
     // Files dropped on it attach to the composer.
     crate::dropzone::target(s, p, pane)
@@ -1167,11 +1206,11 @@ mod tests {
         let mut tx = Tx::default();
         s.composer_send(&mut tx);
         assert_eq!(s.agents.live.composer.text, "   ", "blank text isn't sent");
-        let before = s.agents.live.transcript.as_ref().unwrap().messages.len();
+        let before = s.agents.live.transcript().unwrap().messages.len();
         s.agents.live.composer = TextEdit::new("Add a test");
         s.composer_send(&mut tx);
         assert_eq!(s.agents.live.composer.text, "", "sent, and the box clears");
-        let t = s.agents.live.transcript.as_ref().unwrap();
+        let t = s.agents.live.transcript().unwrap();
         assert_eq!(t.messages.len(), before + 1, "its bubble shows at once");
         assert!(matches!(t.messages.last(), Some(Message::User { text, .. }) if text == "Add a test"));
     }

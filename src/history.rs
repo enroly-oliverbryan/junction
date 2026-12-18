@@ -83,6 +83,7 @@ pub fn written(s: &mut State, ticket: Ticket, result: Result<Option<SessionInfo>
     match ticket.kind {
         TicketKind::Revert => rewind::revert_settled(s, &ticket.session, ticket.attempt, result.map(|_| ())),
         TicketKind::Fork => fork::settled(s, ticket.attempt, result, &mut Tx::default()),
+        TicketKind::Inbox => crate::queue::settled(s, &ticket.session, ticket.attempt, result.map(|_| ())),
         _ => {}
     }
 }
@@ -297,13 +298,14 @@ impl RewindHost for State {
     }
     fn transcript_mut(&mut self, session: &str) -> Option<&mut Transcript> {
         self.agents.live.transcript_version += 1;
-        self.agents.live.transcript.as_mut().filter(|t| t.session == session)
+        self.agents.live.transcript_mut().filter(|t| t.session == session)
     }
-    fn inbox(&self, _session: &str) -> Option<&Inbox> {
-        None
+    /// The queue strip's copy of the session's inbox (`queue.rs`).
+    fn inbox(&self, session: &str) -> Option<&Inbox> {
+        self.agents.live.queue.inboxes.get(session)
     }
-    fn inbox_mut(&mut self, _session: &str) -> Option<&mut Inbox> {
-        None
+    fn inbox_mut(&mut self, session: &str) -> Option<&mut Inbox> {
+        self.agents.live.queue.inboxes.get_mut(session)
     }
     fn capture_draft(&self, session: &str) -> SavedDraft {
         capture(self, session)

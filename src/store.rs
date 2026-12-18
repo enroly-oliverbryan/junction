@@ -81,7 +81,8 @@ impl Store {
     /// runs once, in a transaction with the version bump. A database from a newer Junction is
     /// left alone.
     fn migrate(&mut self) -> rusqlite::Result<()> {
-        let version: usize = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version: i64 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version = usize::try_from(version).unwrap_or(0);
         for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(step)?;
@@ -640,7 +641,7 @@ impl Store {
         tx.execute("UPDATE pr_suggestions SET state = 'replaced' WHERE session_id = ?1 AND state = 'pending'", [&p.session])?;
         tx.execute(
             "INSERT INTO pr_suggestions (session_id, directory, title, body, base, number, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![p.session, p.directory, p.title, p.body, p.base, p.number, p.created_at],
+            params![p.session, p.directory, p.title, p.body, p.base, p.number.map(|n| n as i64), p.created_at],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -709,7 +710,7 @@ fn pr_row(r: &rusqlite::Row) -> rusqlite::Result<PrSuggestion> {
         title: r.get(3)?,
         body: r.get(4)?,
         base: r.get(5)?,
-        number: r.get(6)?,
+        number: r.get::<_, Option<i64>>(6)?.map(|n| n as u64),
         created_at: r.get(7)?,
         state,
     })
@@ -892,8 +893,8 @@ mod tests {
     #[test]
     fn migrations_run_once_and_record_the_version() {
         let mut s = Store::in_memory().unwrap();
-        let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, usize>(0)).unwrap();
-        assert_eq!(version(&s), MIGRATIONS.len());
+        let version = |s: &Store| s.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(version(&s), MIGRATIONS.len() as i64);
         s.set_setting("kept", "yes").unwrap();
         s.migrate().unwrap();
         assert_eq!(s.setting("kept").unwrap().as_deref(), Some("yes"), "nothing ran again");

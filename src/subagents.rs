@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(s.agents.live.focused.as_deref(), Some("ses_2"), "the chat stays the recorded session's");
         assert_eq!(s.agents.live.shown(), Some("ses_c1"));
         assert_eq!(TimelineHost::active_session_id(&s), Some("ses_c1"));
-        assert!(s.agents.live.transcript.is_none(), "the subagent's transcript is read in place of its parent's");
+        assert!(s.agents.live.transcript().is_none(), "the subagent's transcript is read in place of its parent's");
         assert!(reply::status_line(&s, &session_view::palette::pal(true), "ses_c1").is_some(), "its status bar shows");
         assert!(crate::chat::on_key(&mut s, &esc(), &mut tx));
         assert_eq!(s.agents.live.shown(), Some("ses_2"), "Escape is Main session");

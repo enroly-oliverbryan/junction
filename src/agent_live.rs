@@ -85,7 +85,11 @@ pub struct AgentLive {
     pub sessions: Vec<LiveSession>,
     /// Whether the event stream is open; None before the live thread said.
     pub online: Option<Result<(), String>>,
-    pub transcript: Option<Transcript>,
+    /// The shown session's transcript, by its id: one at most. A map, as the queue strip reads
+    /// transcripts (`QueueHost::transcripts`); `transcript()` is the one.
+    transcripts: HashMap<String, Transcript>,
+    /// The queue strip's state over the composer (`queue.rs`).
+    pub queue: crate::queue::Queue,
     /// Goes up whenever `transcript` changes, for what caches on it (the todos' plan).
     pub transcript_version: u64,
     /// The transcript's session while the server has older messages than it holds
@@ -204,7 +208,8 @@ impl Default for AgentLive {
             last_chat: HashMap::new(),
             sessions: Vec::new(),
             online: None,
-            transcript: None,
+            transcripts: HashMap::new(),
+            queue: Default::default(),
             transcript_version: 0,
             more_above: None,
             loading_older: None,
@@ -271,7 +276,32 @@ impl AgentLive {
 
     /// The transcript the live thread keeps, when it's `session`'s.
     pub fn transcript_of(&self, session: &str) -> Option<&Transcript> {
-        self.transcript.as_ref().filter(|t| t.session == session)
+        self.transcripts.get(session)
+    }
+
+    /// The transcript the live thread keeps.
+    pub fn transcript(&self) -> Option<&Transcript> {
+        self.transcripts.values().next()
+    }
+
+    pub fn transcript_mut(&mut self) -> Option<&mut Transcript> {
+        self.transcripts.values_mut().next()
+    }
+
+    /// Puts `t` in place of the transcript kept, or none.
+    pub fn set_transcript(&mut self, t: Option<Transcript>) {
+        self.transcripts.clear();
+        if let Some(t) = t {
+            self.transcripts.insert(t.session.clone(), t);
+        }
+    }
+
+    pub fn transcripts(&self) -> &HashMap<String, Transcript> {
+        &self.transcripts
+    }
+
+    pub fn transcripts_mut(&mut self) -> &mut HashMap<String, Transcript> {
+        &mut self.transcripts
     }
 
     pub fn get(&self, id: &str) -> Option<&LiveSession> {
@@ -499,6 +529,8 @@ impl State {
         let want = self.wanted_focus();
         if want != self.agents.live.focused {
             if let Some(old) = self.agents.live.focused.clone() {
+                // A queued prompt open for an edit stays as it was; the draft it held comes back.
+                opencode_feature_inbox::queue::leave_edit(self, &old);
                 crate::history::leaving(self, &old);
                 self.park_quotes(&old);
             }
@@ -531,9 +563,10 @@ impl State {
             return;
         }
         live.sent_focus = shown.clone();
-        live.transcript = None;
+        live.set_transcript(None);
         live.view.expanded.clear();
         self.live(LiveCommand::Focus(shown));
+        crate::queue::shown_changed(self);
         crate::subagents::shown_changed(self);
     }
 
@@ -603,6 +636,8 @@ impl State {
                 live.online = Some(r);
                 if back {
                     crate::subagents::reconnected(self);
+                    // Prompts queued or taken out while the stream was down.
+                    crate::queue::read_inbox(self);
                 }
             }
             LiveEvent::Family(f) => crate::subagents::family(self, f),
@@ -611,8 +646,9 @@ impl State {
             LiveEvent::Background(reply) => opencode_feature_subagents::apply_reply(self, *reply),
             LiveEvent::Transcript(t) => {
                 if t.as_ref().is_none_or(|t| Some(t.session.as_str()) == live.shown()) {
-                    live.transcript = t;
+                    live.set_transcript(t);
                     live.transcript_version += 1;
+                    crate::queue::transcript_landed(self);
                 }
             }
             LiveEvent::MoreAbove(more) => {
@@ -662,6 +698,9 @@ impl State {
             LiveEvent::Settled(id) => crate::notifications::settled(self, &id),
             LiveEvent::Reverted { session, ty, data } => crate::history::reverted(self, &session, &ty, &data),
             LiveEvent::Written { ticket, result } => crate::history::written(self, ticket, *result),
+            LiveEvent::Inbox { session, ty, data } => crate::queue::event(self, &session, &ty, &data),
+            LiveEvent::InboxListed { session, since, rows } => crate::queue::listed(self, &session, since, rows.as_deref()),
+            LiveEvent::Queue(reply) => crate::queue::reply(self, reply.0),
             LiveEvent::Failed { session, error } => {
                 // Answers to this session's requests (its own, or its subagents' when it's a
                 // root) are no longer in flight; others' still are.
@@ -672,7 +711,11 @@ impl State {
                 self.session_error(&session, error);
             }
             LiveEvent::Unsent { session, id, error } => {
-                if let Some(t) = live.transcript.as_mut().filter(|t| t.session == session) {
+                // A queued one leaves the strip.
+                if let Some(inbox) = live.queue.inboxes.get_mut(&session) {
+                    inbox.remove(&id);
+                }
+                if let Some(t) = live.transcript_mut().filter(|t| t.session == session) {
                     let before = t.messages.len();
                     t.messages.retain(|m| m.id() != id);
                     if t.messages.len() != before {

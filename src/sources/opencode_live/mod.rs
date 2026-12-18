@@ -167,6 +167,31 @@ pub enum LiveCommand {
     /// as Desktop's Context plugin reads it) for the context popover (`context.rs`), on a
     /// thread of its own; answered as `LiveEvent::Context`, `key` coming back with it.
     ReadContext { session: String, key: u64 },
+    /// Read the session's inbox (`GET /api/session/{id}/inbox`) for the queue strip
+    /// (`queue.rs`), on a thread of its own; answered as `LiveEvent::InboxListed` with `since`,
+    /// the read's stamp from the UI's inbox (`Inbox::begin_list_read`).
+    ReadInbox { session: String, since: u64 },
+    /// A queue edit, reorder or restore (`opencode-feature-inbox`'s `QueueJob`), run on a thread
+    /// of its own; its progress and outcome come back as `LiveEvent::Queue`.
+    Queue(QueueJob),
+}
+
+/// A queue job from the UI (`QueueHost::spawn_queue_job`).
+pub struct QueueJob(pub opencode_feature_inbox::queue::QueueJob);
+
+impl std::fmt::Debug for QueueJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QueueJob")
+    }
+}
+
+/// A queue job's progress or outcome, for the UI (`queue::apply_reply`).
+pub struct QueueReply(pub opencode_feature_inbox::queue::QueueReply);
+
+impl std::fmt::Debug for QueueReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QueueReply")
+    }
 }
 
 /// The watched families' subagents and who in them runs (`Live::family_snapshot`).
@@ -231,6 +256,12 @@ pub enum LiveEvent {
     /// An agent reacted to one of my prompts (`react`, already in the store): the message's
     /// reactions now.
     Reacted { message: String, emoji: Vec<String> },
+    /// The shown session's `session.inbox.*` event, for the queue strip (`queue.rs`).
+    Inbox { session: String, ty: String, data: Value },
+    /// A `LiveCommand::ReadInbox`'s answer: the inbox's rows, None when it couldn't be read.
+    InboxListed { session: String, since: u64, rows: Option<Vec<Value>> },
+    /// A `LiveCommand::Queue`'s progress or outcome.
+    Queue(QueueReply),
 }
 
 enum Msg {
@@ -591,6 +622,7 @@ impl Runner {
             }
             self.echo(&focus, &item.id, &item.text);
         }
+        (self.emit)(LiveEvent::Inbox { session: focus, ty: ty.to_owned(), data: data.clone() });
     }
 
     /// Reads everything again: the running set, each root, and the focused transcript.
@@ -761,6 +793,17 @@ impl Runner {
                 });
             }
             LiveCommand::LoadOlder(session) => self.read_older(&session),
+            LiveCommand::ReadInbox { session, since } => {
+                let Some(server) = self.server.clone() else {
+                    return (self.emit)(LiveEvent::InboxListed { session, since, rows: None });
+                };
+                let tx = self.stream_tx.clone();
+                let _ = std::thread::Builder::new().name("junction-opencode-inbox".into()).spawn(move || {
+                    let rows = server.inbox_items(&session).ok();
+                    let _ = tx.send(Msg::Emit(LiveEvent::InboxListed { session, since, rows }));
+                });
+            }
+            LiveCommand::Queue(job) => self.queue_job(job.0),
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
                 let tx = self.stream_tx.clone();
@@ -777,6 +820,28 @@ impl Runner {
             }
             other => self.write(other),
         }
+    }
+
+    /// A queue edit, reorder or restore, run on a thread of its own as OpenCode Desktop runs its
+    /// jobs: progress and the outcome go to the UI. With no connection it's dropped, and the
+    /// queue's machine gives the change up at its bound.
+    fn queue_job(&mut self, job: opencode_feature_inbox::queue::QueueJob) {
+        use opencode_feature_inbox::queue::{QueueJob as Job, execute_restore, execute_rewrite};
+        let Some(server) = self.server.clone().or_else(|| connect().ok().map(|(s, _)| s)) else { return };
+        let tx = self.stream_tx.clone();
+        let _ = std::thread::Builder::new().name("junction-opencode-queue".into()).spawn(move || {
+            let reply = match job {
+                Job::Rewrite(task) => {
+                    let progress = tx.clone();
+                    execute_rewrite(&server, task, move |r| {
+                        let _ = progress.send(Msg::Emit(LiveEvent::Queue(QueueReply(r))));
+                    })
+                }
+                Job::Restore(task) => execute_restore(&server, task),
+                Job::DeferFailed { session, attempt, now } => opencode_feature_inbox::queue::QueueReply::DeferredFailed { session, attempt, now },
+            };
+            let _ = tx.send(Msg::Emit(LiveEvent::Queue(QueueReply(reply))));
+        });
     }
 
     /// Adds a sent prompt to the focused transcript, unless it's there already.
@@ -817,6 +882,15 @@ impl Runner {
             // The compaction itself arrives as the transcript's `session.compaction.*` events.
             Write::Compact { session, id, model } => {
                 let r = server.compact(&session, &id, model.as_ref());
+                (session, r)
+            }
+            // The queue strip's removals, steers and moves back to the queue (`queue.rs`).
+            Write::Cancel { session, item } => {
+                let r = server.cancel_inbox(&session, &item);
+                (session, r)
+            }
+            Write::Deliver { session, item, delivery } => {
+                let r = server.set_delivery(&session, &item, delivery);
                 (session, r)
             }
             _ => return,
@@ -861,7 +935,16 @@ impl Runner {
                 // Marking a run seen waits for the next connection.
                 LiveCommand::Viewed { .. } => {}
                 LiveCommand::Synthetic { id, .. } => (self.emit)(LiveEvent::SyntheticSent { id, result: Err(error) }),
-                LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadContext { .. } => {}
+                LiveCommand::Watch(_)
+                | LiveCommand::Focus(_)
+                | LiveCommand::LoadOlder(_)
+                | LiveCommand::Suggest(_)
+                | LiveCommand::Reactions(_)
+                | LiveCommand::Folders(_)
+                | LiveCommand::Background(_)
+                | LiveCommand::ReadContext { .. }
+                | LiveCommand::ReadInbox { .. }
+                | LiveCommand::Queue(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -882,8 +965,11 @@ impl Runner {
                 // The server announces a prompt through its inbox (`session.inbox.*`), which the
                 // transcript doesn't take: echo it now, as OpenCode Desktop does, under the id
                 // the server's copy will carry.
+                // A queued prompt waits in the queue strip instead; it's echoed as it's delivered.
                 let id = prompt.id.clone().unwrap_or_default();
-                self.echo(&session, &id, &text);
+                if prompt.delivery != Some(opencode_kit::model::Delivery::Queue) {
+                    self.echo(&session, &id, &text);
+                }
                 let briefed = briefing.map_or(Ok(()), |dir| super::commit_tool::send_briefing(&server, &session, &id, &dir, self.reactions));
                 let r = briefed.and_then(|()| {
                     if from_revert { server.send_from_revert(&session, &prompt).map(|_| ()) } else { server.send(&session, &prompt).map(|_| ()) }.map_err(|e| e.to_string())
@@ -918,7 +1004,16 @@ impl Runner {
                 }
                 (session, r)
             }
-            LiveCommand::Watch(_) | LiveCommand::Focus(_) | LiveCommand::LoadOlder(_) | LiveCommand::Suggest(_) | LiveCommand::Reactions(_) | LiveCommand::Folders(_) | LiveCommand::Background(_) | LiveCommand::ReadContext { .. } => return,
+            LiveCommand::Watch(_)
+            | LiveCommand::Focus(_)
+            | LiveCommand::LoadOlder(_)
+            | LiveCommand::Suggest(_)
+            | LiveCommand::Reactions(_)
+            | LiveCommand::Folders(_)
+            | LiveCommand::Background(_)
+            | LiveCommand::ReadContext { .. }
+            | LiveCommand::ReadInbox { .. }
+            | LiveCommand::Queue(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
@@ -1524,7 +1619,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. }) => {}
-                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_)) => {}
+                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_)) => {}
                 }
             }
         };

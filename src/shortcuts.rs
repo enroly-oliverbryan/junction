@@ -61,7 +61,10 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
         (
             "Composer",
             vec![
-                ("Send", Chords(&["enter"])),
+                ("Send, or steer the run", Chords(&["enter"])),
+                ("Queue until the run ends", Chat(Bind::SubmitAlternate)),
+                ("Edit the first queued prompt", Chords(&["mod+up"])),
+                ("Cancel a queued prompt's edit", Caps(&["Esc"])),
                 ("New line", Chords(&["shift+enter"])),
                 ("Mention a file, skill, agent or session", Caps(&["@"])),
                 ("Run a command", Caps(&["/"])),
