@@ -245,6 +245,12 @@ pub fn is_checkout(dir: &Path) -> bool {
         && std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "name = \"junction\""))
 }
 
+/// A Junction checkout whose agents build it as an update (`install_build`): the main checkout
+/// only. A worktree's `.git` is a file; its work reaches the user through a pull request.
+pub fn builds_updates(dir: &Path) -> bool {
+    is_checkout(dir) && dir.join(".git").is_dir()
+}
+
 /// Junction's repository (its main checkout): `setting`, else the checkout this build was made
 /// from. A worktree leads to its repository.
 pub fn repo(setting: Option<&str>) -> Result<PathBuf, String> {
@@ -646,7 +652,7 @@ pub fn reply(dir: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sources::git::tests::Repo;
 
@@ -806,5 +812,38 @@ mod tests {
         assert_eq!(found.unwrap(), clone.0.canonicalize().unwrap());
         assert!(is_checkout(&clone.0));
         assert!(!is_checkout(&origin.0.join("scripts")));
+    }
+
+    /// A Junction repository and a worktree of it, removed on drop.
+    pub(crate) struct Checkouts {
+        pub main: Repo,
+        pub worktree: PathBuf,
+    }
+
+    impl Drop for Checkouts {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.worktree);
+        }
+    }
+
+    pub(crate) fn checkouts(name: &str) -> Checkouts {
+        let main = Repo::new(&format!("{name}-junction"));
+        main.write("Cargo.toml", "[package]\nname = \"junction\"\n");
+        main.write("scripts/install-app", "#!/bin/sh\n");
+        main.git(&["add", "."]);
+        main.git(&["commit", "-qm", "a Junction"]);
+        let worktree = main.0.with_file_name(format!("junction-git-{name}-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&worktree);
+        main.git(&["worktree", "add", "-q", "--detach", worktree.to_str().unwrap()]);
+        Checkouts { main, worktree }
+    }
+
+    #[test]
+    fn only_the_main_checkout_builds_updates() {
+        let c = checkouts("builds");
+        assert!(is_checkout(&c.worktree));
+        assert!(builds_updates(&c.main.0));
+        assert!(!builds_updates(&c.worktree), "a worktree's work goes through a pull request");
+        assert!(!builds_updates(Path::new("/nowhere")));
     }
 }
