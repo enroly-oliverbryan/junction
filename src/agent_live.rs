@@ -791,7 +791,7 @@ impl State {
         self.agents.live.get(id).is_some_and(|l| matches!(l.state, SessionState::Running | SessionState::WaitingApproval | SessionState::WaitingInput))
     }
 
-    /// Seconds the session's run has gone, while it runs (the chat header's "Running 11m").
+    /// Seconds the session's run has gone, while it runs (the chat header's "Running for 11m").
     pub(crate) fn run_secs(&self, id: &str) -> Option<i64> {
         let l = self.agents.live.get(id).filter(|l| l.state == SessionState::Running)?;
         Some((self.now - l.busy? / 1000).max(0))
@@ -841,6 +841,9 @@ mod tests {
         assert_eq!(run_time(59), "59s", "seconds under a minute");
         assert_eq!(run_time(11 * 60 + 30), "11m");
         assert_eq!(run_time(3600 + 5 * 60), "1h 05m");
+        use crate::model::{state_label, SessionState};
+        assert_eq!(state_label(SessionState::Running, Some(4 * 60)), "Running for 4m");
+        assert_eq!(state_label(SessionState::Running, None), "Running");
     }
 
     #[test]

@@ -923,7 +923,7 @@ pub(crate) fn scene_agent_subagents(s: &mut State) {
     scene_agent_chat(s);
     s.agents.live.composer = rune::TextEdit::new("");
     s.agents.live.paths.clear();
-    // Its run started 42 seconds ago: "Running 42s".
+    // Its run started 42 seconds ago: "Running for 42s".
     for l in s.agents.live.sessions.iter_mut() {
         l.busy = Some((s.now - 42) * 1000);
     }

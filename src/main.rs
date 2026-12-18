@@ -482,7 +482,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     chime::poll(s);
     sounds::poll(s);
     // The countdown moves a minute at a time: wake at the next minute boundary.
-    // Run times ("Running 12s", "Running 11m") tick each second for a minute, then a minute into each run.
+    // Run times ("Running for 12s", "Running for 11m") tick each second for a minute, then a minute into each run.
     let unix = chrono::Utc::now().timestamp();
     let (runs_before, _) = s.run_times();
     if unix / 60 != s.now / 60 {
