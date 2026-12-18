@@ -14,8 +14,11 @@ use session_view::palette::Pal;
 use crate::State;
 
 impl TodosHost for State {
-    fn is_session_running(&self, id: &str) -> bool {
-        self.agent_running(id)
+    /// Every session counts as running here, so the plan stays over the composer while the agent
+    /// pauses mid-plan (a question, a permission, a reply between steps), as Desktop's hides it.
+    /// The plan still goes once each of its todos is finished.
+    fn is_session_running(&self, _id: &str) -> bool {
+        true
     }
     fn transcript(&self, id: &str) -> Option<&Transcript> {
         self.agents.live.transcript_of(id)
@@ -43,7 +46,7 @@ impl TodosHost for State {
     }
 }
 
-/// The pills over the composer: the plan's, while the agent works through one.
+/// The pills over the composer: the plan's, while it has todos left, whether the agent runs or not.
 pub fn pills(s: &State, p: &Pal, id: &str) -> Option<El> {
     todos::pill(s, p, id)
 }

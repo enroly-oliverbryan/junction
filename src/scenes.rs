@@ -90,6 +90,7 @@ pub const ALL: &[Scene] = &[
     ("agent-pr-open", scene_agent_pr_open),
     ("agent-pr-update", scene_agent_pr_update),
     ("agent-todos", scene_agent_todos),
+    ("agent-todos-paused", scene_agent_todos_paused),
     ("agent-find", scene_agent_find),
     ("agent-reverted", scene_agent_reverted),
     ("agent-jump", scene_agent_jump),
@@ -1187,6 +1188,16 @@ pub(crate) fn scene_agent_todos(s: &mut State) {
     }
     s.agents.live.transcript_version += 1;
     s.agents.live.todo_open = true;
+}
+
+/// The plan's pill while the agent has stopped mid-plan to ask me something: it stays.
+pub(crate) fn scene_agent_todos_paused(s: &mut State) {
+    scene_agent_todos(s);
+    for l in s.agents.live.sessions.iter_mut() {
+        l.state = model::SessionState::WaitingInput;
+        l.busy = None;
+    }
+    s.agents.live.todo_open = false;
 }
 
 /// A finished run with a second prompt and its answer, the chat's box empty.
