@@ -32,7 +32,8 @@ pub fn marked_unread(db: &crate::store::Store) -> HashSet<String> {
 
 /// A right-click on a session: Mark as Unread while it rests, Mark as Read while it shows a run
 /// unseen (nothing while it runs or waits on me); rename and title, copy and export; then
-/// Disconnect… and Delete…, each asking first.
+/// Disconnect… and Delete…, each asking first. Master's own session keeps its name and can't be
+/// disconnected or deleted from here.
 pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     use opencode_ui::popup::{self, Item, Menu};
     if !s.agents.sessions.iter().any(|a| a.id == id) {
@@ -58,16 +59,17 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
         menu = menu.item(item).separator();
     }
     let generating = s.agents.live.generating.contains(id);
-    menu = menu
-        .item(Item::new("rename", "Rename"))
-        .item(Item::new("generate", if generating { "Generating Title…" } else { "Regenerate Title" }).enabled(!generating))
-        .separator()
-        .item(Item::new("copy-id", "Copy Session ID"))
-        .item(Item::new("copy-title", "Copy Title"))
-        .item(Item::new("export", "Export…"))
-        .separator()
-        .item(Item::new("disconnect", "Disconnect…"))
-        .item(Item::new("delete", "Delete…"));
+    let master = owner == Some(Owner::Master);
+    if !master {
+        menu = menu
+            .item(Item::new("rename", "Rename"))
+            .item(Item::new("generate", if generating { "Generating Title…" } else { "Regenerate Title" }).enabled(!generating))
+            .separator();
+    }
+    menu = menu.item(Item::new("copy-id", "Copy Session ID")).item(Item::new("copy-title", "Copy Title")).item(Item::new("export", "Export…"));
+    if !master {
+        menu = menu.separator().item(Item::new("disconnect", "Disconnect…")).item(Item::new("delete", "Delete…"));
+    }
     let id = id.to_owned();
     popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
         Some("unread") => s.set_marked_unread(&id, true),

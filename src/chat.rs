@@ -964,7 +964,7 @@ impl State {
 }
 
 /// The chat header's Push (not for a session without a checkout: it has no repository) and
-/// Disconnect, after `top`'s other buttons.
+/// Disconnect (not for Master's own session), after `top`'s other buttons.
 fn push_and_disconnect(s: &State, a: &crate::model::AgentSession, mut top: El, k: &Kit, layer: &mut Vec<El>) -> El {
     if !a.no_checkout() {
         let pushing = s.agents.commits.pushing.contains(&a.id);
@@ -984,6 +984,9 @@ fn push_and_disconnect(s: &State, a: &crate::model::AgentSession, mut top: El, k
                 .build(k)
                 .key("push-chat"),
         );
+    }
+    if a.is_master() {
+        return top;
     }
     top.child(crate::agent::disconnect(s, &a.id, DisconnectFrom::Chat, k, layer))
 }

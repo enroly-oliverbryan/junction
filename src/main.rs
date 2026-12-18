@@ -894,6 +894,23 @@ mod tests {
     }
 
     #[test]
+    fn masters_own_session_cant_be_disconnected_or_deleted() {
+        let mut rt = runtime(scenes::scene_master);
+        settle(&mut rt);
+        let id = rt.state.master_session().expect("the scene records Master").id.clone();
+        rt.state.open_chat(&id);
+        settle(&mut rt);
+        assert_eq!(rt.state.agents.live.focused.as_deref(), Some(id.as_str()), "its chat is open");
+        assert!(rt.find("disconnect-chat").is_none(), "no Disconnect in its header");
+        rt.state.ask_disconnect(&id, crate::agent::DisconnectFrom::Chat);
+        rt.state.ask_delete(&id);
+        assert_eq!((rt.state.agents.confirm_disconnect.clone(), rt.state.agents.confirm_delete.clone()), (None, None));
+        rt.state.disconnect_agent(&id);
+        rt.state.delete_session(&id);
+        assert!(rt.state.master_session().is_some(), "still recorded");
+    }
+
+    #[test]
     fn a_standalone_session_takes_the_pane_alone() {
         let mut rt = runtime(scene_agent_standalone);
         rt.state.select("LUM-268");

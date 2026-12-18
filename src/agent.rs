@@ -337,7 +337,7 @@ impl State {
 
     /// The session menu's Delete…: the dialog asks first.
     pub fn ask_delete(&mut self, id: &str) {
-        if self.agents.sessions.iter().any(|a| a.id == id) {
+        if self.agents.sessions.iter().any(|a| a.id == id && !a.is_master()) {
             self.agents.confirm_delete = Some(id.to_owned());
         }
     }
@@ -346,7 +346,7 @@ impl State {
     /// delete (OpenCode's session and Junction's record) is sent only when the toast goes.
     pub fn delete_session(&mut self, id: &str) {
         self.agents.confirm_delete = None;
-        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id).cloned() else { return };
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == id && !a.is_master()).cloned() else { return };
         let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
         self.set_agent_sessions(rest);
         let toast = self.toast_undo("Session deleted", a.short_title().to_owned(), crate::toasts::Action::UndoDelete(a.id.clone()));
@@ -413,6 +413,9 @@ impl State {
     /// Asks whether to disconnect `id`, in a popover on the Disconnect pressed (`from`), before
     /// `disconnect_agent`. A second press on the same button closes it.
     pub fn ask_disconnect(&mut self, id: &str, from: DisconnectFrom) {
+        if self.agents.sessions.iter().any(|a| a.id == id && a.is_master()) {
+            return;
+        }
         let asking = Some((id.to_owned(), from));
         self.agents.confirm_disconnect = if self.agents.confirm_disconnect == asking { None } else { asking };
     }
@@ -421,7 +424,7 @@ impl State {
     /// messages and worktree; Connect existing links it again.
     pub fn disconnect_agent(&mut self, id: &str) {
         self.agents.confirm_disconnect = None;
-        let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id).map(|s| s.ticket_key.clone()) else { return };
+        let Some(ticket_key) = self.agents.sessions.iter().find(|s| s.id == id && !s.is_master()).map(|s| s.ticket_key.clone()) else { return };
         let rest: Vec<AgentSession> = self.agents.sessions.iter().filter(|s| s.id != id).cloned().collect();
         self.set_agent_sessions(rest);
         self.send(Command::DisconnectAgent { session: id.to_owned(), ticket_key });
