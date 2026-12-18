@@ -54,51 +54,65 @@ prompt: "{pr.url} ({pr.title}) was just merged. Watch its deploy on master and c
 
 The user describes a trigger in their own words; Master picks the event and filters and shows what it stored. A trigger with no matching event ("when something looks off in prod") becomes an interval automation whose prompt checks for it.
 
+### Built on OpenCode's scheduler
+
+OpenCode has automations of its own (`/api/experimental/automation`, experimental): a trigger (`every` a duration, `at` an instant, a `cron`, each with a time zone) and an action (here a prompt) that it stores, schedules and runs in the OpenCode service. Junction builds scheduled automations on them rather than running a scheduler of its own, and keeps what OpenCode doesn't have: approval, the allow-list's review, run history, the Automations section and Master's tools.
+
+| Junction | OpenCode |
+|---|---|
+| The `automations` table: the user's record, approval, failures in a row | The schedule, due times, late and skipped slots, Run now, pause and resume |
+| A home session per automation, recorded with `owner = 'automation'`, holding the approved allow-list as its `permissions` | Each run: a fresh child of the home session (`ses_aut_…`), running the `general` subagent on the automation's model, in the home session's folder, with its permissions |
+| Hearing runs end through the live thread (the home session's family), `automation_runs` | Nothing: it publishes no automation events, so Junction lists them for their next and last runs |
+
+Event automations (step 4) can't use OpenCode's event triggers, which follow only MCP servers configured in OpenCode that implement the MCP Events beta; the `junction` MCP is a client-attached one and can't. Junction detects events itself and starts each event run the same way, as a child of the home session (`POST /api/session` with `parentID`), with the filled-in template as its prompt.
+
 ### Scheduling
 
-The scheduler runs on Junction's worker thread, so automations run only while Junction is open. A schedule is either every N minutes or hours, or a time of day on chosen weekdays ("weekdays at 9:00"); no cron syntax.
+A schedule is every N minutes or hours, a time of day on chosen weekdays ("weekdays at 9:00", stored as OpenCode's cron `0 9 * * 1-5`), or once at a time; Master never shows the user cron syntax. Times are in the system's time zone.
+
+The OpenCode service runs in the background, so automations run whether or not Junction is open, as long as the service is up.
 
 | Case | Behaviour |
 |---|---|
-| Interval overdue at launch | Runs once soon after launch, then back on its cycle |
+| Slot missed while the service was down | OpenCode runs it once when it's back (`late`), then back on its cycle |
+| Slot due while the previous run is still going | Skipped by OpenCode (`skipped`) |
 | Event happened while Junction was closed | Dropped: the first round after launch takes a baseline, as PR watching's first look does |
-| Interval due while its previous run is still going | Skipped, recorded as "skipped: previous run still going" |
 | Several events at once | One run per event, at most 3 at a time per automation, the rest queued |
-
-A per-automation "catch up on missed events" switch can come later if an automation needs it.
 
 ### Runs
 
-Each run is a fresh session with the automation's stored settings, which Master picks when creating it and shows the user:
+An automation's settings, which Master picks when creating it and shows the user:
 
 - **Checkout**: one of `Settings::checkouts`, or No checkout.
-- **Worktree**: yes for runs that may touch the tree (the triage demos), no for read-only ones (the merge watch).
+- **Worktree**: whether the home session gets a worktree of its own. Runs share the home session's folder: one worktree per automation, not per run (OpenCode starts a run's child where its parent is). Runs don't overlap, so they don't collide.
 - **Model**: stored per automation, defaulting to the Start agent dialog's last pick.
 
-A run is named after its automation and trigger ("Merge release watch: LUM-42"). Runs sit in a collapsible Automations section of the widget's Sessions list, grouped by automation, beside the Master section. An event run tied to a ticket (a pull request or Jira event) also shows on that ticket's card.
+The home session is created on approval, titled after the automation, and never prompted. A run is named after its automation (OpenCode titles the child with the automation's name; an event run adds its trigger: "Merge release watch: LUM-42"). Runs sit in a collapsible Automations section of the widget's Sessions list, one row per automation showing its latest run, beside the Master section; its press opens that run's chat. An event run tied to a ticket also shows on that ticket's card.
 
-Master isn't woken for routine runs. It is woken when a run fails, so it can tell the user or fix the automation. The user can Hand to Master any run.
+Master isn't woken for routine runs. It is woken when a run fails, so it can tell the user or fix the automation. The user can Hand to Master any automation's home session.
 
-Cleanup: a run that finished, didn't call `notify_user` and left no uncommitted changes or pending suggestions is deleted after 7 days, session and worktree. Anything that alerted the user or left work behind stays until deleted. The retention period is a setting.
+Cleanup: a run that finished, didn't call `notify_user` and left no pending suggestions is deleted after 7 days (its OpenCode session; the home session and its worktree stay while the automation does). Anything that alerted the user or left work behind stays until deleted. The retention period is a setting. Deleting an automation deletes it in OpenCode, its home session and runs, and its worktree.
 
 ### Permissions and approval
 
-Runs are unattended and there's no sandbox, so each automation carries an allow-list of permissions, which Junction answers itself as `auto_accept.rs` does, narrowed to the list:
+Runs are unattended and there's no sandbox, so each automation carries an allow-list: OpenCode permission rules (`action`, `resource` with `*` wildcards, `allow`), set as its home session's `permissions` and inherited by every run, applied on top of the agent's own rules. Anything the list doesn't allow asks: the run waits and the user gets the permission notification.
 
 ```
 automation: Ticket reproduction steps demo triage
-allow:   edit (in its worktree), bash "npm run *", bash "gh issue view *", jira comment
+allow:   edit *, shell "npm run *", shell "gh issue view *", jira_addCommentToJiraIssue *
 ask:     everything else -> the run waits and the user gets the permission notification
 ```
 
-Master drafts the list; it never takes effect until the user approves it. `create_automation` saves an automation as Pending approval, and Junction shows a card (in Master's chat and the automation's settings) with its prompt, trigger, run settings and allow-list, and Approve and Reject buttons only the user can press. A later change to the prompt or allow-list puts it back to pending; a schedule change or a pause doesn't.
+Junction adds `subagent general` to the list itself: OpenCode starts each run as a subagent of the home session and needs that allowed outright.
 
-Outward actions (Jira or GitHub comments, mentions) go on the list explicitly and by name. Run now, watched, is the way to try one before approving it: a run of a pending automation asks every permission.
+Master drafts the list; it never takes effect until the user approves it. `create_automation` saves an automation as Pending approval in Junction's table only: nothing exists in OpenCode until it's approved. Junction shows a card (in Settings › Automations, and a notification) with its prompt, schedule, run settings and allow-list, and Approve and Reject buttons only the user can press. Approving creates the home session and the OpenCode automation. A later change to the prompt or allow-list pauses it in OpenCode and puts it back to pending; approving again sets the home session's permissions and the action and resumes it. A schedule change or a pause doesn't need approval.
+
+Outward actions (Jira or GitHub comments, mentions) go on the list explicitly and by name. Run now, watched, is the way to try one before approving it: a run of a pending automation (a session Junction starts in its folder, with no allow-list) asks every permission.
 
 ### Managing automations
 
-Settings › Automations, a page under Agents beside PR watching, lists every automation: its name and trigger, its state (Active, Paused, Pending approval, Failing), its last run's outcome and its next run.
+Settings › Automations, a page under Agents beside PR watching, lists every automation: its name and schedule, its state (Active, Paused, Pending approval, Failing), its last run's outcome and its next run (from OpenCode).
 
-A row opens its detail: the prompt, trigger, run settings and allow-list (editing the prompt or allow-list puts it back to pending), Approve and Reject while pending, Pause, Run now and Delete. Under them, its last 20 runs: when, what triggered it, how it ended (finished, notified the user, failed, skipped) and a link to its session until cleanup removes it.
+A row opens its detail: the prompt, schedule, run settings and allow-list (editing the prompt or allow-list puts it back to pending), Approve and Reject while pending, Pause, Run now and Delete. Under them, its last 20 runs: when, how it ended (finished, notified the user, failed, and the slots OpenCode skipped) and a link to its session until cleanup removes it.
 
-After 3 failed runs in a row an automation pauses itself and shows Failing, as PR watching pauses after its wakes in a row; resuming clears it. Master is woken on each failure.
+After 3 failed runs in a row an automation pauses itself (in OpenCode) and shows Failing, as PR watching pauses after its wakes in a row; resuming clears it. Master is woken on each failure.

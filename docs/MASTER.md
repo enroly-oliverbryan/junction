@@ -27,7 +27,7 @@ Master acts only through `junction` MCP tools, served to the Master session alon
 
 | Area | Tools |
 |---|---|
-| Sessions | `list_sessions`, `start_session` (checkout, objective, optional ticket, worktree, model), `send_prompt`, `read_session` (latest reply or recent messages), `stop_session`, `answer_question` |
+| Sessions | `list_sessions`, `start_session` (checkout, objective, optional ticket, worktree, model), `send_prompt`, `read_session` (latest reply or recent messages), `stop_session`, `close_session` (stop, delete its OpenCode automations, archive, remove its worktree when clean), `answer_question` |
 | Automations | `create_automation`, `list_automations`, `update_automation` (including pause and resume), `delete_automation`, `run_automation_now` |
 | PR watching | `list_watches`, `set_watch` (watch, stop, resume; any pull request) |
 | Attention | `notify_user` (a system notification) |
@@ -82,32 +82,33 @@ PR watching stays programmatic; Master observes and steers it but never replaces
 
 New schema steps in `store.rs`'s `MIGRATIONS`. None of these tables is a cache: they're the user's record.
 
-**`agent_sessions`** gains `owner TEXT NOT NULL DEFAULT ''`: `''` the user's own, `'master'` the Master session itself, `'by-master'` one Master started or was handed, `'automation'` an automation run. Take over and Hand to Master flip it between `''` and `'by-master'`. Named `owner` rather than `role`, the column the first Master used (added and dropped in `4a15233`'s migrations).
+**`agent_sessions`** gains `owner TEXT NOT NULL DEFAULT ''`: `''` the user's own, `'master'` the Master session itself, `'by-master'` one Master started or was handed, `'automation'` an automation's home session (its runs are the home session's children). Take over and Hand to Master flip it between `''` and `'by-master'`. Named `owner` rather than `role`, the column the first Master used (added and dropped in `4a15233`'s migrations).
 
-**`automations`**
+**`automations`** (scheduling itself is OpenCode's: `docs/AUTOMATIONS.md`)
 
 | Column | |
 |---|---|
 | `id` | INTEGER PRIMARY KEY |
 | `name`, `prompt` | the prompt is a template for event automations (`{pr.url}`, ...) |
-| `trigger` | JSON: `{"every_minutes": 120}`, `{"at": "09:00", "weekdays": [1,2,3,4,5]}` or `{"event": "pr.merged", "filters": {...}}` |
+| `trigger` | JSON: OpenCode's trigger for scheduled ones (`{"type": "every", "every": "2 hours"}`, `{"type": "cron", "cron": "0 9 * * 1-5"}`, `{"type": "at", "at": ...}`), or `{"type": "event", "event": "pr.merged", "filters": {...}}` |
 | `checkout`, `worktree`, `model` | run settings |
-| `allow` | JSON allow-list of permissions |
+| `allow` | JSON allow-list: OpenCode permission rules |
 | `state` | `pending`, `active`, `paused`, `failing` |
 | `approved` | hash of `prompt` and `allow` as approved; a mismatch means pending |
 | `failures` | failed runs in a row; 3 sets `failing` |
-| `next_run` | for scheduled ones; NULL for events |
+| `opencode_id` | its OpenCode automation (`aut_…`) once approved; NULL for event ones |
+| `home` | its home session once approved, recorded in `agent_sessions` with `owner = 'automation'` |
 | `created_at`, `updated_at` | |
 
-**`automation_runs`**
+**`automation_runs`**, the runs Junction heard of (OpenCode's skipped and late slots come from its list)
 
 | Column | |
 |---|---|
-| `id` | INTEGER PRIMARY KEY |
+| `session_id` | PRIMARY KEY: the run's child session; kept after cleanup, marked `cleaned` |
 | `automation` | its automation's id |
 | `trigger` | `schedule`, `manual`, or the event as JSON (for the template and the history) |
-| `session_id` | NULL while queued or skipped, and after cleanup |
-| `outcome` | `queued`, `running`, `finished`, `notified`, `failed`, `skipped` |
+| `outcome` | `running`, `finished`, `notified`, `failed` |
+| `cleaned` | its session was deleted by cleanup |
 | `started_at`, `ended_at` | |
 
 Events need no table: each sync round compares with the last in memory, and the first round after launch is the baseline.
@@ -120,5 +121,5 @@ Each phase ships on its own and is usable without the next.
 
 1. **Master session** (built). The icon over the Sessions list, Master's folder and notes file, `owner`, the session tools (`list_sessions`, `start_session`, `send_prompt`, `read_session`, `stop_session`, `answer_question`), wake notes, the Master section, Master's model setting.
 2. **Attention and ownership** (built). `notify_user` and quiet Master run endings with the unread dot, `list_watches` and `set_watch`, Take over and Hand to Master.
-3. **Scheduled automations.** `automations` and `automation_runs`, the scheduler (intervals and times of day, overdue, skip on overlap), runs and their section, allow-list answering, approval, Settings › Automations, cleanup, pausing on failures, Master's automation tools.
-4. **Event automations.** The event list from sync rounds' comparisons, filters, templates, one run per event with the per-automation cap. Jira's "new comment" needs more from the round: its search (`jira::Jira::tickets`) reads no comments, so it would add the `comment` field's total to the search and read a ticket's newest comments (`Reader::issue`) when the total grows.
+3. **Scheduled automations**, on OpenCode's scheduler. `automations` and `automation_runs`, home sessions with the allow-list as their permissions, approval, OpenCode automations created, paused, resumed, run and deleted through its API, runs heard through the home session's family and their section, Settings › Automations, cleanup, pausing on failures, Master's automation tools (`create_automation`, `list_automations`, `update_automation`, `delete_automation`, `run_automation_now`).
+4. **Event automations.** The event list from sync rounds' comparisons, filters, templates, one run per event (a child of the home session Junction starts itself) with the per-automation cap. Jira's "new comment" needs more from the round: its search (`jira::Jira::tickets`) reads no comments, so it would add the `comment` field's total to the search and read a ticket's newest comments (`Reader::issue`) when the total grows.
