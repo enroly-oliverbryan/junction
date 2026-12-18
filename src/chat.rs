@@ -506,6 +506,7 @@ impl ComposerHost for State {
         crate::review::sent(self, &session, &prompt.comments);
         session_view::composer::land(self, &session, &id, "prompt", tx);
         self.sound(crate::sounds::Sound::Sent);
+        self.reset_pr_wakes(&session);
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();
     }

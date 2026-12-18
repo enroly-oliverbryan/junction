@@ -67,6 +67,9 @@ pub struct Settings {
     pub notify: opencode_feature_notifications::Kinds,
     /// Which groups of sound effects play, and how loud (`sounds.rs`).
     pub sounds: crate::sounds::Sounds,
+    /// PR watching (`pr_watch.rs`): whether my open pull requests are watched by default, what
+    /// wakes their sessions, and after how many wakes in a row watching pauses.
+    pub pr_watch: PrWatch,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// Images, video and audio a reply names in inline code, or a tool call saved, drawn as a
@@ -138,6 +141,30 @@ impl BoardLayout {
     }
 }
 
+/// Settings › PR watching (`pr_watch.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrWatch {
+    /// Watch a pull request whose eye was never pressed.
+    pub default_on: bool,
+    /// What wakes a watched pull request's session: new review feedback, a newly failing check
+    /// on its head, and its turning conflicted. A merge or close always does.
+    pub feedback: bool,
+    pub ci: bool,
+    pub conflicts: bool,
+    /// Watching pauses after this many wakes in a row with no prompt from me between. 0 never.
+    pub pause_after: u32,
+}
+
+impl Default for PrWatch {
+    fn default() -> Self {
+        PrWatch { default_on: true, feedback: true, ci: true, conflicts: true, pause_after: 5 }
+    }
+}
+
+/// Settings › PR watching's choices for `PrWatch::pause_after`, 0 being Never.
+pub const PAUSE_STEPS: [u32; 5] = [3, 5, 10, 20, 0];
+
 /// A local repository checkout an agent can work in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Checkout {
@@ -189,6 +216,7 @@ impl Default for Settings {
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             sounds: crate::sounds::Sounds::default(),
+            pr_watch: PrWatch::default(),
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             folded: Vec::new(),

@@ -143,6 +143,11 @@ pub fn open_pr(dir: &std::path::Path, r: &PrRequest) -> Result<String, String> {
     }
 }
 
+/// An Actions job's whole log (plain text, a timestamp on each line), as `account`. Blocking.
+pub fn job_log(account: &str, repo: &str, job: u64) -> Result<String, String> {
+    gh_in(&std::env::temp_dir(), account, &["api", &format!("repos/{repo}/actions/jobs/{job}/logs")], None)
+}
+
 /// An open pull request as it is, read before updating it: its own head (what's pushed), the
 /// base it has (sent again only when it changes), and its title and description (what the
 /// update's diff is against).
@@ -237,6 +242,8 @@ fn page_size(alias: &str) -> usize {
     if alias == "mine" { 25 } else { 50 }
 }
 const MIN_PAGE: usize = 5;
+/// Watched pull requests one query reads (`GitHub::watch`).
+const WATCH_PER_QUERY: usize = 5;
 
 /// GitHub's gateway gave up on a query (502 or 504): a smaller page may get through.
 #[derive(Debug)]
@@ -368,6 +375,43 @@ impl GitHub {
             }
         }
         Ok((alias, json!({ "nodes": nodes })))
+    }
+
+    /// The watched pull requests (`pr_watch`), a few to a query: their state, head, checks and
+    /// feedback. A query that fails (logged) lists its pull requests as failed, so they're
+    /// neither forgotten nor taken as gone.
+    pub async fn watch(&self, targets: &[super::pr_watch::Target], prs: Vec<PullRequest>) -> super::pr_watch::Read {
+        let mut read = super::pr_watch::Read { targets: targets.iter().map(|t| t.id.clone()).collect(), prs, ..Default::default() };
+        for chunk in targets.chunks(WATCH_PER_QUERY) {
+            let parts: Vec<String> = chunk
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| {
+                    let (owner, name) = t.repo.split_once('/')?;
+                    Some(format!("p{i}: repository(owner: {}, name: {}) {{ pullRequest(number: {}) {{ {} }} }}", json!(owner), json!(name), t.number, super::pr_watch::FIELDS))
+                })
+                .collect();
+            let data = match self.post("watch", &format!("query {{ {} }}", parts.join(" "))).await {
+                Ok(v) if v["data"].is_object() => v["data"].clone(),
+                Ok(v) => {
+                    crate::log::error(format_args!("GitHub PR watch: {}", v["errors"][0]["message"].as_str().unwrap_or("no data")));
+                    read.failed.extend(chunk.iter().map(|t| t.id.clone()));
+                    continue;
+                }
+                Err(e) => {
+                    crate::log::error(format_args!("GitHub PR watch: {e}"));
+                    read.failed.extend(chunk.iter().map(|t| t.id.clone()));
+                    continue;
+                }
+            };
+            for (i, t) in chunk.iter().enumerate() {
+                let node = &data[format!("p{i}")]["pullRequest"];
+                if node.is_object() {
+                    read.seen.push(super::pr_watch::parse(&t.id, node, &self.account));
+                }
+            }
+        }
+        read
     }
 
     /// A GraphQL query's `data.s`. Errors beside data (a node GitHub couldn't resolve) are

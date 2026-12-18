@@ -42,6 +42,7 @@ pub const ALL: &[Scene] = &[
     ("detail", scene_detail),
     ("detail-list", scene_detail_list),
     ("detail-env", scene_detail_env),
+    ("detail-watch", scene_detail_watch),
     ("light", scene_light),
     ("accent", scene_accent),
     ("meeting-now", scene_meeting_now),
@@ -52,6 +53,7 @@ pub const ALL: &[Scene] = &[
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
     ("settings-checkouts", scene_settings_checkouts),
+    ("settings-pr-watch", scene_settings_pr_watch),
     ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
     ("context", scene_context),
@@ -470,6 +472,33 @@ pub(crate) fn scene_detail(s: &mut State) {
     s.inspector.set_open(true);
 }
 
+/// The detail with four pull requests, one per standing of PR watching: watched, paused after
+/// its wakes, watched with no session to wake, and not watched.
+pub(crate) fn scene_detail_watch(s: &mut State) {
+    use sources::pr_watch::Row;
+    scene_detail(s);
+    let Some(base) = s.prs.iter().find(|p| p.ticket_keys.iter().any(|k| k == "LUM-268")).cloned() else { return };
+    let pr = |number: u64, title: &str, ci: model::Ci| model::PullRequest {
+        id: format!("lumen-labs/lumen#{number}"),
+        number,
+        title: format!("LUM-268: {title}"),
+        url: format!("https://github.com/lumen-labs/lumen/pull/{number}"),
+        ci,
+        approvals: 0,
+        ..base.clone()
+    };
+    let paused = pr(8987, "archived tags stay out of search", model::Ci::Failing);
+    let unrouted = pr(8988, "migrate archived flags", model::Ci::Passing);
+    let off = pr(8989, "copy for the empty menu", model::Ci::Pending);
+    let row = |p: &model::PullRequest| Row { pr: p.id.clone(), looked: true, ..Row::default() };
+    s.watches = vec![
+        Row { wakes: 5, session: Some("ses_x".into()), ..row(&paused) },
+        Row { unrouted: true, ..row(&unrouted) },
+        Row { watch: Some(false), ..row(&off) },
+    ];
+    s.prs.extend([paused, unrouted, off]);
+}
+
 /// The detail with its pull request on a feature env: Open and copy the admin link.
 pub(crate) fn scene_detail_env(s: &mut State) {
     scene_detail(s);
@@ -597,6 +626,12 @@ pub(crate) fn scene_settings_checkouts(s: &mut State) {
     s.form.page = setup::SettingsPage::Checkouts;
     s.form.session_folders = Some(sources::session_folders::Usage { folders: 6, bytes: 48_300_000 });
     s.form.confirm_purge = true;
+}
+
+/// Settings › PR watching.
+pub(crate) fn scene_settings_pr_watch(s: &mut State) {
+    scene_settings(s);
+    s.form.page = setup::SettingsPage::PrWatch;
 }
 
 pub(crate) fn scene_settings(s: &mut State) {

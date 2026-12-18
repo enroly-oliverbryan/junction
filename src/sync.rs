@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, self_update, session_folders, usage};
+use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, pr_watch, self_update, session_folders, usage};
 use crate::store::Store;
 
 /// A sync round: GitHub, then Jira (pull requests decide which tickets Jira fetches). Atlassian
@@ -189,6 +189,8 @@ pub enum Event {
     SessionFolders(session_folders::Usage),
     /// What a purge of them did.
     Purged(session_folders::Purged),
+    /// The pull requests' watches, after a round's look at them.
+    PrWatch(Vec<pr_watch::Row>),
 }
 
 /// The UI's end of the worker.
@@ -231,6 +233,7 @@ pub fn spawn(store: Store, wake: rune::Waker, settings: Settings) -> Link {
                 service_tried: None,
                 round: None,
                 round_again: false,
+                watch_sending: Arc::new(AtomicBool::new(false)),
             };
             rt.block_on(worker.run(cmd_rx, done_rx));
         })
@@ -314,7 +317,9 @@ enum Outcome<T> {
 
 /// A source task's result, for the worker to apply.
 enum Done {
-    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>> },
+    /// `watch`: the watched pull requests as read after the fetch (`GitHub::watch`), while
+    /// OpenCode is on.
+    GitHub { client: Option<GitHub>, generation: u64, outcome: Outcome<Vec<PullRequest>>, watch: Option<pr_watch::Read> },
     Jira { client: Option<Jira>, generation: u64, outcome: Outcome<Vec<Ticket>> },
     Calendar { client: Option<Calendar>, generation: u64, outcome: Outcome<Vec<CalEvent>> },
     /// What the OpenCode probe found, and whether to start the service if it's down.
@@ -345,6 +350,8 @@ struct Worker {
     service_tried: Option<std::time::Instant>,
     /// The sync round under way, if any.
     round: Option<Round>,
+    /// A round's PR watch is being delivered (`deliver_watch`).
+    watch_sending: Arc<AtomicBool>,
     /// A round was asked for while one was under way: it's the next one.
     round_again: bool,
 }
@@ -581,13 +588,16 @@ impl Worker {
     /// for meanwhile (or made stale by a settings change) starts.
     fn finished(&mut self, d: Done) {
         match d {
-            Done::GitHub { client, generation, outcome } => {
+            Done::GitHub { client, generation, outcome, watch } => {
                 let (current, again) = self.github.finish(client, generation);
                 if current {
                     if let Outcome::Fetched(prs) = &outcome {
                         self.involved = involved_keys(prs);
                     }
                     self.apply(Source::GitHub, outcome, |store, prs, at| store.replace_prs(prs, at), |prs, at| Event::Prs { prs, at });
+                    if let Some(read) = watch {
+                        self.deliver_watch(read);
+                    }
                 }
                 if again {
                     self.sync_github();
@@ -650,6 +660,32 @@ impl Worker {
         }
     }
 
+    /// Delivers a round's PR watch read on a thread (git, `gh` and OpenCode block), then sends
+    /// the UI the watches as they are. One at a time: a round ending meanwhile leaves its read,
+    /// and the next round finds the same changes again.
+    fn deliver_watch(&self, read: pr_watch::Read) {
+        if self.watch_sending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (sending, on, account) = (self.watch_sending.clone(), self.settings.pr_watch, self.settings.github_account.clone().unwrap_or_default());
+        self.agent_thread(move |store, emit| {
+            match store {
+                Ok(store) => {
+                    let server = opencode::server(&opencode::endpoint().0);
+                    let send = |session: &str, body: serde_json::Value| server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)).map(|_| ()).map_err(|e| e.to_string());
+                    let log = |repo: &str, job: u64| github::job_log(&account, repo, job);
+                    pr_watch::deliver(&store, &read, &on, &send, &log);
+                    match store.pr_watch_rows() {
+                        Ok(rows) => emit(Event::PrWatch(rows)),
+                        Err(e) => crate::log::error(format_args!("reading PR watches: {e}")),
+                    }
+                }
+                Err(e) => crate::log::error(format_args!("PR watching: {e}")),
+            }
+            sending.store(false, Ordering::Release);
+        });
+    }
+
     /// An update job, on its own thread (a build takes minutes).
     fn update(&self, job: self_update::Job) {
         let emit = self.emit.clone();
@@ -671,6 +707,8 @@ impl Worker {
         let Some((client, generation)) = self.github.start() else { return true };
         // What a search that fails keeps (`GitHub::pull_requests`).
         let last = self.store.prs().unwrap_or_default();
+        // PR watching reads what's watched once the fetch says what's open.
+        let watching = self.settings.opencode.then(|| (self.store.pr_watch_rows().unwrap_or_default(), self.settings.pr_watch));
         let (emit, done) = (self.emit.clone(), self.done.clone());
         tokio::spawn(async move {
             emit.send(Event::Syncing(Source::GitHub));
@@ -683,15 +721,21 @@ impl Worker {
                     .await
                     .unwrap_or_else(|e| Err(format!("GitHub: {e}"))),
             };
-            let (client, outcome) = match client {
+            let (client, outcome, watch) = match client {
                 Ok(g) => match g.pull_requests(&last).await {
-                    Ok(prs) => (Some(g), Outcome::Fetched(prs)),
+                    Ok(prs) => {
+                        let watch = match &watching {
+                            Some((rows, on)) => Some(g.watch(&pr_watch::targets(&prs, rows, on), prs.clone()).await),
+                            None => None,
+                        };
+                        (Some(g), Outcome::Fetched(prs), watch)
+                    }
                     // Fetch a fresh token next time (it may have been rotated by `gh auth refresh`).
-                    Err(e) => (None, Outcome::Failed(e.to_string())),
+                    Err(e) => (None, Outcome::Failed(e.to_string()), None),
                 },
-                Err(e) => (None, Outcome::Failed(e)),
+                Err(e) => (None, Outcome::Failed(e), None),
             };
-            let _ = done.send(Done::GitHub { client, generation, outcome });
+            let _ = done.send(Done::GitHub { client, generation, outcome, watch });
         });
         true
     }

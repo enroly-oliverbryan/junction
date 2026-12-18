@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Ticket};
+use crate::sources::pr_watch::Row as WatchRow;
 
 pub struct Store {
     conn: Connection,
@@ -209,6 +210,27 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE agent_sessions DROP COLUMN role;
      DROP TABLE IF EXISTS pr_feedback;
      DROP TABLE IF EXISTS pr_feedback_watch;",
+    // PR watching (`sources/pr_watch.rs`), by pull request id: the eye's choice (`watch`, NULL
+    // following the default), the last look's state (`looked` once there was one), the wakes in
+    // a row, the session last woken, and the pull request as last on the board. `pr_watch_seen`
+    // holds the feedback seen on each, by GitHub's node id.
+    "CREATE TABLE IF NOT EXISTS pr_watch (
+         pr          TEXT PRIMARY KEY,
+         watch       INTEGER,
+         looked      INTEGER NOT NULL DEFAULT 0,
+         head        TEXT NOT NULL DEFAULT '',
+         ci_seen     TEXT NOT NULL DEFAULT '[]',
+         conflicting INTEGER NOT NULL DEFAULT 0,
+         wakes       INTEGER NOT NULL DEFAULT 0,
+         session     TEXT,
+         unrouted    INTEGER NOT NULL DEFAULT 0,
+         data        TEXT
+     );
+     CREATE TABLE IF NOT EXISTS pr_watch_seen (
+         pr TEXT NOT NULL,
+         id TEXT NOT NULL,
+         PRIMARY KEY (pr, id)
+     );",
 ];
 
 impl Store {
@@ -406,6 +428,96 @@ impl Store {
             self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;
         }
         Ok(())
+    }
+
+    /// Every pull request's watch (`sources/pr_watch.rs`).
+    pub fn pr_watch_rows(&self) -> rusqlite::Result<Vec<WatchRow>> {
+        let mut stmt = self.conn.prepare("SELECT pr, watch, looked, head, ci_seen, conflicting, wakes, session, unrouted, data FROM pr_watch ORDER BY pr")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(WatchRow {
+                pr: r.get(0)?,
+                watch: r.get(1)?,
+                looked: r.get(2)?,
+                head: r.get(3)?,
+                ci_seen: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                conflicting: r.get(5)?,
+                wakes: r.get(6)?,
+                session: r.get(7)?,
+                unrouted: r.get(8)?,
+                data: r.get::<_, Option<String>>(9)?.and_then(|d| serde_json::from_str(&d).ok()),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// The feedback seen on a watched pull request, by GitHub's node id.
+    pub fn pr_watch_seen(&self, pr: &str) -> rusqlite::Result<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM pr_watch_seen WHERE pr = ?1")?;
+        let rows = stmt.query_map([pr], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    /// The eye's choice for a pull request (None: the default), which also resets its wakes in a
+    /// row and whether it found a session.
+    pub fn set_pr_watch(&self, pr: &str, watch: Option<bool>) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO pr_watch (pr, watch) VALUES (?1, ?2)
+             ON CONFLICT (pr) DO UPDATE SET watch = excluded.watch, wakes = 0, unrouted = 0",
+            params![pr, watch],
+        )?;
+        Ok(())
+    }
+
+    /// A prompt from me in `session`: the pull requests it was woken for start counting again.
+    pub fn reset_pr_wakes(&self, session: &str) -> rusqlite::Result<usize> {
+        self.conn.execute("UPDATE pr_watch SET wakes = 0 WHERE session = ?1 AND wakes > 0", [session])
+    }
+
+    /// Records a look at a watched pull request (`pr_watch::step`) and how it went for its session.
+    pub fn pr_watch_look(&self, pr: &PullRequest, step: &crate::sources::pr_watch::Step, wake: &crate::sources::pr_watch::Wake) -> rusqlite::Result<()> {
+        use crate::sources::pr_watch::Wake;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("INSERT OR IGNORE INTO pr_watch (pr) VALUES (?1)", [&pr.id])?;
+        tx.execute(
+            "UPDATE pr_watch SET looked = 1, head = ?2, ci_seen = ?3, conflicting = ?4, data = ?5 WHERE pr = ?1",
+            params![pr.id, step.head, serde_json::to_string(&step.ci_seen).expect("strings serialise"), step.conflicting, serde_json::to_string(pr).expect("PullRequest serialises")],
+        )?;
+        match wake {
+            Wake::None => {}
+            Wake::Unrouted => {
+                tx.execute("UPDATE pr_watch SET unrouted = 1 WHERE pr = ?1", [&pr.id])?;
+            }
+            Wake::Sent { session, counts } => {
+                tx.execute(
+                    "UPDATE pr_watch SET unrouted = 0, session = ?2, wakes = wakes + ?3 WHERE pr = ?1",
+                    params![pr.id, session, u32::from(*counts)],
+                )?;
+            }
+        }
+        let mut seen = tx.prepare("INSERT OR IGNORE INTO pr_watch_seen (pr, id) VALUES (?1, ?2)")?;
+        for id in &step.seen {
+            seen.execute(params![pr.id, id])?;
+        }
+        drop(seen);
+        tx.commit()
+    }
+
+    /// A pull request no longer watched: what it saw goes, so watching it again is a first look.
+    /// One the eye never set goes whole.
+    pub fn pr_watch_unlook(&self, pr: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM pr_watch WHERE pr = ?1 AND watch IS NULL", [pr])?;
+        tx.execute("UPDATE pr_watch SET looked = 0, head = '', ci_seen = '[]', conflicting = 0, wakes = 0, unrouted = 0 WHERE pr = ?1", [pr])?;
+        tx.execute("DELETE FROM pr_watch_seen WHERE pr = ?1", [pr])?;
+        tx.commit()
+    }
+
+    /// A watched pull request merged, closed or gone: its watch ends.
+    pub fn pr_watch_end(&self, pr: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM pr_watch WHERE pr = ?1", [pr])?;
+        tx.execute("DELETE FROM pr_watch_seen WHERE pr = ?1", [pr])?;
+        tx.commit()
     }
 
     /// Every message's reactions, each message's in the order they came.
@@ -669,10 +781,12 @@ mod tests {
         // Rows from before the master was removed: an ordinary session, the master and an
         // archived one, then the migration dropping them.
         let conn = Connection::open_in_memory().unwrap();
-        for step in &MIGRATIONS[..MIGRATIONS.len() - 1] {
+        // The steps up to the one removing the master.
+        let master = MIGRATIONS.iter().position(|m| m.contains("ALTER TABLE agent_sessions DROP COLUMN role")).unwrap();
+        for step in &MIGRATIONS[..master] {
             conn.execute_batch(step).unwrap();
         }
-        conn.execute_batch(&format!("PRAGMA user_version = {}", MIGRATIONS.len() - 1)).unwrap();
+        conn.execute_batch(&format!("PRAGMA user_version = {master}")).unwrap();
         for (id, role) in [("ses_old", ""), ("ses_m", "master"), ("ses_a", "master-archived")] {
             conn.execute(
                 "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, role)
@@ -776,5 +890,41 @@ mod tests {
         s.replace_tickets(&[], 100).unwrap();
         s.record_error("jira", "HTTP 500").unwrap();
         assert_eq!(s.sync_state("jira").unwrap(), SyncState { last_ok: Some(100), last_error: Some("HTTP 500".into()) });
+    }
+
+    #[test]
+    fn a_pr_watch_records_its_looks_wakes_and_end() {
+        use crate::sources::pr_watch::{Step, Wake};
+        let s = Store::in_memory().unwrap();
+        let pr = crate::model::pr(7, "LUM-7: copy");
+        let step = |head: &str, seen: &[&str]| Step { head: head.into(), ci_seen: vec!["Test".into()], conflicting: true, seen: seen.iter().map(|x| x.to_string()).collect(), ..Step::default() };
+        s.pr_watch_look(&pr, &step("a", &["c1"]), &Wake::None).unwrap();
+        let row = &s.pr_watch_rows().unwrap()[0];
+        assert_eq!((row.looked, row.head.as_str(), row.ci_seen.as_slice(), row.conflicting, row.watch), (true, "a", &["Test".to_owned()][..], true, None));
+        assert_eq!(row.data.as_ref().map(|p| p.number), Some(7));
+        s.pr_watch_look(&pr, &step("b", &["c2"]), &Wake::Sent { session: "ses_1".into(), counts: true }).unwrap();
+        s.pr_watch_look(&pr, &step("b", &[]), &Wake::Sent { session: "ses_1".into(), counts: true }).unwrap();
+        let row = &s.pr_watch_rows().unwrap()[0];
+        assert_eq!((row.wakes, row.session.as_deref(), row.unrouted), (2, Some("ses_1"), false));
+        assert_eq!(s.pr_watch_seen(&pr.id).unwrap().len(), 2);
+        s.pr_watch_look(&pr, &step("b", &[]), &Wake::Unrouted).unwrap();
+        assert!(s.pr_watch_rows().unwrap()[0].unrouted);
+        // A prompt in the session counts afresh; the eye does too, and keeps its choice.
+        assert_eq!(s.reset_pr_wakes("ses_1").unwrap(), 1);
+        assert_eq!(s.pr_watch_rows().unwrap()[0].wakes, 0);
+        s.set_pr_watch(&pr.id, Some(false)).unwrap();
+        let row = &s.pr_watch_rows().unwrap()[0];
+        assert_eq!((row.watch, row.unrouted, row.looked), (Some(false), false, true));
+        // Not watched: forgets what it saw, keeping the eye's choice; one without a choice goes.
+        s.pr_watch_unlook(&pr.id).unwrap();
+        let row = &s.pr_watch_rows().unwrap()[0];
+        assert_eq!((row.watch, row.looked, row.head.as_str()), (Some(false), false, ""));
+        assert!(s.pr_watch_seen(&pr.id).unwrap().is_empty());
+        let other = crate::model::pr(8, "LUM-8: x");
+        s.pr_watch_look(&other, &step("a", &["c9"]), &Wake::None).unwrap();
+        s.pr_watch_unlook(&other.id).unwrap();
+        assert_eq!(s.pr_watch_rows().unwrap().len(), 1);
+        s.pr_watch_end(&pr.id).unwrap();
+        assert!(s.pr_watch_rows().unwrap().is_empty());
     }
 }

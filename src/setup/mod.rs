@@ -46,6 +46,7 @@ pub enum SettingsPage {
     OpenCode,
     Checkouts,
     Models,
+    PrWatch,
     Usage,
     Updates,
 }
@@ -54,7 +55,7 @@ pub enum SettingsPage {
 const GROUPS: [(&str, &[SettingsPage]); 4] = [
     ("General", &[SettingsPage::Appearance, SettingsPage::Board, SettingsPage::Chat, SettingsPage::Notifications]),
     ("Connections", &[SettingsPage::Jira, SettingsPage::GitHub, SettingsPage::Calendar, SettingsPage::OpenCode]),
-    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Usage]),
+    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::PrWatch, SettingsPage::Usage]),
     ("Junction", &[SettingsPage::Updates]),
 ];
 
@@ -75,6 +76,7 @@ impl SettingsPage {
             SettingsPage::OpenCode => "OpenCode",
             SettingsPage::Checkouts => "Checkouts",
             SettingsPage::Models => "Models",
+            SettingsPage::PrWatch => "PR watching",
             SettingsPage::Usage => "Usage limits",
             SettingsPage::Updates => "Updates",
         }
@@ -93,6 +95,7 @@ impl SettingsPage {
             SettingsPage::OpenCode => "opencode",
             SettingsPage::Checkouts => "checkouts",
             SettingsPage::Models => "models",
+            SettingsPage::PrWatch => "pr-watching",
             SettingsPage::Usage => "usage",
             SettingsPage::Updates => "updates",
         }
@@ -111,6 +114,7 @@ impl SettingsPage {
             SettingsPage::OpenCode => "service cli install update version start serve",
             SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
             SettingsPage::Models => "providers start agent picker show hide",
+            SettingsPage::PrWatch => "pull requests github watch wake review feedback comments ci checks failing conflicts rebase merge merged closed pause auto fix",
             SettingsPage::Usage => "claude code codex plan limits",
             SettingsPage::Updates => "version build master restart repository check",
         }
@@ -514,6 +518,7 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::OpenCode => vec![opencode_section(s, k)],
         SettingsPage::Checkouts => vec![checkouts_section(s, k), session_folders_section(s, k, layer)],
         SettingsPage::Models => models_sections(s, k),
+        SettingsPage::PrWatch => vec![crate::pr_watch::settings_section(s, k)],
         SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
         SettingsPage::Updates => vec![crate::update::settings_section(s, k)],
     }
@@ -589,7 +594,8 @@ mod tests {
     #[test]
     fn search_finds_pages_by_what_is_on_them() {
         let hits = |q: &str| SettingsPage::all().filter(|p| p.matches(q)).collect::<Vec<_>>();
-        assert_eq!(hits("").len(), 12, "no query lists every page");
+        assert_eq!(hits("").len(), 13, "no query lists every page");
+        assert_eq!(hits("conflicts"), [SettingsPage::PrWatch]);
         assert_eq!(hits("accent"), [SettingsPage::Appearance]);
         assert_eq!(hits("volume"), [SettingsPage::Notifications]);
         assert_eq!(hits("usage"), [SettingsPage::Usage]);

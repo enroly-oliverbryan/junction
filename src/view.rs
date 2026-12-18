@@ -1315,24 +1315,29 @@ fn ticket_info(s: &State, t: &Ticket, k: &Kit) -> El {
     // Status, assignee and actions on the left; the pull requests take the room to their right.
     let mut summary = row().w_full().items_start().gap(24.0).child(col().gap(14.0).child(fields).child(actions));
     if !prs.is_empty() {
-        summary = summary.child(detail_prs(&prs, k).grow(1.0).shrink().w(0.0));
+        summary = summary.child(detail_prs(s, &prs, k).grow(1.0).shrink().w(0.0));
     }
     pane.child(summary)
 }
 
 /// The ticket's pull requests in its detail: a row each that opens it on GitHub.
-fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
+fn detail_prs(s: &State, prs: &[&PullRequest], k: &Kit) -> El {
     let c = &k.c;
     let mut list = col().gap(6.0).child(text("Pull requests").font(k.ty.small).color(c.text_faint).role("heading"));
     for pr in prs {
         let url = pr.url.clone();
+        let eye = crate::pr_watch::eye(s, pr, k);
+        let mut state = env_and_state(pr, k);
+        if let Some(words) = eye.as_ref().and_then(|(_, w)| w.clone()) {
+            state = state.flex_wrap().child(text("·").font(k.ty.small).color(c.text_faint)).child(words);
+        }
         let info = col()
             .grow(1.0)
             .shrink()
             .w(0.0)
             .gap(4.0)
             .child(text(format!("#{} {}", pr.number, pr.title)).font(k.ty.ui).color(c.text_base).wrap().max_lines(2))
-            .child(env_and_state(pr, k));
+            .child(state);
         // The row is the one control: an icon says where it goes.
         let row_ = row()
             .key(format!("detail-pr-{}", pr.id))
@@ -1346,6 +1351,7 @@ fn detail_prs(prs: &[&PullRequest], k: &Kit) -> El {
             .radius(k.radius.sm)
             .border(1.0, c.border_muted)
             .child(info)
+            .children(eye.map(|(button, _)| button.my(-6.0)))
             .child(icon(&OPEN_EXTERNAL, 14.0).color(c.text_faint).a11y_hidden())
             .on_press(opens(url));
         list = list.child(k.interactive(row_));

@@ -20,6 +20,7 @@ mod model;
 mod notifications;
 mod pickers;
 mod pr_suggest;
+mod pr_watch;
 mod quotes;
 mod reactions;
 mod review;
@@ -65,6 +66,8 @@ pub struct SourceStatus {
 pub struct State {
     pub tickets: Vec<Ticket>,
     pub prs: Vec<PullRequest>,
+    /// The pull requests' watches as the store has them (`pr_watch.rs`).
+    pub watches: Vec<sources::pr_watch::Row>,
     /// The ticket the side pane shows. None while it shows a standalone session's chat.
     pub selected: Option<String>,
     /// The side pane: the selected ticket's detail and its session's chat, or a standalone
@@ -287,6 +290,7 @@ impl State {
                 self.jira = SourceStatus { last_ok: Some(at), ..SourceStatus::default() };
                 self.keep_selection_valid();
             }
+            Event::PrWatch(rows) => self.watches = rows,
             Event::Prs { prs, at } => {
                 self.prs = prs;
                 self.github = SourceStatus { last_ok: Some(at), ..SourceStatus::default() };
@@ -358,6 +362,7 @@ fn init() -> State {
         shortcuts_open: false,
         tickets: Vec::new(),
         prs: Vec::new(),
+        watches: Vec::new(),
         selected: None,
         copied: None,
         toasts: Default::default(),
@@ -388,6 +393,7 @@ fn init() -> State {
             Ok(db) => {
                 s.tickets = db.tickets().unwrap_or_default();
                 s.prs = db.prs().unwrap_or_default();
+                s.watches = db.pr_watch_rows().unwrap_or_default();
                 s.agents = agent::Agents::loaded(db.agent_sessions().unwrap_or_default());
                 s.agents.live.marked_unread = agent_live::marked_unread(&db);
                 s.agents.commits.list = db.pending_commits().unwrap_or_default();
