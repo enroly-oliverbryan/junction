@@ -239,6 +239,8 @@ impl State {
                 st.signing_in = false;
                 st.needs_sign_in = false;
             }
+            Event::JiraMayWrite(may) => self.form.jira_may_write = may,
+            Event::TicketMoved { key, status, result } => self.ticket_moved(key, status, result),
             Event::JiraSites(sites) => {
                 self.jira.signing_in = false;
                 self.jira.needs_sign_in = false;

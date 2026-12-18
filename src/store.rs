@@ -231,6 +231,12 @@ const MIGRATIONS: &[&str] = &[
          id TEXT NOT NULL,
          PRIMARY KEY (pr, id)
      );",
+    // Pull requests whose tickets were moved to the ready status in Jira, or that were already
+    // ready when moving was turned on (`sources/jira_moves.rs`): each moves its tickets once.
+    "CREATE TABLE IF NOT EXISTS jira_moved_prs (
+         pr TEXT PRIMARY KEY,
+         at INTEGER NOT NULL
+     );",
 ];
 
 impl Store {
@@ -517,6 +523,24 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM pr_watch WHERE pr = ?1", [pr])?;
         tx.execute("DELETE FROM pr_watch_seen WHERE pr = ?1", [pr])?;
+        tx.commit()
+    }
+
+    /// The pull requests whose tickets were moved (or were ready when moving was turned on).
+    pub fn moved_prs(&self) -> rusqlite::Result<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT pr FROM jira_moved_prs")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    }
+
+    pub fn mark_prs_moved(&self, prs: &[String], now: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut ins = tx.prepare("INSERT OR IGNORE INTO jira_moved_prs (pr, at) VALUES (?1, ?2)")?;
+            for pr in prs {
+                ins.execute(params![pr, now])?;
+            }
+        }
         tx.commit()
     }
 
@@ -890,6 +914,16 @@ mod tests {
         s.replace_tickets(&[], 100).unwrap();
         s.record_error("jira", "HTTP 500").unwrap();
         assert_eq!(s.sync_state("jira").unwrap(), SyncState { last_ok: Some(100), last_error: Some("HTTP 500".into()) });
+    }
+
+    #[test]
+    fn moved_prs_are_kept_once() {
+        let s = Store::in_memory().unwrap();
+        s.mark_prs_moved(&["o/r#1".into(), "o/r#2".into()], 1).unwrap();
+        s.mark_prs_moved(&["o/r#1".into()], 2).unwrap();
+        let mut got: Vec<String> = s.moved_prs().unwrap().into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["o/r#1", "o/r#2"]);
     }
 
     #[test]

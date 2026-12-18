@@ -21,8 +21,10 @@ const MCP_URL: &str = "https://mcp.atlassian.com/v2/mcp";
 const KEYCHAIN_SERVICE: &str = "dev.junction.atlassian-mcp";
 /// Fixed so the redirect URI registered with the client stays valid across launches.
 const REDIRECT_PORT: u16 = 47_821;
-const SCOPES: &[&str] =
-    &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface"];
+/// `write:jira:agent-interface` moves tickets (`jira_moves`); a sign-in from before it was asked
+/// for can't, and Settings asks for a new one (`may_write`).
+const SCOPES: &[&str] = &["read:me", "read:account", "offline_access", "read:jira:agent-interface", "search:jira:agent-interface", WRITE_SCOPE];
+const WRITE_SCOPE: &str = "write:jira:agent-interface";
 /// The custom field Jira's "Flag" action sets. Its id differs per site, so it's found by name.
 const FLAGGED_NAME: &str = "Flagged";
 /// Ticket keys from pull requests the board's JQL names at most (`key in (...)`).
@@ -127,6 +129,18 @@ async fn manager() -> Result<AuthorizationManager, Error> {
 pub async fn stored_session() -> Result<Option<AuthorizationManager>, Error> {
     let mut m = manager().await?;
     Ok(if m.initialize_from_store().await? { Some(m) } else { None })
+}
+
+/// Whether the stored sign-in may move tickets: None when there's none, or it doesn't say what
+/// it was granted. Blocking (the Keychain).
+pub fn may_write() -> Option<bool> {
+    let bytes = oauth::read_secret(KEYCHAIN_SERVICE).ok()??;
+    let creds: StoredCredentials = serde_json::from_slice(&bytes).ok()?;
+    granted_write(&creds.granted_scopes)
+}
+
+fn granted_write(granted: &[String]) -> Option<bool> {
+    (!granted.is_empty()).then(|| granted.iter().any(|s| s == WRITE_SCOPE))
 }
 
 /// Interactive sign-in: opens the browser and waits (up to five minutes) for the redirect.
@@ -325,6 +339,28 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// Moves ticket `key` into `status` through the workflow transition that lands there.
+    /// Returns the status it landed in.
+    pub async fn move_to(&self, key: &str, status: &str) -> Result<String, Error> {
+        let v = call(
+            &self.peer,
+            "transitionJiraIssue",
+            json!({ "cloudId": self.site.cloud_id, "issueIdOrKey": key, "targetStatus": { "name": status }, "actionSource": "model_tool_call" }),
+        )
+        .await?;
+        Ok(landed(&v).unwrap_or_else(|| status.to_owned()))
+    }
+}
+
+/// The status `transitionJiraIssue` says the ticket landed in.
+fn landed(v: &Value) -> Option<String> {
+    let d = &v["data"];
+    [&d["status"]["name"], &d["status"], &d["toStatus"]["name"], &d["landedStatus"]["name"], &d["landedStatus"], &d["fields"]["status"]["name"]]
+        .into_iter()
+        .find_map(|s| s.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+}
+
 /// `getJiraIssue`'s answer into an `Issue`, without comments.
 pub fn parse_issue(v: &Value, site_url: &str) -> Result<Issue, Error> {
     let data = &v["data"];
@@ -454,6 +490,21 @@ fn normalise_time(s: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_without_the_write_scope_cant_move_tickets() {
+        let scopes = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(granted_write(&scopes(&["read:jira:agent-interface", WRITE_SCOPE])), Some(true));
+        assert_eq!(granted_write(&scopes(&["read:jira:agent-interface"])), Some(false));
+        assert_eq!(granted_write(&[]), None, "it doesn't say");
+    }
+
+    #[test]
+    fn a_move_says_where_it_landed() {
+        assert_eq!(landed(&json!({"data": {"status": {"name": "Code Review"}}})).as_deref(), Some("Code Review"));
+        assert_eq!(landed(&json!({"data": {"status": "In Progress"}})).as_deref(), Some("In Progress"));
+        assert_eq!(landed(&json!({"data": {}})), None);
+    }
 
     #[test]
     fn parses_a_search_page() {

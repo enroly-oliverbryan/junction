@@ -21,6 +21,7 @@ mod board;
 mod chat;
 mod checkouts;
 mod connections;
+mod jira_moves;
 mod models;
 mod notifications;
 
@@ -108,7 +109,7 @@ impl SettingsPage {
             SettingsPage::Board => "columns status statuses jira todo doing waiting release",
             SettingsPage::Chat => "editor open files in links wrap code blocks lines media images video audio gallery suggest next prompt suggestions emoji reactions react auto accept approve permissions",
             SettingsPage::Notifications => "sounds volume permission question run finishes fails events actions errors bell",
-            SettingsPage::Jira => "atlassian site project key board type scrum kanban sprints tickets sign in",
+            SettingsPage::Jira => "atlassian site project key board type scrum kanban sprints tickets sign in move status transition in progress code review",
             SettingsPage::GitHub => "gh account pull requests cli login",
             SettingsPage::Calendar => "meetings oauth client id secret sign in",
             SettingsPage::OpenCode => "service cli install update version start serve",
@@ -147,6 +148,8 @@ pub struct Form {
     /// The `Select` that's open, by key.
     pub open: Option<String>,
     pub sites: Vec<Site>,
+    /// Whether the Jira sign-in may move tickets; None until a connect said, or when it can't tell.
+    pub jira_may_write: Option<bool>,
     /// None until `gh` answered.
     pub accounts: Option<Result<Vec<Account>, String>>,
     pub page: SettingsPage,
@@ -196,6 +199,7 @@ impl Form {
             replace_client: false,
             open: None,
             sites: Vec::new(),
+            jira_may_write: None,
             accounts: None,
             page: SettingsPage::default(),
             search: TextEdit::new(""),
@@ -512,7 +516,7 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::Board => vec![columns_section(s, k, layer)],
         SettingsPage::Chat => vec![chat_section(s, k)],
         SettingsPage::Notifications => vec![notify_section(s, k), sounds_section(s, k)],
-        SettingsPage::Jira => vec![jira_section(s, k, layer)],
+        SettingsPage::Jira => vec![jira_section(s, k, layer), jira_moves::moves_section(s, k, layer)],
         SettingsPage::GitHub => vec![github_section(s, k, layer)],
         SettingsPage::Calendar => vec![calendar_section(s, k)],
         SettingsPage::OpenCode => vec![opencode_section(s, k)],

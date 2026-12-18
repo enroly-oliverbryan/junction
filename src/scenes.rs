@@ -54,6 +54,7 @@ pub const ALL: &[Scene] = &[
     ("settings-models", scene_settings_models),
     ("settings-checkouts", scene_settings_checkouts),
     ("settings-pr-watch", scene_settings_pr_watch),
+    ("settings-jira-moves", scene_settings_jira_moves),
     ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
     ("context", scene_context),
@@ -626,6 +627,14 @@ pub(crate) fn scene_settings_checkouts(s: &mut State) {
     s.form.page = setup::SettingsPage::Checkouts;
     s.form.session_folders = Some(sources::session_folders::Usage { folders: 6, bytes: 48_300_000 });
     s.form.confirm_purge = true;
+}
+
+/// Settings › Jira with moving tickets on, and a sign-in from before Junction could write.
+pub(crate) fn scene_settings_jira_moves(s: &mut State) {
+    scene_settings(s);
+    s.settings.jira_moves.on = true;
+    s.form.jira_may_write = Some(false);
+    s.form.page = setup::SettingsPage::Jira;
 }
 
 /// Settings › PR watching.

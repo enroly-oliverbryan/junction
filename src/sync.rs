@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{context_tool, opencode, opencode_install, opencode_live, opencode_service, pr_watch, self_update, session_folders, usage};
+use crate::sources::{context_tool, jira_moves, opencode, opencode_install, opencode_live, opencode_service, pr_watch, self_update, session_folders, usage};
 use crate::store::Store;
 
 /// A sync round: GitHub, then Jira (pull requests decide which tickets Jira fetches). Atlassian
@@ -155,6 +155,10 @@ pub enum Event {
     Idle(Source),
     /// The Atlassian sites the signed-in account can read, on every Jira connect.
     JiraSites(Vec<Site>),
+    /// Whether the Jira sign-in may move tickets (`jira::may_write`), on every Jira connect.
+    JiraMayWrite(Option<bool>),
+    /// A ticket was moved in Jira (`jira_moves`), or wasn't: where it landed, or why not.
+    TicketMoved { key: String, status: String, result: Result<String, String> },
     GhAccounts(Result<Vec<github::Account>, String>),
     /// What the OpenCode probe found (sent on every probe while OpenCode is on).
     OpenCode(opencode::Status),
@@ -453,7 +457,11 @@ impl Worker {
                             self.send(Event::OpenCodeInstalled(Err(format!("couldn't start the install: {e}"))));
                         }
                     }
-                    Some(Command::StartAgent(req)) => self.agent_thread(move |store, emit| start_agent(store, emit, *req)),
+                    Some(Command::StartAgent(req)) => {
+                        let moves = &self.settings.jira_moves;
+                        let mover = moves.on.then(|| (self.mover(), moves.started.clone(), self.settings.columns.clone()));
+                        self.agent_thread(move |store, emit| start_agent(store, emit, *req, mover));
+                    }
                     Some(Command::ResendFirstPrompt(id)) => self.agent_thread(move |store, emit| resend_first_prompt(store, emit, &id)),
                     Some(Command::DisconnectAgent { session, ticket_key }) => self.agent_thread(move |store, emit| disconnect_agent(store, emit, &session, &ticket_key)),
                     Some(Command::RenameAgent { session, title }) => self.agent_thread(move |store, emit| rename_agent(store, emit, &session, &title)),
@@ -503,6 +511,13 @@ impl Worker {
                     }
                     Some(Command::Settings(next)) => {
                         let prev = std::mem::replace(&mut self.settings, *next);
+                        if self.settings.jira_moves.on && !prev.jira_moves.on {
+                            // What's ready now doesn't move: only what becomes ready from here.
+                            let ready = jira_moves::baseline(&self.store.prs().unwrap_or_default());
+                            if let Err(e) = self.store.mark_prs_moved(&ready, chrono::Utc::now().timestamp()) {
+                                crate::log::error(format_args!("noting the ready pull requests: {e}"));
+                            }
+                        }
                         let s = &self.settings;
                         let github_changed = prev.github_account != s.github_account || prev.jira_project != s.jira_project;
                         let jira_changed = github_changed
@@ -576,6 +591,7 @@ impl Worker {
             }
             Some(Round::Jira) => {
                 self.round = None;
+                self.move_for_prs();
                 if std::mem::take(&mut self.round_again) {
                     self.start_round();
                 }
@@ -658,6 +674,35 @@ impl Worker {
             }
             Outcome::Idle => self.send(Event::Idle(source)),
         }
+    }
+
+    /// Moves the tickets of pull requests newly ready for review (`jira_moves::for_prs`), at a
+    /// round's end, when both its pull requests and tickets are in.
+    fn move_for_prs(&self) {
+        let moves = &self.settings.jira_moves;
+        if !moves.on {
+            return;
+        }
+        let read = || -> rusqlite::Result<_> { Ok((self.store.prs()?, self.store.tickets()?, self.store.moved_prs()?)) };
+        let (prs, tickets, moved) = match read() {
+            Ok(r) => r,
+            Err(e) => return crate::log::error(format_args!("reading the board to move tickets: {e}")),
+        };
+        let plan = jira_moves::for_prs(&prs, &moved, &tickets, &moves.ready, &self.settings.columns);
+        if let Err(e) = self.store.mark_prs_moved(&plan.done, chrono::Utc::now().timestamp()) {
+            return crate::log::error(format_args!("noting the pull requests moved: {e}"));
+        }
+        let (mover, status, emit) = (self.mover(), moves.ready.clone(), self.emit.clone());
+        tokio::spawn(async move {
+            for key in plan.moves {
+                let result = mover.move_to(&key, &status).await;
+                emit.send(Event::TicketMoved { key, status: status.clone(), result });
+            }
+        });
+    }
+
+    fn mover(&self) -> Mover {
+        Mover { reader: self.jira_reader.clone(), rt: tokio::runtime::Handle::current() }
     }
 
     /// Delivers a round's PR watch read on a thread (git, `gh` and OpenCode block), then sends
@@ -910,6 +955,8 @@ async fn jira_run(
             match Jira::connect(session).await {
                 Ok(j) => {
                     emit.send(Event::JiraSites(j.sites().to_vec()));
+                    // A sign-in from before Junction asked to write can't move tickets.
+                    emit.send(Event::JiraMayWrite(tokio::task::spawn_blocking(jira::may_write).await.ok().flatten()));
                     j
                 }
                 Err(e) => return (None, Outcome::Failed(e.to_string())),
@@ -947,15 +994,47 @@ async fn calendar_run(client: Option<Calendar>) -> (Option<Calendar>, Outcome<Ve
 
 /// Creates the session, records it, then sends its first prompt: a failed send leaves a recorded
 /// session to send to again.
-fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest) {
+/// Moves tickets in Jira (`jira_moves`) through the worker's Jira connection, from the worker's
+/// tasks or a thread of its own.
+#[derive(Clone)]
+struct Mover {
+    reader: Arc<std::sync::Mutex<Option<jira::Reader>>>,
+    rt: tokio::runtime::Handle,
+}
+
+impl Mover {
+    async fn move_to(&self, key: &str, status: &str) -> Result<String, String> {
+        let reader = self.reader.lock().ok().and_then(|r| r.clone()).ok_or("Jira isn't connected")?;
+        reader.move_to(key, status).await.map_err(|e| e.to_string())
+    }
+
+    /// `move_to` from a thread outside the runtime. Blocking.
+    fn move_blocking(&self, key: &str, status: &str) -> Result<String, String> {
+        self.rt.block_on(self.move_to(key, status))
+    }
+}
+
+/// `mover`: moving tickets is on; with the status to move to and the board's columns.
+fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest, mover: Option<(Mover, String, crate::model::StatusColumns)>) {
     let ticket_key = req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default();
     let store = match store {
         Ok(s) => s,
         Err(e) => return emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error: e }),
     };
     let recorded = |store: &Store| emit_sessions(store, emit);
-    if let Err(error) = start_recorded(&store, &req, &recorded) {
-        emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error });
+    match start_recorded(&store, &req, &recorded) {
+        Err(error) => emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error }),
+        // Its first prompt went: the work has started.
+        Ok((_, Ok(()))) => {
+            let (Some((mover, status, columns)), Some(asked)) = (mover, req.ticket) else { return };
+            // The board's latest copy: the dialog's may be a round old.
+            let ticket = store.tickets().ok().and_then(|all| all.into_iter().find(|t| t.key == asked.key)).unwrap_or(asked);
+            if jira_moves::forward(&ticket, &status, &columns) {
+                let result = mover.move_blocking(&ticket.key, &status);
+                emit(Event::TicketMoved { key: ticket.key, status, result });
+            }
+        }
+        Ok(_) => {}
     }
 }
 

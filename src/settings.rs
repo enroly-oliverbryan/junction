@@ -70,6 +70,8 @@ pub struct Settings {
     /// PR watching (`pr_watch.rs`): whether my open pull requests are watched by default, what
     /// wakes their sessions, and after how many wakes in a row watching pauses.
     pub pr_watch: PrWatch,
+    /// Moving my tickets in Jira as work progresses (`sources/jira_moves.rs`).
+    pub jira_moves: JiraMoves,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
     /// Images, video and audio a reply names in inline code, or a tool call saved, drawn as a
@@ -162,6 +164,23 @@ impl Default for PrWatch {
     }
 }
 
+/// Settings › Jira › Move tickets as work progresses (`sources/jira_moves.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JiraMoves {
+    pub on: bool,
+    /// The status a ticket moves to when a session starts on it.
+    pub started: String,
+    /// The status a ticket moves to when a pull request of mine naming it is ready for review.
+    pub ready: String,
+}
+
+impl Default for JiraMoves {
+    fn default() -> Self {
+        JiraMoves { on: false, started: "In Progress".into(), ready: "Code Review".into() }
+    }
+}
+
 /// Settings › PR watching's choices for `PrWatch::pause_after`, 0 being Never.
 pub const PAUSE_STEPS: [u32; 5] = [3, 5, 10, 20, 0];
 
@@ -217,6 +236,7 @@ impl Default for Settings {
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             sounds: crate::sounds::Sounds::default(),
             pr_watch: PrWatch::default(),
+            jira_moves: JiraMoves::default(),
             columns: BTreeMap::new(),
             board: BoardLayout::default(),
             folded: Vec::new(),
