@@ -55,8 +55,9 @@ pub struct Review {
     pub pane: ReviewPane,
     /// Every session's line comments, and the comment boxes open on the diff.
     pub comments: LineComments,
-    /// The pane is open beside the chat (⌃⌘R, the chat header's button).
-    pub open: bool,
+    /// The sessions whose chats have the review open beside them (⌃⌘R, the chat header's
+    /// button), by id: each session keeps its own, for the run.
+    pub open: std::collections::HashSet<String>,
     /// The width the side pane was widened by for it (open, with a chat on show), else 0.
     added: f32,
     /// The file list's filter.
@@ -70,6 +71,9 @@ pub struct Review {
     /// The split between the chat and the review as last laid out, for turning the divider's
     /// ratio into the review's width.
     pub split_w: f32,
+    /// The review's body (file list and diff) as last laid out, for turning the file list's
+    /// divider's ratio into its width.
+    pub body_w: f32,
     /// The diff's overview rail's height as last laid out (`rail.rs`).
     pub rail_h: f32,
     /// The diff's visible rows the rail last drew its box over (`rail::follow`).
@@ -87,12 +91,13 @@ impl Default for Review {
         Review {
             pane,
             comments: LineComments::default(),
-            open: false,
+            open: std::collections::HashSet::new(),
             added: 0.0,
             filter: TextEdit::new(""),
             scope: None,
             shown: None,
             split_w: 0.0,
+            body_w: 0.0,
             rail_h: 0.0,
             rail_rows: None,
             replies: mpsc::channel(),
@@ -113,14 +118,23 @@ impl State {
     /// The session the review shows: the chat's, while the pane is open beside it.
     pub(crate) fn review_session(&self) -> Option<&str> {
         let live = &self.agents.live;
-        live.focused.as_deref().filter(|_| self.review.open && self.pane_chat().is_some() && self.inspector.is_open())
+        live.focused.as_deref().filter(|_| self.review_open() && self.inspector.is_open())
     }
 
-    /// Opens or closes the review beside the chat (⌃⌘R, the chat header's button).
+    /// The side pane's chat has its review open.
+    pub(crate) fn review_open(&self) -> bool {
+        self.pane_chat().is_some_and(|a| self.review.open.contains(&a.id))
+    }
+
+    /// Opens or closes the review beside the chat (⌃⌘R, the chat header's button), for its
+    /// session alone.
     pub fn toggle_review(&mut self) {
-        self.review.open = !self.review.open;
-        if self.review.open && !self.inspector.is_open() && self.pane_chat().is_some() {
-            self.inspector.set_open(true);
+        let Some(sid) = self.pane_chat().map(|a| a.id.clone()) else { return };
+        if !self.review.open.remove(&sid) {
+            self.review.open.insert(sid);
+            if !self.inspector.is_open() {
+                self.inspector.set_open(true);
+            }
         }
         sync_layout(self);
     }
@@ -145,7 +159,7 @@ impl State {
         if id.is_none() {
             return;
         }
-        if !self.review.open {
+        if !self.review_open() {
             self.toggle_review();
         }
         sync_layout(self);
@@ -158,7 +172,7 @@ impl State {
 
     /// Opens the review on `path`, near `line` when given (a comment card's press).
     pub(crate) fn open_review_at(&mut self, sid: &str, path: &str, line: Option<u32>, tx: &mut Tx) {
-        if !self.review.open {
+        if !self.review_open() {
             self.toggle_review();
         }
         engine::open_for_session(self, sid, None, None, Some(path), line, tx);
@@ -212,7 +226,7 @@ impl State {
 /// it back when it doesn't: the chat keeps its width either way. Reads the shown session's
 /// changes when it changes.
 pub fn sync_layout(s: &mut State) {
-    let want = s.review.open && s.pane_chat().is_some();
+    let want = s.review_open();
     if want != (s.review.added > 0.0) {
         let chat = s.chat_pane_width();
         let review = s.review_width();
@@ -348,7 +362,7 @@ impl ReviewHost for State {
         self.review_session().is_some()
     }
     fn show_review_tab(&mut self, _sid: &str, _focus_panel: bool, _tx: &mut Tx) {
-        if !self.review.open {
+        if !self.review_open() {
             self.toggle_review();
         }
     }
@@ -449,14 +463,30 @@ mod tests {
     fn the_review_widens_the_side_pane_by_its_width_and_gives_it_back() {
         let mut s = crate::init();
         crate::scene_review(&mut s);
-        s.review.open = false;
-        sync_layout(&mut s);
+        s.toggle_review();
         let chat = s.inspector.width();
         s.toggle_review();
         assert_eq!(s.inspector.width(), chat + s.review_width());
         assert_eq!(s.chat_pane_width(), chat, "the chat keeps its width");
         s.toggle_review();
         assert_eq!(s.inspector.width(), chat);
+    }
+
+    #[test]
+    fn each_session_keeps_its_own_review_open_or_shut() {
+        let mut s = crate::init();
+        crate::scene_review(&mut s);
+        let first = s.pane_chat().expect("the scene's chat").clone();
+        let mut other = first.clone();
+        other.id = "ses_other".into();
+        s.agents.sessions.push(other);
+        s.agents.live.chat = Some("ses_other".into());
+        assert_eq!(s.pane_chat().map(|a| a.id.as_str()), Some("ses_other"));
+        assert!(!s.review_open(), "another session's chat opens without the review");
+        sync_layout(&mut s);
+        assert_eq!(s.review.added, 0.0);
+        s.agents.live.chat = Some(first.id.clone());
+        assert!(s.review_open(), "the first session's review is still open");
     }
 
     #[test]

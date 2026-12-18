@@ -93,10 +93,11 @@ pub struct Settings {
     /// The review beside the chat (`review/`): its width as last dragged (None until dragged),
     /// its diffs split side by side or unified, whether its file list shows, and whether long
     /// lines wrap (off: they scroll sideways, and the overview rail lines up with the diff, as it
-    /// counts rows, not their heights).
+    /// counts rows, not their heights); the file list's width as last dragged (None: the default).
     pub review_width: Option<f32>,
     pub review_split: bool,
     pub review_tree: bool,
+    pub review_tree_width: Option<f32>,
     pub review_wrap: bool,
     /// Light or Dark.
     pub appearance: Appearance,
@@ -207,6 +208,7 @@ impl Default for Settings {
             review_width: None,
             review_split: true,
             review_tree: true,
+            review_tree_width: None,
             review_wrap: false,
             appearance: Appearance::default(),
             accent: None,

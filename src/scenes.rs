@@ -121,8 +121,7 @@ pub(crate) fn scene_review(s: &mut State) {
     // The board as a 1600-wide window lays it out beside the side pane, which the review's
     // width leaves room for.
     s.board_w = 940.0;
-    s.review.open = true;
-    crate::review::sync_layout(s);
+    s.toggle_review();
 }
 
 /// A comment on the diff's lines: under them, and waiting in the composer as a card.
@@ -152,11 +151,9 @@ pub(crate) fn scene_review_comment(s: &mut State) {
 pub(crate) fn scene_review_long(s: &mut State) {
     scene_review(s);
     // As a 2400-wide window lays it out: the review at its own width.
-    s.review.open = false;
-    crate::review::sync_layout(s);
+    s.toggle_review();
     s.board_w = 1740.0;
-    s.review.open = true;
-    crate::review::sync_layout(s);
+    s.toggle_review();
     let sid = s.review_session().expect("the review's session").to_owned();
     let mut tx = rune::Tx::default();
     crate::review::view::show_file(s, &sid, "packages/tags/src/tag-store.ts", &mut tx);

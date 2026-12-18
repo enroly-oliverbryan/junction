@@ -22,7 +22,11 @@ use rune_theme_opencode::tree_icons;
 use crate::State;
 
 const BAR_H: f32 = 44.0;
+/// The file list's width until dragged (`Settings::review_tree_width`; a double press on its
+/// divider puts it back), and the least it and the diff beside it keep.
 const TREE_W: f32 = 248.0;
+const TREE_MIN_W: f32 = 160.0;
+const DIFF_MIN_W: f32 = 240.0;
 const UI: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
 const UI_MEDIUM: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(13.0).tracking(0.05).features("'tnum' 1");
@@ -73,7 +77,7 @@ static WRAP: Icon = Icon {
 
 /// The chat header's button that opens and closes the review.
 pub fn toggle(s: &State, k: &Kit) -> El {
-    let open = s.review.open;
+    let open = s.review_open();
     let label = if open { "Close review" } else { "Review changes" };
     IconButton::new(&REVIEW)
         .label(label)
@@ -91,11 +95,20 @@ pub fn pane(s: &State, k: &Kit, sid: &str) -> El {
     let only = s.review_files();
     let order = sr.map(|sr| order(sr, only.as_ref())).unwrap_or_default();
     let active = sr.and_then(|sr| sr.active_path.clone());
-    let mut body = row().key("review-body").w_full().grow(1.0).min_h(0.0).items_stretch();
-    if s.settings.review_tree {
-        body = body.child(file_list(s, p, sid, sr, active.as_deref(), only.as_ref()));
-    }
-    body = body.child(main(s, p, sid, sr, only.is_some() && order.is_empty()));
+    let diff = main(s, p, sid, sr, only.is_some() && order.is_empty());
+    let body = if s.settings.review_tree {
+        let split = rune_kit::SplitPane::horizontal(tree_ratio(s), file_list(s, p, sid, sr, active.as_deref(), only.as_ref()), diff)
+            .key("review-files-split")
+            .min_sizes(TREE_MIN_W, DIFF_MIN_W)
+            .divider_color(p.border)
+            .label("Resize the file list")
+            .on_change(set_tree_ratio)
+            .on_double_press(|s: &mut State| s.update_settings(|st| st.review_tree_width = None))
+            .build(k);
+        el().key("review-body").w_full().grow(1.0).min_h(0.0).on_layout(|s: &mut State, r| s.review.body_w = r[2]).child(split)
+    } else {
+        row().key("review-body").w_full().grow(1.0).min_h(0.0).items_stretch().child(diff)
+    };
     let commits = commits_bar(s, k, p, sid).map(|bar| col().w_full().child(bar).child(el().w_full().h(1.0).fill(p.border)));
     col()
         .key("review")
@@ -493,14 +506,33 @@ fn file_list(s: &State, p: &Pal, sid: &str, sr: Option<&SessionReview>, active: 
     };
     col()
         .key("review-files")
-        .w(TREE_W)
+        .w_full()
         .h_full()
-        .shrink()
-        .min_w(160.0)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.border)
+        .min_w(0.0)
         .pt(8.0)
         .child(filter)
         .child(rows.key("review-file-rows").w_full().grow(1.0).min_h(0.0).px(4.0).pb(8.0).scroll(ScrollSpec { stick_bottom: false }))
+}
+
+/// The review's body as last laid out, less the divider; the review's width before its first
+/// layout.
+fn body_span(s: &State) -> f32 {
+    let w = if s.review.body_w > 0.0 { s.review.body_w } else { s.review_width() };
+    (w - 1.0).max(1.0)
+}
+
+/// The file list's share of the review's body.
+fn tree_ratio(s: &State) -> f32 {
+    (s.settings.review_tree_width.unwrap_or(TREE_W) / body_span(s)).clamp(0.0, 1.0)
+}
+
+/// The divider beside the file list moved to `ratio` of the body: the file list keeps that
+/// width as the review widens or narrows.
+fn set_tree_ratio(s: &mut State, ratio: f32) {
+    let w = (ratio * body_span(s)).round();
+    if s.settings.review_tree_width != Some(w) {
+        s.update_settings(|st| st.review_tree_width = Some(w));
+    }
 }
 
 /// The change tree: folders open until shut, each file its change letter.
