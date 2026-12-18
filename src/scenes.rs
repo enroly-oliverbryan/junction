@@ -55,6 +55,8 @@ pub const ALL: &[Scene] = &[
     ("settings-master", scene_settings_master),
     ("settings-checkouts", scene_settings_checkouts),
     ("settings-pr-watch", scene_settings_pr_watch),
+    ("settings-automations", scene_settings_automations),
+    ("automations", scene_automations),
     ("settings-jira-moves", scene_settings_jira_moves),
     ("shortcuts", scene_shortcuts),
     ("usage", scene_usage),
@@ -694,6 +696,82 @@ pub(crate) fn scene_settings_jira_moves(s: &mut State) {
 }
 
 /// Settings › PR watching.
+/// Lumen's automations: one pending approval, one active with runs (the latest running), one
+/// failing.
+fn automation_fixtures(s: &mut State) {
+    use sources::automations::{Automation, Outcome, Remote, Rule, Run, Schedule, Snapshot, fingerprint, parse_model};
+    let approved = |mut a: Automation| {
+        a.approved = fingerprint(&a.prompt, &a.allow);
+        a.opencode_id = Some(format!("aut_{}", a.id));
+        a.home = Some(format!("ses_home{}", a.id));
+        a
+    };
+    let triage = Automation {
+        id: 1,
+        name: "Ticket reproduction triage".into(),
+        prompt: "Go through the backlog's tickets one by one and run a @demo of each one's steps to reproduce. Skip a ticket whose comments already have a demo. If the steps don't reproduce, show that in the video and mention the reporter in a comment.".into(),
+        schedule: Some(Schedule::Every { minutes: 120 }),
+        checkout: Some("lumen".into()),
+        worktree: true,
+        model: parse_model("anthropic/claude-sonnet-4-5"),
+        allow: vec![Rule { action: "edit".into(), resource: "*".into() }, Rule { action: "shell".into(), resource: "npm run *".into() }, Rule { action: "jira_addCommentToJiraIssue".into(), resource: "*".into() }],
+        state: "active".into(),
+        ..Automation::default()
+    };
+    let digest = approved(Automation {
+        id: 2,
+        name: "Morning PR digest".into(),
+        prompt: "List my open pull requests with their review state and CI, and the ones waiting on my review. Post nothing anywhere: reply with the digest.".into(),
+        schedule: Some(Schedule::Weekly { hour: 9, minute: 0, days: vec![1, 2, 3, 4, 5] }),
+        allow: vec![Rule { action: "shell".into(), resource: "gh pr *".into() }],
+        state: "active".into(),
+        ..Automation::default()
+    });
+    let deps = approved(Automation {
+        id: 3,
+        name: "Dependency audit".into(),
+        prompt: "Run the dependency audit and suggest a commit for each safe upgrade.".into(),
+        schedule: Some(Schedule::Weekly { hour: 17, minute: 30, days: vec![5] }),
+        checkout: Some("lumen".into()),
+        allow: vec![Rule { action: "shell".into(), resource: "npm audit*".into() }],
+        state: "failing".into(),
+        failures: 3,
+        ..Automation::default()
+    });
+    let now = s.now;
+    let run = |session: &str, automation, outcome, ago: i64| Run { session: session.into(), automation, outcome, cleaned: false, started_at: now - ago, ended_at: (outcome != Outcome::Running).then_some(now - ago + 120) };
+    let runs = vec![
+        run("ses_aut_2_3", 2, Outcome::Finished, 600),
+        run("ses_aut_3_3", 3, Outcome::Failed, 3_600 * 20),
+        run("ses_aut_2_2", 2, Outcome::Finished, 86_400),
+        run("ses_aut_3_2", 3, Outcome::Failed, 86_400 * 7),
+        Run { cleaned: true, ..run("ses_aut_2_1", 2, Outcome::Finished, 86_400 * 2) },
+    ];
+    let remote = [(2, Remote { status: "active".into(), next_due: Some(now + 3_600 * 20), last_run: Some(now - 600), run_count: 3 }), (3, Remote { status: "paused".into(), next_due: None, last_run: Some(now - 3_600 * 20), run_count: 3 })];
+    s.automations.snap = Snapshot { automations: vec![triage, digest, deps], runs, remote: remote.into_iter().collect() };
+}
+
+/// Settings › Automations: one waiting for approval, one active, one failing.
+pub(crate) fn scene_settings_automations(s: &mut State) {
+    scene_settings(s);
+    s.settings.opencode = true;
+    automation_fixtures(s);
+    s.form.page = setup::SettingsPage::Automations;
+}
+
+/// The widget's Automations section: the latest run of each.
+pub(crate) fn scene_automations(s: &mut State) {
+    use model::SessionState::*;
+    scene_master(s);
+    automation_fixtures(s);
+    let base = s.agents.sessions[3].clone();
+    let live = s.agents.live.sessions[3].clone();
+    for (id, title, state) in [("ses_aut_2_3", "Morning PR digest", Idle), ("ses_aut_3_3", "Dependency audit", Failed)] {
+        s.agents.sessions.push(model::AgentSession { id: id.into(), title: title.into(), ticket_key: String::new(), owner: model::Owner::Automation, ..base.clone() });
+        s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: id.into(), state, ..live.clone() });
+    }
+}
+
 pub(crate) fn scene_settings_pr_watch(s: &mut State) {
     scene_settings(s);
     s.form.page = setup::SettingsPage::PrWatch;

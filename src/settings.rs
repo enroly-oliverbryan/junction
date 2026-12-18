@@ -99,6 +99,11 @@ pub struct Settings {
     /// The model the Master session is created on (`master/`). None: the Start agent dialog's
     /// last (`agent_model`).
     pub master_model: Option<ModelChoice>,
+    /// The widget's Automations section lists automations' latest runs. Open until folded.
+    pub automations_open: bool,
+    /// Days a finished automation run is kept before cleanup deletes its session
+    /// (`sources/automations.rs`). None: kept until deleted.
+    pub automation_keep_days: Option<u32>,
     /// The side pane's width (a ticket's detail and its chat) as last dragged. None until
     /// resized. (`inspector_width` and `chat_width`, from when the chat had a pane of its own,
     /// are left to go: the pane is wider now.)
@@ -251,6 +256,8 @@ impl Default for Settings {
             sessions_open: true,
             master_open: true,
             master_model: None,
+            automations_open: true,
+            automation_keep_days: Some(7),
             pane_width: None,
             review_width: None,
             review_split: true,

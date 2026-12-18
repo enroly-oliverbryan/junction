@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::sources::github::{self, GitHub};
 use crate::sources::google::Calendar;
 use crate::sources::jira::{self, Jira, Site};
-use crate::sources::{context_tool, jira_moves, opencode, opencode_install, opencode_live, opencode_service, pr_watch, self_update, session_folders, usage};
+use crate::sources::{automations, context_tool, jira_moves, opencode, opencode_install, opencode_live, opencode_service, pr_watch, self_update, session_folders, usage};
 use crate::store::Store;
 
 /// A sync round: GitHub, then Jira (pull requests decide which tickets Jira fetches). Atlassian
@@ -118,6 +118,9 @@ pub enum Command {
     /// session on `model` unless one is recorded (answered with `Event::AgentSessions`, or
     /// `Event::MasterFailed`).
     EnsureMaster { create: bool, model: Option<crate::settings::ModelChoice> },
+    /// An automation job (`sources/automations.rs`), on its own thread (answered with
+    /// `Event::Automations`, and `Event::AutomationDone` or `Event::AutomationEnded` as it did).
+    Automation(automations::Job),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +206,12 @@ pub enum Event {
     PrWatch(Vec<pr_watch::Row>),
     /// PR watching woke these sessions, each with the message's line (`pr_watch::description`).
     PrWoke(Vec<(String, String)>),
+    /// The automations and their runs, after a change or a refresh.
+    Automations(Box<automations::Snapshot>),
+    /// What the user's automation action did (a toast).
+    AutomationDone(automations::Done),
+    /// An automation run ended: Master is woken on a failure.
+    AutomationEnded(Box<automations::Ended>),
 }
 
 /// The UI's end of the worker.
@@ -391,6 +400,7 @@ impl Worker {
         }
         tokio::task::spawn_blocking(crate::sources::skills::install);
         self.start_round();
+        self.automation(automations::Job::Refresh);
         round_tick.reset();
         loop {
             tokio::select! {
@@ -405,7 +415,10 @@ impl Worker {
                         self.round_step();
                     }
                 }
-                _ = round_tick.tick() => self.start_round(),
+                _ = round_tick.tick() => {
+                    self.start_round();
+                    self.automation(automations::Job::Refresh);
+                }
                 _ = calendar_tick.tick() => self.sync_calendar(),
                 _ = opencode_tick.tick() => {
                     if self.settings.opencode {
@@ -485,6 +498,7 @@ impl Worker {
                         tokio::task::spawn_blocking(move || emit.send(Event::SessionFolders(session_folders::usage())));
                     }
                     Some(Command::PurgeSessionFolders { keep }) => self.agent_thread(move |store, emit| purge_session_folders(store, emit, &keep)),
+                    Some(Command::Automation(job)) => self.automation(job),
                     Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
@@ -879,6 +893,31 @@ impl Worker {
 
     /// Runs agent work on its own thread with its own store connection: making a worktree can
     /// take minutes, and the other sources keep syncing meanwhile.
+    /// Runs an automation job on its own thread, with OpenCode on; the recorded sessions follow,
+    /// since runs are recorded and deleted with their automations.
+    fn automation(&self, job: automations::Job) {
+        if !self.settings.opencode {
+            return;
+        }
+        self.agent_thread(move |store, emit| {
+            let store = match store {
+                Ok(s) => s,
+                Err(e) => return crate::log::error(format_args!("automation job: {e}")),
+            };
+            let (done, ended, snapshot) = automations::run(&store, job);
+            if let Some(s) = snapshot {
+                emit(Event::Automations(Box::new(s)));
+            }
+            emit_sessions(&store, emit);
+            if let Some(d) = done {
+                emit(Event::AutomationDone(d));
+            }
+            if let Some(e) = ended {
+                emit(Event::AutomationEnded(Box::new(e)));
+            }
+        });
+    }
+
     fn agent_thread(&self, work: impl FnOnce(Result<Store, String>, &dyn Fn(Event)) + Send + 'static) {
         let emit = self.emit.clone();
         let store = match self.store.reopen() {

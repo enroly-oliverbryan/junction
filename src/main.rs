@@ -4,6 +4,7 @@
 mod agent;
 mod agent_live;
 mod auto_accept;
+mod automations;
 mod chat;
 mod chat_features;
 mod chime;
@@ -97,6 +98,8 @@ pub struct State {
     pub agents: agent::Agents,
     /// Master: creating its session, and who prompted its sessions (`master/`).
     pub master: master::Master,
+    /// Scheduled automations and their runs, as the worker last read them (`automations.rs`).
+    pub automations: automations::Automations,
     /// The Claude Code and Codex plan limits, and the toolbar's popover of them.
     pub usage: usage::Usage,
     /// Junction's own updates: master's, and builds agents asked for.
@@ -304,6 +307,9 @@ impl State {
                 self.keep_selection_valid();
             }
             Event::PrWatch(rows) => self.watches = rows,
+            Event::Automations(snap) => self.got_automations(*snap),
+            Event::AutomationDone(d) => self.automation_done(d),
+            Event::AutomationEnded(e) => self.automation_ended(*e),
             Event::PrWoke(woken) => {
                 for (session, why) in woken {
                     self.master_prompted(&session, crate::master::wake::Prompter::PrWatch(why));
@@ -395,6 +401,7 @@ fn init() -> State {
         opencode: None,
         agents: agent::Agents::default(),
         master: master::Master::default(),
+        automations: automations::Automations::default(),
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
         chime: chime::Chime::default(),
@@ -908,6 +915,50 @@ mod tests {
         rt.state.disconnect_agent(&id);
         rt.state.delete_session(&id);
         assert!(rt.state.master_session().is_some(), "still recorded");
+    }
+
+    #[test]
+    fn settings_approves_pauses_and_deletes_automations_asking_first() {
+        let mut rt = runtime(scenes::scene_settings_automations);
+        settle(&mut rt);
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        assert!(rt.find("automation-pause-1").is_none(), "a pending one can only be approved");
+        press(&mut rt, "automation-approve-1");
+        assert!(rt.state.automations.busy.contains(&1), "its buttons wait for the job");
+        rt.state.automation_done(sources::automations::Done { id: 1, name: "Ticket reproduction triage".into(), result: Ok("Approved: it runs on its schedule".into()) });
+        assert!(rt.state.automations.busy.is_empty());
+        assert_eq!(rt.state.toasts.current().map(|t| t.title.as_str()), Some("Approved: it runs on its schedule"));
+        press(&mut rt, "automation-delete-2");
+        assert_eq!(rt.state.automations.confirm_delete, Some(2), "asks first");
+        assert!(!rt.state.automations.busy.contains(&2), "nothing sent yet");
+        press(&mut rt, "automation-delete-confirm-2");
+        assert!(rt.state.automations.busy.contains(&2) && rt.state.automations.confirm_delete.is_none());
+        rt.state.settings_open = true;
+        settle(&mut rt);
+        press(&mut rt, "automation-run-ses_aut_2_3");
+        assert!(!rt.state.settings_open, "a run opens out of Settings");
+        assert_eq!(rt.state.agents.live.focused.as_deref(), None, "not recorded in this scene: nothing to open");
+    }
+
+    #[test]
+    fn an_automations_finished_run_is_quiet_and_a_new_pending_one_is_a_toast() {
+        let mut rt = runtime(scenes::scene_automations);
+        settle(&mut rt);
+        let s = &mut rt.state;
+        assert_eq!(s.automation_notice("session.execution.succeeded", "ses_aut_2_3", "ses_aut_2_3"), Some(true), "finished: quiet");
+        assert_eq!(s.automation_notice("session.execution.failed", "ses_aut_3_3", "ses_aut_3_3"), Some(false), "failed: I hear of it");
+        assert_eq!(s.automation_notice("permission.asked", "ses_aut_3_3", "ses_aut_3_3"), Some(false), "a permission waits on me");
+        assert_eq!(s.automation_notice("session.execution.succeeded", "ses_m1", "ses_m1"), None, "not a run");
+        let mut snap = s.automations.snap.clone();
+        s.got_automations(snap.clone());
+        snap.automations.push(sources::automations::Automation { id: 9, name: "Release notes".into(), prompt: "p".into(), state: "active".into(), ..Default::default() });
+        s.got_automations(snap);
+        assert_eq!(s.toasts.current().map(|t| t.title.as_str()), Some("Automation waiting for your approval"));
     }
 
     #[test]

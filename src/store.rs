@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{AgentSession, CalEvent, CommitState, CommitSuggestion, PrState, PrSuggestion, PullRequest, Ticket};
+use crate::sources::automations::{Automation, Outcome, Run, Schedule};
 use crate::sources::pr_watch::Row as WatchRow;
 
 pub struct Store {
@@ -249,6 +250,34 @@ const MIGRATIONS: &[&str] = &[
     // What last woke a watched pull request's session (`pr_watch::description`), for Master's
     // `list_watches`.
     "ALTER TABLE pr_watch ADD COLUMN last_woke TEXT NOT NULL DEFAULT '';",
+    // Automations (`sources/automations.rs`, `docs/AUTOMATIONS.md`): the user's record of each,
+    // scheduled by OpenCode once approved (`opencode_id`), its runs children of `home`.
+    "CREATE TABLE IF NOT EXISTS automations (
+         id          INTEGER PRIMARY KEY,
+         name        TEXT NOT NULL,
+         prompt      TEXT NOT NULL,
+         schedule    TEXT NOT NULL,
+         checkout    TEXT,
+         worktree    INTEGER NOT NULL DEFAULT 0,
+         model       TEXT,
+         allow       TEXT NOT NULL DEFAULT '[]',
+         state       TEXT NOT NULL DEFAULT 'active',
+         approved    TEXT NOT NULL DEFAULT '',
+         failures    INTEGER NOT NULL DEFAULT 0,
+         opencode_id TEXT,
+         home        TEXT,
+         directory   TEXT,
+         created_at  INTEGER NOT NULL,
+         updated_at  INTEGER NOT NULL
+     );
+     CREATE TABLE IF NOT EXISTS automation_runs (
+         session_id TEXT PRIMARY KEY,
+         automation INTEGER NOT NULL,
+         outcome    TEXT NOT NULL DEFAULT 'running',
+         cleaned    INTEGER NOT NULL DEFAULT 0,
+         started_at INTEGER NOT NULL,
+         ended_at   INTEGER
+     );",
 ];
 
 impl Store {
@@ -414,6 +443,112 @@ impl Store {
     }
 
     /// Whose the session is (Take over, Hand to Master).
+    /// Every automation, oldest first (`sources/automations.rs`).
+    pub fn automations(&self) -> rusqlite::Result<Vec<Automation>> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {AUTOMATION_COLUMNS} FROM automations ORDER BY id"))?;
+        let rows = stmt.query_map([], automation_row)?;
+        rows.collect()
+    }
+
+    pub fn automation(&self, id: i64) -> rusqlite::Result<Option<Automation>> {
+        self.conn.query_row(&format!("SELECT {AUTOMATION_COLUMNS} FROM automations WHERE id = ?1"), [id], automation_row).optional()
+    }
+
+    /// Adds `a` (its `id` ignored), returning its id.
+    pub fn add_automation(&self, a: &Automation) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO automations (name, prompt, schedule, checkout, worktree, model, allow, state, approved, failures, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![a.name, a.prompt, schedule_json(a), a.checkout, a.worktree, a.model_label(), allow_json(a), a.state, a.approved, a.failures, a.created_at, a.updated_at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Writes `a`'s settings (name, prompt, schedule, checkout, worktree, model, allow-list): what
+    /// Master's `update_automation` changes.
+    pub fn update_automation(&self, a: &Automation, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE automations SET name = ?2, prompt = ?3, schedule = ?4, checkout = ?5, worktree = ?6, model = ?7, allow = ?8, updated_at = ?9 WHERE id = ?1",
+            params![a.id, a.name, a.prompt, schedule_json(a), a.checkout, a.worktree, a.model_label(), allow_json(a), now],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_automation_home(&self, id: i64, home: &str, directory: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE automations SET home = ?2, directory = ?3 WHERE id = ?1", params![id, home, directory])?;
+        Ok(())
+    }
+
+    pub fn set_automation_opencode(&self, id: i64, opencode_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE automations SET opencode_id = ?2 WHERE id = ?1", params![id, opencode_id])?;
+        Ok(())
+    }
+
+    /// Approved as `fingerprint`: active again, its failures cleared.
+    pub fn set_automation_approved(&self, id: i64, fingerprint: &str, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE automations SET approved = ?2, state = 'active', failures = 0, updated_at = ?3 WHERE id = ?1", params![id, fingerprint, now])?;
+        Ok(())
+    }
+
+    /// Its state, and its failures in a row when given.
+    pub fn set_automation_state(&self, id: i64, state: &str, failures: Option<u32>, now: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE automations SET state = ?2, failures = COALESCE(?3, failures), updated_at = ?4 WHERE id = ?1",
+            params![id, state, failures, now],
+        )?;
+        Ok(())
+    }
+
+    /// The automation and its runs' rows (their sessions' records are the caller's).
+    pub fn delete_automation(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM automation_runs WHERE automation = ?1", [id])?;
+        self.conn.execute("DELETE FROM automations WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Every run Junction heard of, newest first.
+    pub fn automation_runs(&self) -> rusqlite::Result<Vec<Run>> {
+        let mut stmt = self.conn.prepare("SELECT session_id, automation, outcome, cleaned, started_at, ended_at FROM automation_runs ORDER BY started_at DESC, session_id DESC")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Run { session: r.get(0)?, automation: r.get(1)?, outcome: Outcome::parse(&r.get::<_, String>(2)?), cleaned: r.get(3)?, started_at: r.get(4)?, ended_at: r.get(5)? })
+        })?;
+        rows.collect()
+    }
+
+    /// Records a run: its row, and its session as one of Junction's (`Owner::Automation`).
+    pub fn add_automation_run(&self, session: &AgentSession, automation: i64, outcome: Outcome, started_at: i64) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, sent_at, owner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', '', ?8, ?8, ?9)",
+            params![session.id, session.ticket_key, session.service, session.checkout, session.directory, session.worktree, session.title, session.created_at, session.owner.as_str()],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO automation_runs (session_id, automation, outcome, started_at) VALUES (?1, ?2, ?3, ?4)",
+            params![session.id, automation, outcome.as_str(), started_at],
+        )?;
+        tx.commit()
+    }
+
+    pub fn set_run_outcome(&self, session: &str, outcome: Outcome, at: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE automation_runs SET outcome = ?2, ended_at = ?3 WHERE session_id = ?1", params![session, outcome.as_str(), at])?;
+        Ok(())
+    }
+
+    pub fn set_run_cleaned(&self, session: &str) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE automation_runs SET cleaned = 1 WHERE session_id = ?1", [session])?;
+        Ok(())
+    }
+
+    /// The sessions with a pending commit or pull request suggestion.
+    pub fn pending_suggestion_sessions(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id FROM commit_suggestions WHERE state = 'pending' UNION SELECT session_id FROM pr_suggestions WHERE state = 'pending'",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        rows.collect()
+    }
+
     pub fn set_agent_owner(&self, session_id: &str, owner: crate::model::Owner) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET owner = ?2 WHERE session_id = ?1", params![session_id, owner.as_str()])?;
         Ok(())
@@ -751,6 +886,37 @@ fn pr_row(r: &rusqlite::Row) -> rusqlite::Result<PrSuggestion> {
         created_at: r.get(7)?,
         state,
     })
+}
+
+const AUTOMATION_COLUMNS: &str = "id, name, prompt, schedule, checkout, worktree, model, allow, state, approved, failures, opencode_id, home, directory, created_at, updated_at";
+
+fn automation_row(r: &rusqlite::Row) -> rusqlite::Result<Automation> {
+    Ok(Automation {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        prompt: r.get(2)?,
+        schedule: serde_json::from_str::<Schedule>(&r.get::<_, String>(3)?).ok(),
+        checkout: r.get(4)?,
+        worktree: r.get(5)?,
+        model: r.get::<_, Option<String>>(6)?.as_deref().and_then(crate::sources::automations::parse_model),
+        allow: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+        state: r.get(8)?,
+        approved: r.get(9)?,
+        failures: r.get(10)?,
+        opencode_id: r.get(11)?,
+        home: r.get(12)?,
+        directory: r.get(13)?,
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+    })
+}
+
+fn schedule_json(a: &Automation) -> String {
+    a.schedule.as_ref().map_or_else(|| "null".to_owned(), |s| serde_json::to_string(s).expect("Schedule serialises"))
+}
+
+fn allow_json(a: &Automation) -> String {
+    serde_json::to_string(&a.allow).expect("rules serialise")
 }
 
 #[cfg(test)]

@@ -25,6 +25,9 @@ pub enum Prompter {
     User,
     /// PR watching woke it; what woke it, as the message's line says (`pr_watch::description`).
     PrWatch(String),
+    /// An automation ran it: which, and how its runs stand ("\"Triage\" (id 3), 2 failed runs in
+    /// a row").
+    Automation(String),
 }
 
 /// How the run ended.
@@ -63,11 +66,15 @@ impl Wake {
     /// The note as Master reads it, with the session's final reply and the run's error when read.
     pub fn text(&self, reply: Option<&str>, error: Option<&str>) -> String {
         let ticket = self.ticket.as_deref().map(|k| format!(", on {k}")).unwrap_or_default();
-        let who = format!("Your session {} \"{}\"{ticket}", self.session, self.title);
+        let who = match &self.by {
+            Prompter::Automation(about) => format!("A run ({}) of the automation {about}", self.session),
+            _ => format!("Your session {} \"{}\"{ticket}", self.session, self.title),
+        };
         let after = match &self.by {
             Prompter::Master => "after your prompt".to_owned(),
             Prompter::User => "after the user prompted it directly in its chat".to_owned(),
             Prompter::PrWatch(why) => format!("after PR watching woke it ({why})"),
+            Prompter::Automation(_) => "on its schedule. Tell the user if it needs them, or fix the automation with `update_automation`; it pauses itself after 3 failures in a row".to_owned(),
         };
         let mut o = match &self.ended {
             Ended::Handed => {
@@ -157,6 +164,14 @@ mod tests {
         let text = wake(Ended::Question(q), Prompter::Master).text(None, None);
         assert!(text.contains("answer_question") && text.contains("question frm_1: Which store?"), "{text}");
         assert!(!text.contains("final reply"));
+    }
+
+    #[test]
+    fn an_automations_failed_run_names_the_automation() {
+        let w = Wake { ticket: None, title: "Triage".into(), ..wake(Ended::Failed, Prompter::Automation("\"Triage\" (id 3), 2 failed runs in a row".into())) };
+        let text = w.text(None, Some("rate limited"));
+        assert!(text.starts_with("A run (ses_c) of the automation \"Triage\" (id 3), 2 failed runs in a row failed on its schedule."), "{text}");
+        assert!(text.contains("update_automation") && text.contains("Its error: rate limited"), "{text}");
     }
 
     #[test]

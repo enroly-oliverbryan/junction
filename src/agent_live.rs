@@ -685,8 +685,12 @@ impl State {
                 if self.auto_accepted_notice(&ty, &data, &root) {
                     return;
                 }
-                // Master hears of its sessions' runs ending and questions instead of me.
-                if self.master_notice(&ty, &data, &session, &root, running_child) {
+                // An automation's runs: a finish is quiet, its outcome counted by the worker.
+                if let Some(quiet) = self.automation_notice(&ty, &session, &root) {
+                    if quiet {
+                        return;
+                    }
+                } else if self.master_notice(&ty, &data, &session, &root, running_child) {
                     return;
                 }
                 let sound = match ty.as_str() {
@@ -723,6 +727,7 @@ impl State {
             LiveEvent::Sync(e) => self.apply(*e),
             LiveEvent::MasterPrompted(session) => self.master_prompted(&session, crate::master::wake::Prompter::Master),
             LiveEvent::MasterNotify { title, message } => crate::notifications::master(self, &title, &message),
+            LiveEvent::AutomationRun(_) => self.send(crate::sync::Command::Automation(crate::sources::automations::Job::Refresh)),
             LiveEvent::Failed { session, error } => {
                 // Answers to this session's requests (its own, or its subagents' when it's a
                 // root) are no longer in flight; others' still are.
@@ -848,6 +853,7 @@ impl State {
                 run_secs: self.run_secs(&a.id),
                 ports: self.serving(&a.id).to_vec(),
                 by_master: a.by_master(),
+                automation: a.owner == crate::model::Owner::Automation,
             });
         }
         all

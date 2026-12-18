@@ -56,13 +56,22 @@ pub struct Session {
     /// Master started it (or was handed it): it shows in the widget's Master section, with a
     /// Master mark wherever else it shows.
     pub by_master: bool,
+    /// One of an automation's runs: it shows in the widget's Automations section.
+    pub automation: bool,
 }
 
 impl Session {
     /// Whether it waits on me: Master hears when one of its sessions finishes, fails or asks a
     /// question, so only a permission it waits on is mine.
     pub fn needs_me(&self) -> bool {
-        if self.by_master { self.state == SessionState::WaitingApproval } else { self.state.needs_me() }
+        if self.by_master {
+            self.state == SessionState::WaitingApproval
+        } else if self.automation {
+            // Nobody waits on a run that finished.
+            matches!(self.state, SessionState::WaitingApproval | SessionState::WaitingInput | SessionState::Failed)
+        } else {
+            self.state.needs_me()
+        }
     }
 
     /// Its state as shown: "Running for 12s", "Running for 11m" while a run goes (`run_time`).
@@ -322,6 +331,8 @@ pub struct WidgetSessions<'a> {
     pub standalone: Vec<&'a Session>,
     /// Master's, all of them, on a ticket or not: the Master section.
     pub master: Vec<&'a Session>,
+    /// Each automation's latest run: the Automations section.
+    pub automations: Vec<&'a Session>,
 }
 
 /// The widget's sessions: the user's own (`linked` and `standalone`) and Master's.
@@ -332,9 +343,17 @@ pub fn widget_sessions<'a>(sessions: &'a [Session], on_board: &HashSet<&str>) ->
     };
     let mut all: Vec<&Session> = sessions.iter().collect();
     all.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    let (runs, all): (Vec<&Session>, Vec<&Session>) = all.into_iter().partition(|s| s.automation);
+    // A run is titled after its automation: the newest of each.
+    let mut automations: Vec<&Session> = Vec::new();
+    for r in runs {
+        if !automations.iter().any(|a| a.title == r.title) {
+            automations.push(r);
+        }
+    }
     let (master, own): (Vec<&Session>, Vec<&Session>) = all.into_iter().partition(|s| s.by_master);
     let (linked, standalone) = own.into_iter().filter(|s| shown(s)).partition(|s| s.ticket_key.is_some());
-    WidgetSessions { linked, standalone, master }
+    WidgetSessions { linked, standalone, master, automations }
 }
 
 /// A calendar event today.
@@ -963,6 +982,7 @@ mod tests {
             project: "cas-shield".into(),
             worktree: None,
             state,
+            automation: false,
             ticket_key: key.map(String::from),
             last_activity: "2026-11-27T10:00:00Z".into(),
             run_secs: None,
@@ -1017,6 +1037,22 @@ mod tests {
         let keys = |col: Column| -> Vec<&str> { b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect() };
         assert_eq!(keys(Column::NeedsMe), ["ENROLY-2"], "Master hears of a finished run; a permission is the user's");
         assert_eq!(keys(Column::Doing), ["ENROLY-1"], "still on its card");
+    }
+
+    #[test]
+    fn automations_runs_show_the_newest_of_each_and_a_finished_one_needs_nobody() {
+        let run = |id: &str, title: &str, state, at: &str| Session { automation: true, title: title.into(), last_activity: at.into(), ..session(id, state, None) };
+        let sessions = [
+            run("a1", "Triage", SessionState::Finished, "2026-11-28T09:00:00Z"),
+            run("a2", "Triage", SessionState::Running, "2026-11-28T11:00:00Z"),
+            run("b1", "Digest", SessionState::Failed, "2026-11-28T10:00:00Z"),
+            session("mine", SessionState::Idle, None),
+        ];
+        let w = widget_sessions(&sessions, &HashSet::new());
+        let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&w.automations), ["a2", "b1"], "the newest run of each automation");
+        assert_eq!(ids(&w.standalone), ["mine"], "runs aren't standalone sessions");
+        assert!(!sessions[0].needs_me() && sessions[2].needs_me(), "a finished run needs nobody; a failed one needs me");
     }
 
     #[test]

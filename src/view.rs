@@ -344,7 +344,7 @@ fn sessions_section(s: &State, w: &crate::model::WidgetSessions, starting: &[&st
         .radius(k.radius.sm)
         .child(icon(if folded { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN }, 12.0).color(c.text_faint))
         .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
-        .child(text((linked.len() + standalone.len() + w.master.len()).to_string()).font(k.ty.small).color(c.text_faint))
+        .child(text((linked.len() + standalone.len() + w.master.len() + w.automations.len()).to_string()).font(k.ty.small).color(c.text_faint))
         .child(el().grow(1.0))
         .on_press(|s: &mut State| s.update_settings(|st| st.sessions_open = !st.sessions_open));
     let (linked, standalone) = if folded { (&[][..], &[][..]) } else { (linked, standalone) };
@@ -363,7 +363,8 @@ fn sessions_section(s: &State, w: &crate::model::WidgetSessions, starting: &[&st
     let section = col().key("sessions").w_full().shrink().gap(8.0).child(head);
     let any_standalone = !standalone.is_empty() || !starting.is_empty();
     let master = if folded { None } else { crate::master::section(s, &w.master, k, layer) };
-    if linked.is_empty() && !any_standalone && master.is_none() {
+    let automations = if folded { None } else { crate::automations::section(s, &w.automations, k, layer) };
+    if linked.is_empty() && !any_standalone && master.is_none() && automations.is_none() {
         return section;
     }
     let mut list = col().w_full().max_h(400.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
@@ -386,6 +387,12 @@ fn sessions_section(s: &State, w: &crate::model::WidgetSessions, starting: &[&st
             list = list.child(el().key("master-divider").w_full().py(4.0).child(Divider::horizontal().build(k)));
         }
         list = list.child(m);
+    }
+    if let Some(a) = automations {
+        if !linked.is_empty() || any_standalone || !w.master.is_empty() {
+            list = list.child(el().key("automations-divider").w_full().py(4.0).child(Divider::horizontal().build(k)));
+        }
+        list = list.child(a);
     }
     section.child(list)
 }

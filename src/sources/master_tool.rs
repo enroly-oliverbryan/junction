@@ -34,11 +34,17 @@ pub const ANSWER: &str = "answer_question";
 pub const WATCHES: &str = "list_watches";
 pub const SET_WATCH: &str = "set_watch";
 pub const NOTIFY: &str = "notify_user";
-pub const NAMES: [&str; 10] = [LIST, START, SEND, READ, STOP, CLOSE, ANSWER, WATCHES, SET_WATCH, NOTIFY];
+pub const CREATE_AUTOMATION: &str = "create_automation";
+pub const LIST_AUTOMATIONS: &str = "list_automations";
+pub const UPDATE_AUTOMATION: &str = "update_automation";
+pub const DELETE_AUTOMATION: &str = "delete_automation";
+pub const RUN_AUTOMATION: &str = "run_automation_now";
+pub const NAMES: [&str; 15] = [LIST, START, SEND, READ, STOP, CLOSE, ANSWER, WATCHES, SET_WATCH, CREATE_AUTOMATION, LIST_AUTOMATIONS, UPDATE_AUTOMATION, DELETE_AUTOMATION, RUN_AUTOMATION, NOTIFY];
 
 pub const INSTRUCTIONS: &str = "This server's tools are Master's: `list_sessions` and `read_session` to see Junction's sessions; \
 `start_session`, `send_prompt`, `stop_session`, `close_session` and `answer_question` to act on the sessions you started. Junction wakes you when one of them ends a run: never poll. \
-`list_watches` and `set_watch` see and steer PR watching. Your replies don't notify the user: `notify_user` does, for what needs them.";
+`list_watches` and `set_watch` see and steer PR watching. `create_automation`, `list_automations`, `update_automation`, `delete_automation` and `run_automation_now` \
+manage the user's scheduled automations. Your replies don't notify the user: `notify_user` does, for what needs them.";
 
 /// `notify_user`'s title and message stay about this long.
 const TITLE_CHARS: usize = 60;
@@ -153,6 +159,63 @@ the eye shows your change. Junction never starts a session for it: a watch wakes
                 },
                 "required": ["pr", "action"]
             }),
+        ),
+        McpTool::new(
+            CREATE_AUTOMATION,
+            "Create one of Junction's automations: a prompt that runs on a schedule, each run in a fresh session, unattended. It's saved pending the user's approval \
+(they review it in Settings › Automations and get a toast); nothing runs until they approve. Write the prompt self-contained, as for `start_session`: each run starts with no memory \
+of earlier ones, so say how it tells what's already done. The allow-list is what a run may do without asking (OpenCode permission rules: `action` such as edit, shell, \
+webfetch, or an MCP tool's name such as jira_addCommentToJiraIssue, and `resource`, with * wildcards). Keep it to what the prompt needs, naming outward actions (comments, \
+mentions) explicitly; anything else waits for the user's permission. Times are the user's local time; never show them cron.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "A short name the user will recognise, e.g. \"Ticket reproduction triage\"." },
+                    "prompt": { "type": "string", "description": "Each run's prompt." },
+                    "schedule": { "type": "object", "description": "{\"every\": \"2 hours\"} (at least 5 minutes), {\"at\": \"09:00\", \"days\": \"weekdays\"} (days: daily, weekdays, weekends, or a list such as [\"mon\", \"thu\"]; default daily), or {\"once\": \"2026-12-19T09:00\"}." },
+                    "checkout": { "type": "string", "description": "A checkout's name from the user's settings. Leave out for a folder of its own with no repository." },
+                    "worktree": { "type": "boolean", "description": "With `checkout`: runs work in a worktree of their own, made on approval and shared by every run (default false)." },
+                    "model": { "type": "string", "description": "provider/model. Default: the model the user last started a session with." },
+                    "allow": { "type": "array", "items": { "type": "object", "properties": { "action": { "type": "string" }, "resource": { "type": "string" } }, "required": ["action"] }, "description": "What runs may do without asking; resource defaults to *." }
+                },
+                "required": ["name", "prompt", "schedule"]
+            }),
+        ),
+        McpTool::new(
+            LIST_AUTOMATIONS,
+            "The user's automations: each one's id, name, whether it's pending approval, active, paused or failing, schedule, where it runs, next and last run, \
+allow-list, prompt and recent runs (their session ids, for `read_session`). No arguments.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        McpTool::new(
+            UPDATE_AUTOMATION,
+            "Change an automation: any of name, prompt, schedule, model and allow-list (as `create_automation` takes them), and `state` to pause or resume it. Changing the prompt \
+or allow-list puts it back to pending the user's approval, paused until then. Its checkout and worktree are fixed once approved.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "description": "Its id, from `list_automations`." },
+                    "name": { "type": "string" },
+                    "prompt": { "type": "string" },
+                    "schedule": { "type": "object" },
+                    "model": { "type": "string" },
+                    "allow": { "type": "array", "items": { "type": "object" } },
+                    "checkout": { "type": "string", "description": "Only before it's approved." },
+                    "worktree": { "type": "boolean", "description": "Only before it's approved." },
+                    "state": { "type": "string", "enum": ["pause", "resume"] }
+                },
+                "required": ["id"]
+            }),
+        ),
+        McpTool::new(
+            DELETE_AUTOMATION,
+            "Delete an automation for good, with its runs' sessions and its worktree. Only when the user asks.",
+            json!({ "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }),
+        ),
+        McpTool::new(
+            RUN_AUTOMATION,
+            "Run an approved automation once now, off its schedule (its schedule doesn't move). Junction tells you only if the run fails; read it with `read_session`.",
+            json!({ "type": "object", "properties": { "id": { "type": "integer" } }, "required": ["id"] }),
         ),
         McpTool::new(
             NOTIFY,
@@ -281,6 +344,7 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
             Ok("Posted, if Junction isn't the app in front and the user's notification settings allow it.".into())
         }
         START => start(args, &store, env, effect),
+        CREATE_AUTOMATION | LIST_AUTOMATIONS | UPDATE_AUTOMATION | DELETE_AUTOMATION | RUN_AUTOMATION => automation(name, args, &store, env, effect),
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
@@ -716,6 +780,50 @@ fn start(args: &Value, store: &Store, env: &Env, effect: &dyn Fn(Effect)) -> Res
             let _ = write!(answer, " Its first prompt didn't send ({e}): send it again with `send_prompt`.");
         }
     }
+    Ok(answer)
+}
+
+/// Master's automation tools (`sources/automations.rs`). The UI hears of each change.
+fn automation(name: &str, args: &Value, store: &Store, env: &Env, effect: &dyn Fn(Effect)) -> Result<String, String> {
+    use super::automations as au;
+    let now = chrono::Utc::now().timestamp();
+    let id = || args["id"].as_i64().ok_or("`id` is missing: `list_automations` gives each one's.");
+    let tell = |snap: Option<au::Snapshot>| {
+        if let Some(s) = snap {
+            effect(Effect::Sync(crate::sync::Event::Automations(Box::new(s))));
+        }
+    };
+    let answer = match name {
+        LIST_AUTOMATIONS => {
+            let snap = au::snapshot(store, env.server.as_ref()).ok_or("Couldn't read the automations.")?;
+            return Ok(au::render_list(&snap, now));
+        }
+        CREATE_AUTOMATION => {
+            let a = au::from_args(args, &Settings::stored(store), now)?;
+            let id = store.add_automation(&a).map_err(|e| format!("Junction's cache: {e}"))?;
+            format!(
+                "Saved \"{}\" (id {id}): {}, in {}. It waits for the user's approval in Settings › Automations (they got a toast); nothing runs until then. \
+Tell them what it does and what it may do without asking.",
+                a.name,
+                a.schedule_label(),
+                a.place()
+            )
+        }
+        UPDATE_AUTOMATION => au::update(store, env.server.as_ref(), id()?, args, now)?,
+        DELETE_AUTOMATION | RUN_AUTOMATION => {
+            let id = id()?;
+            let job = if name == DELETE_AUTOMATION { au::Job::Delete(id) } else { au::Job::RunNow(id) };
+            let (done, _, snap) = au::run(store, job);
+            tell(snap);
+            if let Some((seq, sessions)) = crate::sync::read_sessions(store) {
+                effect(Effect::Sync(crate::sync::Event::AgentSessions { seq, sessions }));
+            }
+            let done = done.ok_or_else(|| format!("No automation {id}: `list_automations` lists them."))?;
+            return done.result.map(|what| format!("{what}: \"{}\".", done.name));
+        }
+        _ => return Err(format!("Unknown tool: {name}")),
+    };
+    tell(au::snapshot(store, env.server.as_ref()));
     Ok(answer)
 }
 

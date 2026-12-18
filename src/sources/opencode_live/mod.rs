@@ -276,6 +276,8 @@ pub enum LiveEvent {
     MasterPrompted(String),
     /// Master asked for a notification (`notify_user`).
     MasterNotify { title: String, message: String },
+    /// An OpenCode automation started a run Junction doesn't follow (`ses_aut_…`).
+    AutomationRun(String),
 }
 
 enum Msg {
@@ -597,6 +599,14 @@ impl Runner {
         }
         if ty.starts_with("persistent-pty.") || ty.starts_with("pty.") {
             (self.emit)(LiveEvent::PtyEvent { ty: ty.to_owned(), data: data.clone() });
+        }
+        // An OpenCode automation started a run (`ses_aut_…`) Junction doesn't follow yet: the
+        // worker records it if it's one of Junction's automations (`automations::refresh`).
+        if ty == "session.created" {
+            let id = data["sessionID"].as_str().or(data["info"]["id"].as_str()).unwrap_or("");
+            if id.starts_with("ses_aut_") && self.live.root(id).is_none() {
+                (self.emit)(LiveEvent::AutomationRun(id.to_owned()));
+            }
         }
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
@@ -1664,7 +1674,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. } | LiveEvent::PtyEvent { .. }) => {}
-                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_) | LiveEvent::Sync(_) | LiveEvent::MasterPrompted(_) | LiveEvent::MasterNotify { .. }) => {}
+                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_) | LiveEvent::Sync(_) | LiveEvent::MasterPrompted(_) | LiveEvent::MasterNotify { .. } | LiveEvent::AutomationRun(_)) => {}
                 }
             }
         };

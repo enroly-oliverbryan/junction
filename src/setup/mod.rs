@@ -48,6 +48,7 @@ pub enum SettingsPage {
     Checkouts,
     Models,
     Master,
+    Automations,
     PrWatch,
     Usage,
     Updates,
@@ -57,7 +58,7 @@ pub enum SettingsPage {
 const GROUPS: [(&str, &[SettingsPage]); 4] = [
     ("General", &[SettingsPage::Appearance, SettingsPage::Board, SettingsPage::Chat, SettingsPage::Notifications]),
     ("Connections", &[SettingsPage::Jira, SettingsPage::GitHub, SettingsPage::Calendar, SettingsPage::OpenCode]),
-    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Master, SettingsPage::PrWatch, SettingsPage::Usage]),
+    ("Agents", &[SettingsPage::Checkouts, SettingsPage::Models, SettingsPage::Master, SettingsPage::Automations, SettingsPage::PrWatch, SettingsPage::Usage]),
     ("Junction", &[SettingsPage::Updates]),
 ];
 
@@ -79,6 +80,7 @@ impl SettingsPage {
             SettingsPage::Checkouts => "Checkouts",
             SettingsPage::Models => "Models",
             SettingsPage::Master => "Master",
+            SettingsPage::Automations => "Automations",
             SettingsPage::PrWatch => "PR watching",
             SettingsPage::Usage => "Usage limits",
             SettingsPage::Updates => "Updates",
@@ -99,6 +101,7 @@ impl SettingsPage {
             SettingsPage::Checkouts => "checkouts",
             SettingsPage::Models => "models",
             SettingsPage::Master => "master",
+            SettingsPage::Automations => "automations",
             SettingsPage::PrWatch => "pr-watching",
             SettingsPage::Usage => "usage",
             SettingsPage::Updates => "updates",
@@ -119,6 +122,7 @@ impl SettingsPage {
             SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
             SettingsPage::Models => "providers start agent picker show hide",
             SettingsPage::Master => "coordinator orchestrator agent sessions model",
+            SettingsPage::Automations => "schedule scheduled cron interval every daily weekdays recurring jobs approve approval allow list permissions pause resume run now runs cleanup keep",
             SettingsPage::PrWatch => "pull requests github watch wake review feedback comments ci checks failing conflicts rebase merge merged closed pause auto fix",
             SettingsPage::Usage => "claude code codex plan limits",
             SettingsPage::Updates => "version build master restart repository check",
@@ -527,6 +531,7 @@ fn page(s: &State, page: SettingsPage, k: &Kit, layer: &mut Vec<El>) -> Vec<El> 
         SettingsPage::Checkouts => vec![checkouts_section(s, k), session_folders_section(s, k, layer)],
         SettingsPage::Models => models_sections(s, k),
         SettingsPage::Master => vec![crate::master::settings_section(s, k, layer)],
+        SettingsPage::Automations => crate::automations::settings_sections(s, k),
         SettingsPage::PrWatch => vec![crate::pr_watch::settings_section(s, k)],
         SettingsPage::Usage => vec![crate::usage::settings_section(s, k)],
         SettingsPage::Updates => vec![crate::update::settings_section(s, k)],
@@ -603,8 +608,9 @@ mod tests {
     #[test]
     fn search_finds_pages_by_what_is_on_them() {
         let hits = |q: &str| SettingsPage::all().filter(|p| p.matches(q)).collect::<Vec<_>>();
-        assert_eq!(hits("").len(), 14, "no query lists every page");
+        assert_eq!(hits("").len(), 15, "no query lists every page");
         assert_eq!(hits("orchestrator"), [SettingsPage::Master]);
+        assert_eq!(hits("cron"), [SettingsPage::Automations]);
         assert_eq!(hits("conflicts"), [SettingsPage::PrWatch]);
         assert_eq!(hits("accent"), [SettingsPage::Appearance]);
         assert_eq!(hits("volume"), [SettingsPage::Notifications]);
