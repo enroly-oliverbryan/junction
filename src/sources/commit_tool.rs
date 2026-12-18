@@ -8,7 +8,8 @@
 //! The MCP's `instructions` say the same, for an OpenCode that passes those on too. Code mode
 //! lists a namespace's tools without their descriptions, so every session's first prompt also
 //! goes after `BRIEFING`, `pr_tool`'s line on `suggest_pr`, `retract_tool`'s on
-//! `retract_suggestion` and, while reactions are on, `react_tool`'s on `react`, in a Junction
+//! `retract_suggestion`, while reactions are on `react_tool`'s on `react`, and `TODO_BRIEFING` on
+//! keeping the todo list current, in a Junction
 //! checkout followed by `BUILD_BRIEFING` on `self_update`'s `install_build` (`send_briefing`). It goes as a synthetic message of its own, not in the
 //! prompt's text: OpenCode titles a session from its first user message, which synthetic ones
 //! aren't, and the timeline doesn't show a synthetic without a description. Older sessions have
@@ -68,6 +69,12 @@ const NO_CHECKOUT_BRIEFING: &str = "## Working in Junction\n\n\
 You're running in Junction, started without a checkout: this folder is a new empty one of your own, with no git repository. \
 Keep the files you make here. There's nothing to commit, so don't suggest commits or pull requests.";
 
+/// After the tools' lines in every briefing: Junction shows the plan over the composer until each
+/// todo is finished, so one left behind stays there after the work is done.
+const TODO_BRIEFING: &str = "\n\n\
+When you keep a todo list, it shows over my composer: mark each item completed as soon as you finish it, not in a batch at the end, \
+and before ending your turn finish or cancel what's left, so the list never shows work that's already done.";
+
 /// The line on the master's `tell_master` tool briefings carried while there was a master, still
 /// taken off the first prompts older Junctions put the briefing in.
 const MASTER_BRIEFING: &str = " \
@@ -82,10 +89,10 @@ const BRIEFING_END: &str = "\n\n---\n\n";
 fn briefing(dir: &Path, reactions: bool) -> String {
     let react = if reactions { REACT_BRIEFING } else { "" };
     if super::session_folders::owns(&dir.to_string_lossy()) {
-        return format!("{NO_CHECKOUT_BRIEFING}{react}");
+        return format!("{NO_CHECKOUT_BRIEFING}{react}{TODO_BRIEFING}");
     }
     let build = if self_update::builds_updates(dir) { BUILD_BRIEFING } else { "" };
-    format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{react}{build}")
+    format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{react}{TODO_BRIEFING}{build}")
 }
 
 /// The briefing's synthetic message, sent ahead of the first prompt `prompt_id`. Its id comes
@@ -116,6 +123,7 @@ pub fn unbriefed(text: &str) -> &str {
             let rest = rest.strip_prefix(PR_BRIEFING).unwrap_or(rest);
             let rest = rest.strip_prefix(RETRACT_BRIEFING).unwrap_or(rest);
             let rest = rest.strip_prefix(MASTER_BRIEFING).unwrap_or(rest);
+            let rest = rest.strip_prefix(TODO_BRIEFING).unwrap_or(rest);
             let rest = rest.strip_prefix(BUILD_BRIEFING).unwrap_or(rest);
             return rest.strip_prefix(BRIEFING_END).unwrap_or(rest).trim_start();
         }
@@ -225,6 +233,7 @@ pub(crate) mod tests {
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("without being asked"));
         assert!(p.contains("tools.junction.suggest_pr"), "{p}");
         assert!(p.contains("tools.junction.retract_suggestion"), "{p}");
+        assert!(p.contains("mark each item completed"), "{p}");
         assert!(!p.contains("tell_master"), "{p}");
         assert!(!p.contains("install_build"), "only a Junction checkout builds: {p}");
     }
@@ -235,7 +244,7 @@ pub(crate) mod tests {
         let p = briefing(&dir, true);
         assert!(p.starts_with("## Working in Junction") && p.contains("no git repository"), "{p}");
         assert!(!p.contains("tools.junction.suggest_commit") && !p.contains("tools.junction.suggest_pr"), "{p}");
-        assert!(p.contains("tools.junction.react"), "{p}");
+        assert!(p.contains("tools.junction.react") && p.contains("mark each item completed"), "{p}");
     }
 
     #[test]
