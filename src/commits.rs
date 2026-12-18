@@ -91,7 +91,7 @@ pub enum GitDone {
     Branch { id: i64, result: Result<Option<String>, String> },
     Opened { id: i64, result: Result<(), String> },
     Committed { id: i64, result: Result<String, String> },
-    Pushed { session: String, result: Result<String, String> },
+    Pushed { session: String, result: Result<git::Pushed, String> },
     Unpushed { session: String, result: Result<usize, String> },
     PrBranch { id: i64, result: Result<crate::sources::pr_tool::Target, String> },
     /// The pull request's URL, and what didn't go as asked.
@@ -362,7 +362,7 @@ impl State {
                 self.sound(if result.is_ok() { Sound::Pushed } else { Sound::Error });
                 self.agents.commits.pushing.remove(&session);
                 match result {
-                    Ok(what) => self.toast_succeed("Pushed", what),
+                    Ok(p) => self.toast_succeed(if p.forced { "Force pushed" } else { "Pushed" }, p.what),
                     Err(e) => self.toast_fail("Push failed", e),
                 }
                 self.check_unpushed(&session);
@@ -689,8 +689,10 @@ mod tests {
         let toast = |s: &State| s.toasts.current().map(|t| (t.title.clone(), t.description.clone(), t.persistent));
         assert_eq!(toast(&s), Some(("Push failed".into(), Some("rejected".into()), true)), "a failure stays until closed");
         s.push_session(&id);
-        s.got_git(GitDone::Pushed { session: id.clone(), result: Ok("ENROLY-1 to origin".into()) });
+        s.got_git(GitDone::Pushed { session: id.clone(), result: Ok(git::Pushed { what: "ENROLY-1 to origin".into(), forced: false }) });
         assert_eq!(toast(&s), Some(("Pushed".into(), Some("ENROLY-1 to origin".into()), false)));
+        s.got_git(GitDone::Pushed { session: id.clone(), result: Ok(git::Pushed { what: "ENROLY-1 to origin".into(), forced: true }) });
+        assert_eq!(toast(&s), Some(("Force pushed".into(), Some("ENROLY-1 to origin".into()), false)));
     }
 
     #[test]

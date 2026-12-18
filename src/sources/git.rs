@@ -143,18 +143,34 @@ pub fn commit(dir: &Path, files: &[String], message: &str, new_branch: Option<&s
     Ok(sha)
 }
 
+/// What `push` pushed ("ENROLY-1 to origin"), and whether it force-pushed a rewritten branch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pushed {
+    pub what: String,
+    pub forced: bool,
+}
+
 /// Pushes the branch HEAD is on: to its upstream when it has one, else to `origin` (or the only
-/// remote) with the upstream set. Never asks for a password or a host key: a push that would is
-/// an error, not a hang. Returns what was pushed ("ENROLY-1 to origin").
-pub fn push(dir: &Path) -> Result<String, String> {
+/// remote) with the upstream set. A branch rebased since it matched its upstream (`rewritten`)
+/// is force-pushed with a lease on the upstream as last fetched. Never asks for a password or a
+/// host key: a push that would is an error, not a hang.
+pub fn push(dir: &Path) -> Result<Pushed, String> {
     let Some(branch) = branch(dir)? else { return Err("HEAD is detached: commit on a branch to push.".into()) };
     let quiet = quiet();
     let env: Vec<(&str, &std::ffi::OsStr)> = quiet.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
     let upstream = run(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], &[], None).ok().map(|u| u.trim().to_owned());
     if let Some(up) = upstream.filter(|u| !u.is_empty()) {
-        run(dir, &["push", "--porcelain"], &env, None)?;
         let remote = up.split_once('/').map_or(up.as_str(), |(r, _)| r).to_owned();
-        return Ok(format!("{branch} to {remote}"));
+        let what = format!("{branch} to {remote}");
+        if let Some(lease) = rewritten(dir, &branch)? {
+            // The upstream as last fetched: a push made there since then refuses this one.
+            let theirs = up.split_once('/').map_or(branch.as_str(), |(_, b)| b);
+            let lease = format!("--force-with-lease={theirs}:{lease}");
+            run(dir, &["push", "--porcelain", &lease, &remote, &format!("{branch}:{theirs}")], &env, None)?;
+            return Ok(Pushed { what, forced: true });
+        }
+        run(dir, &["push", "--porcelain"], &env, None)?;
+        return Ok(Pushed { what, forced: false });
     }
     let remotes = run(dir, &["remote"], &[], None)?;
     let remotes: Vec<&str> = remotes.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
@@ -165,7 +181,21 @@ pub fn push(dir: &Path) -> Result<String, String> {
         _ => return Err(format!("{branch} has no upstream, and there's no origin among {}.", remotes.join(", "))),
     };
     run(dir, &["push", "--porcelain", "-u", remote, &branch], &env, None)?;
-    Ok(format!("{branch} to {remote}"))
+    Ok(Pushed { what: format!("{branch} to {remote}"), forced: false })
+}
+
+/// The upstream's commit as last fetched when `branch` was rewritten (rebased) since it held
+/// it: HEAD doesn't contain it, but an earlier state of the branch, in its reflog, did. So a force
+/// push loses nothing the branch didn't have. None when HEAD contains it (a plain push does), or
+/// when no earlier state held it: someone else's commits are there, and the push is refused.
+fn rewritten(dir: &Path, branch: &str) -> Result<Option<String>, String> {
+    let up = run(dir, &["rev-parse", "@{u}"], &[], None)?.trim().to_owned();
+    if run(dir, &["merge-base", "--is-ancestor", &up, "HEAD"], &[], None).is_ok() {
+        return Ok(None);
+    }
+    let states = run(dir, &["reflog", "show", "--format=%H", "-n", "200", &format!("refs/heads/{branch}")], &[], None).unwrap_or_default();
+    let held = states.lines().map(str::trim).filter(|s| !s.is_empty()).any(|s| run(dir, &["merge-base", "--is-ancestor", &up, s], &[], None).is_ok());
+    Ok(held.then_some(up))
 }
 
 /// The remote's default branch as last fetched (`origin/HEAD`, else the only remote's), without
@@ -479,7 +509,7 @@ pub(crate) mod tests {
         assert_eq!(default_branch(&r.0), None, "no remote");
         r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
         assert_eq!(unpushed(&r.0), Ok(1), "no upstream: the commit no remote has");
-        assert_eq!(push(&r.0), Ok("main to origin".into()), "the first push sets the upstream");
+        assert_eq!(push(&r.0), Ok(Pushed { what: "main to origin".into(), forced: false }), "the first push sets the upstream");
         assert_eq!(unpushed(&r.0), Ok(0), "nothing left to push");
         assert_eq!(default_branch(&r.0), None, "origin/HEAD not set yet");
         r.git(&["remote", "set-head", "origin", "main"]);
@@ -487,7 +517,7 @@ pub(crate) mod tests {
         r.write("a.txt", "pushed\n");
         commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap();
         assert_eq!(unpushed(&r.0), Ok(1), "ahead of the upstream");
-        assert_eq!(push(&r.0), Ok("main to origin".into()));
+        assert_eq!(push(&r.0), Ok(Pushed { what: "main to origin".into(), forced: false }));
         assert_eq!(unpushed(&r.0), Ok(0));
         r.git(&["switch", "-q", "-c", "feature"]);
         assert_eq!(unpushed(&r.0), Ok(0), "a new branch with nothing of its own yet");
@@ -496,6 +526,31 @@ pub(crate) mod tests {
         assert_eq!(head, remote_head, "the remote has the commit");
         r.git(&["switch", "-q", "--detach"]);
         assert!(push(&r.0).unwrap_err().contains("detached"));
+        let _ = std::fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn a_rebased_branch_force_pushes_with_a_lease_and_someone_elses_push_is_refused() {
+        let r = Repo::new("rebase-push");
+        let remote = std::env::temp_dir().join(format!("junction-git-rebase-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&remote);
+        run(&r.0, &["init", "-q", "--bare", remote.to_str().unwrap()], &[], None).unwrap();
+        r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        r.write("a.txt", "rebased\n");
+        commit(&r.0, &Repo::files(&["a.txt"]), "Change a", None, None).unwrap();
+        assert!(!push(&r.0).unwrap().forced);
+        // Rewritten (as a rebase does): the remote's commit is one the branch held.
+        r.git(&["commit", "-q", "--amend", "-m", "Change a, reworded"]);
+        assert_eq!(unpushed(&r.0), Ok(1));
+        assert_eq!(push(&r.0), Ok(Pushed { what: "main to origin".into(), forced: true }));
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), run(&remote, &["rev-parse", "main"], &[], None).unwrap());
+        // Someone else pushed a commit the branch never held: no force, and the push is refused.
+        let tree = r.git(&["rev-parse", "HEAD^{tree}"]);
+        let theirs = r.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", "Theirs"]);
+        r.git(&["push", "-q", "origin", &format!("{}:main", theirs.trim())]);
+        r.git(&["fetch", "-q", "origin"]);
+        r.git(&["commit", "-q", "--amend", "-m", "Change a, again"]);
+        assert!(push(&r.0).is_err(), "not a fast-forward, and theirs would be lost");
         let _ = std::fs::remove_dir_all(&remote);
     }
 
