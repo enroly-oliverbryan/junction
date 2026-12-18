@@ -396,6 +396,17 @@ pub fn worktree_mark(name: &str, folder: Option<&str>, font: rune::TextStyle, co
     }
 }
 
+/// Where a session works: its checkout's name, then its worktree's when it has one, small and
+/// faint, as its tab says it. Shrinks, truncating, before what's beside it.
+fn place(sess: &Session, k: &Kit) -> El {
+    let c = &k.c;
+    let mut p = row().center_y().gap(4.0).shrink().min_w(0.0).child(text(sess.project.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
+    if let Some(w) = &sess.worktree {
+        p = p.child(worktree_mark(w, None, k.ty.small, c.text_faint));
+    }
+    p
+}
+
 /// A session with its state and its ticket's key, opening its chat on click, with Disconnect
 /// at its top right on hover.
 fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -405,11 +416,7 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
         meta = meta.child(text(key.clone()).font(k.ty.small_medium).color(c.text_muted));
     }
     // Where it works gives way before its state does: a worktree's name can run long.
-    let mut place = row().center_y().gap(4.0).shrink().min_w(0.0).child(text(sess.project.clone()).font(k.ty.small).color(c.text_faint).truncate().shrink().min_w(0.0));
-    if let Some(w) = &sess.worktree {
-        place = place.child(worktree_mark(w, None, k.ty.small, c.text_faint));
-    }
-    meta = meta.child(place.child(text(format!("· {}", sess.state_label())).font(k.ty.small).color(c.text_faint)));
+    meta = meta.child(place(sess, k).child(text(format!("· {}", sess.state_label())).font(k.ty.small).color(c.text_faint)));
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
@@ -946,7 +953,7 @@ fn ticket_row(card: &Card, selected: bool, k: &Kit) -> El {
 /// What a ticket shows on the board, as a card (`ticket_card`) or a list row (`ticket_row`): only
 /// the layout differs, and how many pull requests and sessions fit before "+N more".
 struct Parts<'a> {
-    /// Its feature envs, then Blocked when it's flagged.
+    /// Where its sessions work (`place`), then Blocked when it's flagged.
     badges: Vec<El>,
     /// What needs me (`needs_summary`), leaving out what the pull requests shown say.
     needs: Option<String>,
@@ -959,7 +966,14 @@ struct Parts<'a> {
 
 impl<'a> Parts<'a> {
     fn of(card: &Card<'a>, prs: usize, sessions: usize, k: &Kit) -> Parts<'a> {
-        let mut badges: Vec<El> = feature_envs(card.prs.iter().copied()).into_iter().map(|env| env_badge(env, k)).collect();
+        // Where its sessions work, each place once.
+        let mut places: Vec<&Session> = Vec::new();
+        for sess in &card.sessions {
+            if !places.iter().any(|p| p.project == sess.project && p.worktree == sess.worktree) {
+                places.push(sess);
+            }
+        }
+        let mut badges: Vec<El> = places.into_iter().map(|sess| place(sess, k)).collect();
         if card.ticket.flagged {
             badges.push(blocked_badge(k));
         }
@@ -1010,7 +1024,7 @@ fn ticket_card(card: &Card, selected: bool, k: &Kit) -> El {
     let parts = Parts::of(card, CARD_PRS, CARD_SESSIONS, k);
     let mut top = row().w_full().center_y().justify_between().gap(6.0).child(type_and_key(t, k));
     if !parts.badges.is_empty() {
-        top = top.child(row().center_y().gap(4.0).children(parts.badges));
+        top = top.child(row().center_y().gap(8.0).shrink().min_w(0.0).children(parts.badges));
     }
     let mut body = card_shell(&t.key, format!("{} {}", t.key, t.summary), selected, k).child(top);
     if let Some(why) = parts.needs {
