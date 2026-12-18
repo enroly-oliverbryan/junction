@@ -643,6 +643,7 @@ impl State {
             LiveEvent::Family(f) => crate::subagents::family(self, f),
             LiveEvent::BackgroundEvent { ty, data } => crate::subagents::event(self, &ty, &data),
             LiveEvent::FilesEvent { ty, data } => crate::review::event(self, &ty, &data),
+            LiveEvent::PtyEvent { ty, data } => crate::terminal::event(self, &ty, &data),
             LiveEvent::Background(reply) => opencode_feature_subagents::apply_reply(self, *reply),
             LiveEvent::Transcript(t) => {
                 if t.as_ref().is_none_or(|t| Some(t.session.as_str()) == live.shown()) {
@@ -823,6 +824,7 @@ impl State {
                 ticket_key: a.ticket().map(str::to_owned),
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
                 run_secs: self.run_secs(&a.id),
+                ports: self.serving(&a.id).to_vec(),
             });
         }
         all

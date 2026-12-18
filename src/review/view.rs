@@ -16,7 +16,7 @@ use opencode_ui::panel_chrome as chrome;
 use rune::{Color, Cx, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::diff::DiffMode;
 use rune_kit::glyphs;
-use rune_kit::{IconButton, IconButtonVariant, Kit};
+use rune_kit::{IconButton, Kit};
 use rune_theme_opencode::tree_icons;
 
 use crate::State;
@@ -270,7 +270,7 @@ fn message(p: &Pal, key: &'static str, title: &str, detail: Option<String>) -> E
 }
 
 /// The toolbar: the file list's toggle, the source, the totals and the file's place; the file
-/// arrows, Open in, the line folding, the layout, and a close.
+/// arrows, Open in, the line folding and the layout.
 #[allow(clippy::too_many_arguments)]
 fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, order: &[String], active: Option<&str>, only: Option<&HashSet<String>>) -> El {
     // A narrow review leaves out the totals and the file's place, then the line folding.
@@ -370,13 +370,7 @@ fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, o
         ],
         super::set_style,
     ));
-    let close = IconButton::new(&glyphs::CLOSE)
-        .variant(IconButtonVariant::GhostMuted)
-        .label("Close review")
-        .help("Close review  ⌃⌘R")
-        .on_press(|s: &mut State| s.toggle_review())
-        .build(k)
-        .key("review-close");
+    // The pane's strip over it closes it (`terminal::panel`).
     row()
         .key("review-toolbar")
         .w_full()
@@ -389,7 +383,6 @@ fn toolbar(s: &State, k: &Kit, p: &Pal, sid: &str, sr: Option<&SessionReview>, o
         .child(start)
         .child(el().grow(1.0).min_w(0.0))
         .child(end)
-        .child(close)
 }
 
 /// The change source: the folder's uncommitted changes, the branch's against the default

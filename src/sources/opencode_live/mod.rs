@@ -249,6 +249,9 @@ pub enum LiveEvent {
     /// An event that may change the files a session changed (`filesystem.changed`, a step or
     /// run ending, a revert committed, a branch switched), for the review pane (`review/`).
     FilesEvent { ty: String, data: Value },
+    /// A `persistent-pty.*` or `pty.*` event: a session's terminal added, renamed, exited or
+    /// removed, for the terminals beside the chat (`terminal.rs`).
+    PtyEvent { ty: String, data: Value },
     /// A `LiveCommand::Synthetic`'s outcome, by its message id.
     SyntheticSent { id: String, result: Result<(), String> },
     /// A `LiveCommand::ReadContext`'s answer: the server's breakdown, or why it couldn't be read.
@@ -580,6 +583,9 @@ impl Runner {
         }
         if crate::review::FILES_EVENTS.contains(&ty) {
             (self.emit)(LiveEvent::FilesEvent { ty: ty.to_owned(), data: data.clone() });
+        }
+        if ty.starts_with("persistent-pty.") || ty.starts_with("pty.") {
+            (self.emit)(LiveEvent::PtyEvent { ty: ty.to_owned(), data: data.clone() });
         }
         let (changed, ended) = self.live.apply(ty, data);
         self.dirty |= changed;
@@ -1618,7 +1624,7 @@ mod tests {
                     Ok(LiveEvent::Online(r)) => assert_eq!(r, Ok(()), "the event stream opens"),
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
-                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. }) => {}
+                    Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. } | LiveEvent::PtyEvent { .. }) => {}
                     Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_)) => {}
                 }
             }

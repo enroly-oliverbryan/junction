@@ -121,20 +121,20 @@ impl State {
         live.focused.as_deref().filter(|_| self.review_open() && self.inspector.is_open())
     }
 
-    /// The side pane's chat has its review open.
+    /// The side pane's chat has its review on show beside it (the pane open on its Review tab,
+    /// not a terminal's: `terminal.rs`).
     pub(crate) fn review_open(&self) -> bool {
-        self.pane_chat().is_some_and(|a| self.review.open.contains(&a.id))
+        self.panel_session().is_some_and(|sid| self.panel_open() && self.panel_tab(sid) == Some(crate::terminal::Tab::Review))
     }
 
     /// Opens or closes the review beside the chat (⌃⌘R, the chat header's button), for its
-    /// session alone.
+    /// session alone: with a terminal on show, the pane moves to the review.
     pub fn toggle_review(&mut self) {
-        let Some(sid) = self.pane_chat().map(|a| a.id.clone()) else { return };
-        if !self.review.open.remove(&sid) {
-            self.review.open.insert(sid);
-            if !self.inspector.is_open() {
-                self.inspector.set_open(true);
-            }
+        let Some(sid) = self.panel_session().map(str::to_owned) else { return };
+        if self.review_open() {
+            self.close_panel();
+        } else {
+            self.show_panel_tab(&sid, crate::terminal::Tab::Review);
         }
         sync_layout(self);
     }
@@ -216,7 +216,7 @@ impl State {
         ((total - self.review_width()) / total).clamp(0.05, 0.95)
     }
 
-    fn review_dir(&self, sid: &str) -> Option<&str> {
+    pub(crate) fn review_dir(&self, sid: &str) -> Option<&str> {
         let recorded = self.agents.sessions.iter().find(|a| a.id == sid).map(|a| a.directory.as_str());
         recorded.or_else(|| self.agents.live.info(sid).map(|i| i.directory.as_str())).filter(|d| !d.is_empty())
     }
@@ -226,7 +226,8 @@ impl State {
 /// it back when it doesn't: the chat keeps its width either way. Reads the shown session's
 /// changes when it changes.
 pub fn sync_layout(s: &mut State) {
-    let want = s.review_open();
+    // The pane is as wide on a terminal's tab as on the review's.
+    let want = s.panel_open() && s.panel_session().is_some_and(|sid| s.panel_tab(sid).is_some());
     if want != (s.review.added > 0.0) {
         let chat = s.chat_pane_width();
         let review = s.review_width();

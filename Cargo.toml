@@ -58,6 +58,11 @@ opencode-feature-review = { git = "https://github.com/anomalyco/opencode", rev =
 opencode-feature-inbox = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+# A session's terminals beside the chat: Desktop's terminal surface (tabs, find, links, paste
+# guard) over the service's persistent PTYs, and its Ghostty VT core. The core's build fetches Zig
+# and Ghostty's source once into `~/.cache/seer/ghostty-vt` (`GHOSTTY_VT_LIB` skips it).
+opencode-feature-terminal-surface = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
+terminal = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 # OpenCode Desktop's session timeline, composer and approval/question dock, for the chat pane.
 session-view = { git = "https://github.com/anomalyco/opencode", rev = "7e1feaf89deef451fd9e725edb5e50de3ba839ef" }
 

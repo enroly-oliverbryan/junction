@@ -238,6 +238,11 @@ const MIGRATIONS: &[&str] = &[
          pr TEXT PRIMARY KEY,
          at INTEGER NOT NULL
      );",
+    // Each session's `JUNCTION_PORT`, picked when its first terminal starts (`terminal.rs`).
+    "CREATE TABLE IF NOT EXISTS session_ports (
+         session_id TEXT PRIMARY KEY,
+         port INTEGER NOT NULL
+     );",
 ];
 
 impl Store {
@@ -415,6 +420,24 @@ impl Store {
     pub fn delete_agent_session(&self, session_id: &str) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM agent_sessions WHERE session_id = ?1", [session_id])?;
         self.conn.execute("DELETE FROM first_prompt_files WHERE session_id = ?1", [session_id])?;
+        self.conn.execute("DELETE FROM session_ports WHERE session_id = ?1", [session_id])?;
+        Ok(())
+    }
+
+    /// Every session's `JUNCTION_PORT` (`terminal.rs`).
+    pub fn session_ports(&self) -> rusqlite::Result<Vec<(String, u16)>> {
+        let mut stmt = self.conn.prepare("SELECT session_id, port FROM session_ports")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u16>(1)?)))?;
+        rows.collect()
+    }
+
+    /// Session `session_id`'s `JUNCTION_PORT`, if it has one.
+    pub fn session_port(&self, session_id: &str) -> rusqlite::Result<Option<u16>> {
+        self.conn.query_row("SELECT port FROM session_ports WHERE session_id = ?1", [session_id], |r| r.get(0)).optional()
+    }
+
+    pub fn set_session_port(&self, session_id: &str, port: u16) -> rusqlite::Result<()> {
+        self.conn.execute("INSERT OR REPLACE INTO session_ports (session_id, port) VALUES (?1, ?2)", params![session_id, port])?;
         Ok(())
     }
 

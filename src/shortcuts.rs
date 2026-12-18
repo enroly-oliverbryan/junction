@@ -54,6 +54,7 @@ fn groups() -> Vec<(&'static str, Vec<(&'static str, Keys)>)> {
                 ("Quote the selection without a comment", Caps(&["⌥", "Quote"])),
                 ("Auto-accept permissions for this checkout", Chat(Bind::AutoAccept)),
                 ("Review the session's changes", Chords(&["ctrl+mod+r"])),
+                ("Show or hide the session's terminal", Chords(&["ctrl+`"])),
                 ("Choose a model", View(ViewBind::Model)),
                 ("Cycle the effort", View(ViewBind::Variant)),
             ],
