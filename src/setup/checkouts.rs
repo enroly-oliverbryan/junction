@@ -62,6 +62,17 @@ impl State {
     fn reset_checkout_fields(&mut self) {
         self.form.checkout_names = checkout_names(&self.settings);
         self.form.checkout_runs = checkout_runs(&self.settings);
+        self.form.run_editing = None;
+    }
+
+    /// Checkout `i`'s Run pill becomes its field, focused with the command selected.
+    fn edit_run_command(&mut self, i: usize) {
+        self.reset_checkout_fields();
+        let Some(edit) = self.form.checkout_runs.get_mut(i) else { return };
+        edit.anchor = 0;
+        edit.focus = edit.text.len();
+        edit.focused = true;
+        self.form.run_editing = Some(i);
     }
 
     /// Takes checkout `i`'s name field. A blank name goes back to the saved one. Its Run
@@ -196,7 +207,38 @@ pub(super) fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -
     sec
 }
 
-/// The checkouts an agent can start in: a grip, a name field, the path and Remove for each, then
+/// Checkout `i`'s Run command as a pill: ▶ and the command in mono, or "Add Run command" when
+/// it has none. A press opens it as a field in the path's place.
+fn run_pill(s: &State, c: &Checkout, i: usize, k: &Kit) -> El {
+    let run = s.settings.run_commands.get(&c.name).map(String::as_str).filter(|r| !r.is_empty());
+    let label = match run {
+        Some(r) => text(r.to_owned()).font(rune::TextStyle { size: 12.0, line_height: 16.0, ..k.ty.mono }).color(k.c.text_base),
+        None => text("Add Run command").font(k.ty.small).color(k.c.text_muted),
+    };
+    row()
+        .key(format!("checkout-run-pill-{i}"))
+        .h(26.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .max_w(300.0)
+        .shrink()
+        .min_w(0.0)
+        .radius(k.radius.sm)
+        .border(1.0, if run.is_some() { k.c.border_muted } else { k.c.border_weak })
+        .hover(k.c.hover)
+        .role("button")
+        .label(match run {
+            Some(r) => format!("Run command for {}: {r}", c.name),
+            None => format!("Add a Run command for {}", c.name),
+        })
+        .help(if run.is_some() { "Edit the Run command" } else { "What ▶ Run starts in this checkout's sessions" })
+        .child(icon(&crate::terminal::RUN, 12.0).color(if run.is_some() { k.c.icon_base } else { k.c.icon_muted }))
+        .child(label.truncate().shrink().min_w(0.0))
+        .on_press(move |s: &mut State| s.edit_run_command(i))
+}
+
+/// The checkouts an agent can start in: a grip, a name field, the path, the Run pill and Remove for each, then
 /// Add. A row drags by its grip (or lifts with Space from the keyboard) to a new place in the
 /// list, the order the Start agent dialog offers them in. `heading` titles it, inside another
 /// section.
@@ -207,7 +249,7 @@ pub(super) fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
         .gap(10.0)
         .children(heading.then(|| text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base)))
         .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one, in this order: drag a checkout to move it.", k))
-        .child(note("Run is the command the terminal beside a session's chat starts with ▶ Run, in the session's folder. Each session gets its own port in JUNCTION_PORT, so copies in different worktrees don't fight over one.", k));
+        .child(note("A checkout's Run command is what ▶ Run starts in the terminal beside a session's chat, e.g. PORT=$JUNCTION_PORT pnpm dev. Each session gets its own JUNCTION_PORT, so copies in different worktrees don't fight over one.", k));
     let mut rows = Vec::with_capacity(s.settings.checkouts.len());
     for (i, c) in s.settings.checkouts.iter().enumerate() {
         let Some(edit) = s.form.checkout_names.get(i) else { continue };
@@ -220,7 +262,6 @@ pub(super) fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
             .on_blur(move |s: &mut State, _| s.rename_checkout(i))
             .build(k)
             .key(format!("checkout-name-{i}"));
-        let path = text(c.path.clone()).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).shrink().w(0.0);
         let remove = IconButton::new(&glyphs::CLOSE)
             .variant(IconButtonVariant::GhostMuted)
             .label(format!("Remove {}", c.name))
@@ -228,20 +269,29 @@ pub(super) fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
             .on_press(move |s: &mut State| s.remove_checkout(i))
             .build(k)
             .key(format!("checkout-remove-{i}"));
-        let run = s.form.checkout_runs.get(i).map(|run_edit| {
-            let field = TextInput::new(run_edit)
-            .label(format!("Run command for {}", c.name))
-            .placeholder("Run command, e.g. PORT=$JUNCTION_PORT pnpm dev")
-            .on_edit(move |s: &mut State| &mut s.form.checkout_runs[i])
-            .on_submit(move |s: &mut State, _| s.set_run_command(i))
-            .on_blur(move |s: &mut State, _| s.set_run_command(i))
-            .build(k)
-            .key(format!("checkout-run-{i}"))
-            .grow(1.0);
-            row().w_full().center_y().gap(12.0).pl(28.0).child(text("Run").font(k.ty.small).color(k.c.text_muted).w(28.0)).child(field)
-        });
-        let top = row().w_full().center_y().gap(12.0).child(grip).child(name).child(path).child(remove);
-        let content = col().key(format!("checkout-{i}")).w_full().gap(6.0).child(top).children(run);
+        let mut line = row().w_full().center_y().gap(12.0).child(grip).child(name);
+        match s.form.checkout_runs.get(i).filter(|_| s.form.run_editing == Some(i)) {
+            // Editing: the field takes the path's place until Enter or leaving it saves.
+            Some(run_edit) => {
+                let field = TextInput::new(run_edit)
+                    .label(format!("Run command for {}", c.name))
+                    .placeholder("PORT=$JUNCTION_PORT pnpm dev")
+                    .on_edit(move |s: &mut State| &mut s.form.checkout_runs[i])
+                    .on_submit(move |s: &mut State, _| s.set_run_command(i))
+                    .on_blur(move |s: &mut State, _| s.set_run_command(i))
+                    .build(k)
+                    .key(format!("checkout-run-{i}"))
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0);
+                line = line.child(field);
+            }
+            None => {
+                let path = text(c.path.clone()).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).shrink().w(0.0);
+                line = line.child(path).child(run_pill(s, c, i, k));
+            }
+        }
+        let content = line.key(format!("checkout-{i}")).child(remove);
         rows.push(SortableItem::new(c.path.clone(), c.name.clone(), content));
     }
     if !rows.is_empty() {

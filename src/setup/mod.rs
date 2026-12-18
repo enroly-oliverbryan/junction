@@ -163,6 +163,8 @@ pub struct Form {
     pub checkout_names: Vec<TextEdit>,
     /// Each checkout's Run command field, by its index in `Settings::checkouts`.
     pub checkout_runs: Vec<TextEdit>,
+    /// The checkout whose Run command is open as a field, by index; the rest show it as a pill.
+    pub run_editing: Option<usize>,
     /// The checkouts' drag (or keyboard lift) to reorder them.
     pub checkout_order: SortableState,
     /// Why the last folder picked couldn't be added.
@@ -209,6 +211,7 @@ impl Form {
             accent_hex: TextEdit::new(""),
             checkout_names: checkout_names(settings),
             checkout_runs: checkout_runs(settings),
+            run_editing: None,
             checkout_order: SortableState::new(),
             checkout_error: None,
             editors: None,

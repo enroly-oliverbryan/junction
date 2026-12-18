@@ -57,7 +57,7 @@ pub static TERMINAL: Icon = Icon {
     body: r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/><path d="M5 6.5L7 8L5 9.5M8.5 10H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 /// Run: a play triangle.
-static RUN: Icon = Icon {
+pub(crate) static RUN: Icon = Icon {
     name: "junction-run",
     view: 16.0,
     body: r#"<path d="M5 3.5L12.5 8L5 12.5V3.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/>"#,
