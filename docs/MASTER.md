@@ -19,6 +19,8 @@ What must survive compaction lives outside the chat:
 - Data Junction already stores (sessions Master started and their objectives, automations, PR watches), read back through Master's tools.
 - A notes file in Master's folder (`MASTER_NOTES.md`) for the user's standing preferences and Master's working notes, which Master keeps up to date and rereads after each compaction.
 
+Master's model is a setting (`Settings`), defaulting to the model last picked in the Start agent dialog.
+
 ### Tools
 
 Master acts only through `junction` MCP tools, served to the Master session alone (a child session can't start sessions or edit automations):
@@ -67,7 +69,7 @@ The user can open and prompt any of them directly. The session's right-click men
 | Action | On | Effect |
 |---|---|---|
 | Take over | A Master session | Drops the mark: it moves to the user's own sessions, Master stops being woken for it and is told the user took it |
-| Hand to Master | One of the user's sessions | Adds the mark and wakes Master with the session and what the user wants done |
+| Hand to Master | One of the user's sessions | Adds the mark at once, with no instruction asked for, and wakes Master with the session. Master reads it (`read_session`) and asks the user in its chat what they want done |
 
 ### PR watching
 
@@ -76,3 +78,47 @@ PR watching stays programmatic; Master observes and steers it but never replaces
 - `list_watches` returns every watched pull request: watching, paused or no session to wake, wakes in a row, and what last woke it (feedback, failing CI, conflict).
 - When PR watching wakes a Master session, the note Master gets when that run ends says why it was woken ("woken by PR watching: 2 new review comments").
 - `set_watch` watches, stops or resumes a paused watch on any pull request, the user's own included. It sets the same per-PR choice the eye does, so the eye shows Master's change.
+## Store
+
+New schema steps in `store.rs`'s `MIGRATIONS`. None of these tables is a cache: they're the user's record.
+
+**`agent_sessions`** gains `owner TEXT NOT NULL DEFAULT ''`: `''` the user's own, `'master'` the Master session itself, `'by-master'` one Master started or was handed, `'automation'` an automation run. Take over and Hand to Master flip it between `''` and `'by-master'`. Named `owner` rather than `role`, the column the first Master used (added and dropped in `4a15233`'s migrations).
+
+**`automations`**
+
+| Column | |
+|---|---|
+| `id` | INTEGER PRIMARY KEY |
+| `name`, `prompt` | the prompt is a template for event automations (`{pr.url}`, ...) |
+| `trigger` | JSON: `{"every_minutes": 120}`, `{"at": "09:00", "weekdays": [1,2,3,4,5]}` or `{"event": "pr.merged", "filters": {...}}` |
+| `checkout`, `worktree`, `model` | run settings |
+| `allow` | JSON allow-list of permissions |
+| `state` | `pending`, `active`, `paused`, `failing` |
+| `approved` | hash of `prompt` and `allow` as approved; a mismatch means pending |
+| `failures` | failed runs in a row; 3 sets `failing` |
+| `next_run` | for scheduled ones; NULL for events |
+| `created_at`, `updated_at` | |
+
+**`automation_runs`**
+
+| Column | |
+|---|---|
+| `id` | INTEGER PRIMARY KEY |
+| `automation` | its automation's id |
+| `trigger` | `schedule`, `manual`, or the event as JSON (for the template and the history) |
+| `session_id` | NULL while queued or skipped, and after cleanup |
+| `outcome` | `queued`, `running`, `finished`, `notified`, `failed`, `skipped` |
+| `started_at`, `ended_at` | |
+
+Events need no table: each sync round compares with the last in memory, and the first round after launch is the baseline.
+
+**`Settings`** gains Master's model, the Master and Automations sections' folded states, and the run retention in days (7).
+
+## Build order
+
+Each phase ships on its own and is usable without the next.
+
+1. **Master session.** The icon over the Sessions list, Master's folder and notes file, `owner`, the session tools (`list_sessions`, `start_session`, `send_prompt`, `read_session`, `stop_session`, `answer_question`), wake notes, the Master section, Master's model setting.
+2. **Attention and ownership.** `notify_user` and quiet Master run endings with the unread dot, `list_watches` and `set_watch`, Take over and Hand to Master.
+3. **Scheduled automations.** `automations` and `automation_runs`, the scheduler (intervals and times of day, overdue, skip on overlap), runs and their section, allow-list answering, approval, Settings › Automations, cleanup, pausing on failures, Master's automation tools.
+4. **Event automations.** The event list from sync rounds' comparisons, filters, templates, one run per event with the per-automation cap. Jira's "new comment" needs more from the round: its search (`jira::Jira::tickets`) reads no comments, so it would add the `comment` field's total to the search and read a ticket's newest comments (`Reader::issue`) when the total grows.
