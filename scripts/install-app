@@ -61,7 +61,7 @@ stage() {
   # Builds first: it fetches the Rune checkout that holds mac-app.
   cargo build --release
   local icon target rev rune
-  icon=$(scripts/make-icon)
+  icon=assets/Junction.icns
   target="${CARGO_TARGET_DIR:-target}"
 
   rev=$(sed -nE 's/^rune = .*rev = "([0-9a-f]{7}).*/\1/p' Cargo.toml)
