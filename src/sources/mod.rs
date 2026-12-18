@@ -21,6 +21,7 @@ pub mod self_update;
 pub mod session_folders;
 pub mod shell_env;
 pub mod skills;
+pub mod terminal_tool;
 pub mod usage;
 
 use std::time::Duration;
