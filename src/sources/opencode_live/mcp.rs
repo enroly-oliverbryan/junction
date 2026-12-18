@@ -1,6 +1,7 @@
 //! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
 //! taken from the watched families only: `suggest_commit` (`commit_tool`), `suggest_pr`
-//! (`pr_tool`), `retract_suggestion` (`retract_tool`), `session_context` (`context_tool`) and,
+//! (`pr_tool`), `retract_suggestion` (`retract_tool`), `session_context` (`context_tool`),
+//! `read_terminal` (`terminal_tool`) and,
 //! while reactions are on, `react` (`react_tool`), and `install_build` (`self_update`) in
 //! Junction's main checkout (not a worktree: `self_update::builds_updates`).
 //! Calls come with the calling session's id from the OpenCode server, which Junction trusts as
@@ -15,7 +16,7 @@ use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, 
 
 use super::{LiveEvent, Msg, Runner};
 use crate::settings::Settings;
-use crate::sources::{commit_tool, context_tool, pr_tool, react_tool, retract_tool, self_update};
+use crate::sources::{commit_tool, context_tool, pr_tool, react_tool, retract_tool, self_update, terminal_tool};
 use crate::store::Store;
 
 /// The tools served on `dir`, and the MCP's instructions there; `react` while `reactions` are on.
@@ -24,7 +25,8 @@ fn tools(dir: &str, reactions: bool) -> (Vec<McpTool>, String) {
     tools.push(pr_tool::tool());
     tools.push(retract_tool::tool());
     tools.push(context_tool::tool());
-    let mut instructions = [commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, retract_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS].join("\n\n");
+    tools.push(terminal_tool::tool());
+    let mut instructions = [commit_tool::INSTRUCTIONS, pr_tool::INSTRUCTIONS, retract_tool::INSTRUCTIONS, context_tool::INSTRUCTIONS, terminal_tool::INSTRUCTIONS].join("\n\n");
     if reactions {
         tools.push(react_tool::tool());
         instructions = format!("{instructions}\n\n{}", react_tool::INSTRUCTIONS);
@@ -84,7 +86,7 @@ impl Runner {
     /// there, `install_build` asks the UI for a build, and `react` stores its emoji and tells the
     /// UI.
     pub(super) fn call(&mut self, call: McpCall) {
-        if ![commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, self_update::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
+        if ![commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL, self_update::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
@@ -107,6 +109,7 @@ impl Runner {
             let not_junction = match call.name.as_str() {
                 self_update::TOOL => self_update::NOT_JUNCTION,
                 context_tool::TOOL => context_tool::NOT_JUNCTION,
+                terminal_tool::TOOL => terminal_tool::NOT_JUNCTION,
                 pr_tool::TOOL => pr_tool::NOT_JUNCTION,
                 retract_tool::TOOL => retract_tool::NOT_JUNCTION,
                 _ => commit_tool::NOT_JUNCTION,
@@ -117,6 +120,16 @@ impl Runner {
                     Ok(c) => McpResult::text(context_tool::render(&c)),
                     Err(e) => McpResult::error(e),
                 });
+            }
+            // The session's terminals, read from the service; its `JUNCTION_PORT` from the store.
+            if call.name == terminal_tool::TOOL {
+                let Some(server) = server.as_ref() else { return call.respond(McpResult::error("OpenCode isn't connected.")) };
+                let port = store(&reads).ok().and_then(|s| s.session_port(&root).ok().flatten());
+                let result = match terminal_tool::read(server, &root, &call.arguments) {
+                    Ok(r) => McpResult::text(terminal_tool::render(&r, port)),
+                    Err(e) => McpResult::error(e),
+                };
+                return call.respond(result);
             }
             if call.name == self_update::TOOL {
                 let directory = call.directory.clone();
@@ -208,10 +221,10 @@ mod tests {
     fn install_build_is_served_in_junctions_main_checkout_only() {
         let c = self_update::tests::checkouts("mcp-tools");
         let (main, wt) = (c.main.0.to_str().unwrap(), c.worktree.to_str().unwrap());
-        assert_eq!(names(main), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, self_update::TOOL]);
+        assert_eq!(names(main), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL, self_update::TOOL]);
         assert!(tools(main, false).1.contains("install_build"));
-        assert_eq!(names(wt), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL], "not in a worktree");
-        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL]);
+        assert_eq!(names(wt), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL], "not in a worktree");
+        assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL]);
         let instructions = tools("/Users/sam/work/lumen", false).1;
         assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("retract_suggestion"));
     }
