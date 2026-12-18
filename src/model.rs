@@ -51,6 +51,8 @@ pub struct Session {
     pub last_activity: String,
     /// Seconds its run has gone, while it runs (`State::run_secs`).
     pub run_secs: Option<i64>,
+    /// The local ports its terminals serve, while they answer (`terminal.rs`).
+    pub ports: Vec<u16>,
 }
 
 impl Session {
@@ -894,6 +896,7 @@ mod tests {
             ticket_key: key.map(String::from),
             last_activity: "2026-11-27T10:00:00Z".into(),
             run_secs: None,
+            ports: Vec::new(),
         }
     }
 

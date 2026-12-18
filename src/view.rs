@@ -249,6 +249,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::setup::dialog(s, &k, &mut layer);
     crate::shortcuts::dialog(s, &k, &mut layer);
     let overlays = crate::chat::overlays(s, &k, cx);
+    // The terminals' grids draw at the window's scale; their paste guard and link dialogs.
+    s.terminals.scale.set(cx.env().scale);
+    layer.extend(crate::terminal::overlays(s, &crate::chat::palette(&k), cx));
     // Settings' drawn menus (editor, code font) are the popup the chat's overlays draw; with no
     // chat on show they're drawn here.
     if s.settings_open && s.agents.live.focused.is_none() {
@@ -417,7 +420,7 @@ fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
         meta = meta.child(text(key.clone()).font(k.ty.small_medium).color(c.text_muted));
     }
     // Where it works gives way before its state does: a worktree's name can run long.
-    meta = meta.child(place(sess, k).child(text(format!("· {}", sess.state_label())).font(k.ty.small).color(c.text_faint)));
+    meta = meta.child(place(sess, k).child(text(format!("· {}", sess.state_label())).font(k.ty.small).color(c.text_faint))).children(crate::terminal::port_pills(&sess.ports, k));
     let ticket = sess.ticket_key.as_deref().map(|k| format!(" ({k})")).unwrap_or_default();
     // A ticket's session is titled "KEY: summary"; the key shows under it already.
     let title = sess.ticket_key.as_deref().and_then(|k| sess.title.strip_prefix(k)).and_then(|t| t.strip_prefix(": ")).unwrap_or(&sess.title);
@@ -473,7 +476,8 @@ fn session_line(sess: &Session, k: &Kit) -> El {
         .center_y()
         .gap(6.0)
         .child(state_dot(sess.state, k))
-        .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k)).truncate())
+        .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k)).truncate().shrink().min_w(0.0))
+        .children(crate::terminal::port_pills(&sess.ports, k))
 }
 
 /// Opens the session's chat in the side pane, under its ticket's detail when the ticket is on
@@ -1266,7 +1270,8 @@ fn chat_card(chat: El, corners: [f32; 4], k: &Kit) -> El {
 /// (the ticket's detail and chat, or a standalone chat) on the left, the review on the right as
 /// a card of its own, with a divider between them that moves the review's width.
 fn with_review(s: &State, k: &Kit, pane: El) -> El {
-    let Some(sid) = s.review_session() else { return pane };
+    // The pane beside the chat: its review or one of its terminals (`terminal.rs`).
+    let Some(sid) = s.panel_session().filter(|sid| s.panel_open() && s.inspector.is_open() && s.panel_tab(sid).is_some()) else { return pane };
     let r = k.radius.lg;
     let review = el()
         .key("review-card")
@@ -1275,7 +1280,7 @@ fn with_review(s: &State, k: &Kit, pane: El) -> El {
         .min_w(0.0)
         .pr(FRAME_INSET)
         .pb(FRAME_INSET)
-        .child(crate::review::view::pane(s, k, sid).corners([r; 4]).clip_corners([r; 4]));
+        .child(crate::terminal::panel(s, k, sid).corners([r; 4]).clip_corners([r; 4]));
     let split = rune_kit::SplitPane::horizontal(s.review_ratio(), pane, review)
         .key("review-split")
         .min_sizes(crate::review::CHAT_MIN_W, crate::review::MIN_W)
@@ -1314,6 +1319,10 @@ fn ticket_info(s: &State, t: &Ticket, k: &Kit) -> El {
         actions = actions.child(crate::agent::start_button(&t.key, k));
     }
     actions = actions.children(feature_env_links(s, &feature_envs(prs.iter().copied()), k));
+    // What the ticket's sessions' terminals serve, while it answers (`terminal.rs`).
+    let mut ports: Vec<u16> = s.agents.sessions.iter().filter(|a| a.ticket() == Some(t.key.as_str())).flat_map(|a| s.serving(&a.id).iter().copied()).collect();
+    ports.dedup();
+    actions = actions.children(ports.into_iter().map(|p| crate::terminal::port_link(p, k)));
     // Status, assignee and actions on the left; the pull requests take the room to their right.
     let mut summary = row().w_full().items_start().gap(24.0).child(col().gap(14.0).child(fields).child(actions));
     if !prs.is_empty() {

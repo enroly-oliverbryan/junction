@@ -519,6 +519,13 @@ pub fn delete(session: &str) -> Result<(), String> {
 }
 
 fn delete_on(server: &Server, session: &str) -> Result<(), String> {
+    // Its terminals first (`terminal.rs`): a dev server left running would hold its port. Best
+    // effort: the session goes either way.
+    for t in server.terminal_list(session).unwrap_or_default() {
+        if let Err(e) = server.terminal_remove(&t.id) {
+            crate::log::error(format_args!("removing terminal {} of {session}: {e}", t.id));
+        }
+    }
     match server.delete_session(session) {
         Ok(()) => Ok(()),
         Err(e) if matches!(e.kind, opencode_kit::wire_error::WireKind::Status { status: 404, .. }) => Ok(()),

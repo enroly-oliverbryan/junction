@@ -950,6 +950,7 @@ dependencies = [
  "opencode-feature-open-in",
  "opencode-feature-review",
  "opencode-feature-subagents",
+ "opencode-feature-terminal-surface",
  "opencode-feature-timeline-extras",
  "opencode-kernel",
  "opencode-kit",
@@ -968,6 +969,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session-view",
+ "terminal",
  "tokio",
  "unicode-segmentation",
 ]
@@ -1421,6 +1423,25 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "session-view",
+]
+
+[[package]]
+name = "opencode-feature-terminal-surface"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=7e1feaf89deef451fd9e725edb5e50de3ba839ef#7e1feaf89deef451fd9e725edb5e50de3ba839ef"
+dependencies = [
+ "browser-policy",
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-kit",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "rune-knobs",
+ "rune-theme-opencode",
+ "rustc-hash",
+ "serde_json",
+ "terminal",
 ]
 
 [[package]]
@@ -3240,6 +3261,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5fed54709c5b3a53d09bb1c113ea4f5ceafd1e772ddcb0030a82e1d56c087b08"
 dependencies = [
  "new_debug_unreachable",
+]
+
+[[package]]
+name = "terminal"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/opencode?rev=7e1feaf89deef451fd9e725edb5e50de3ba839ef#7e1feaf89deef451fd9e725edb5e50de3ba839ef"
+dependencies = [
+ "js-sys",
+ "memchr",
+ "net-trust",
+ "opencode-kit",
+ "polling",
+ "rune-core",
+ "serde_json",
+ "sha2 0.10.9",
+ "tungstenite",
+ "ureq-web",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

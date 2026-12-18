@@ -36,6 +36,7 @@ mod subagents;
 mod storage;
 mod store;
 mod sync;
+mod terminal;
 mod theme;
 mod toasts;
 mod update;
@@ -77,6 +78,9 @@ pub struct State {
     pub inspector: PaneState,
     /// The review beside the side pane's chat, and its line comments (`review/`).
     pub review: review::Review,
+    /// Each session's terminals, shown as tabs in the review's pane, and the ports they serve
+    /// (`terminal.rs`).
+    pub terminals: terminal::Terminals,
     /// The copy button that last copied, by key, and when: it shows a check for `COPIED_FOR`.
     pub copied: Option<(String, std::time::Instant)>,
     /// The toast stack at the window's bottom right (`toasts.rs`).
@@ -373,6 +377,7 @@ fn init() -> State {
         // Wide enough for the chat under the ticket's detail.
         inspector: PaneState::new(640.0).range(review::NARROW_RANGE.0, review::NARROW_RANGE.1).collapsed(),
         review: review::Review::default(),
+        terminals: terminal::Terminals::default(),
         jira: SourceStatus::default(),
         github: SourceStatus::default(),
         events: Vec::new(),
@@ -403,6 +408,7 @@ fn init() -> State {
                 s.agents.commits.list = db.pending_commits().unwrap_or_default();
                 s.agents.prs.list = db.pending_prs().unwrap_or_default();
                 s.agents.reactions = reactions::Reactions::loaded(db.reactions().unwrap_or_default());
+                s.terminals.ports = db.session_ports().unwrap_or_default().into_iter().collect();
                 // Yesterday's cached agenda isn't today's.
                 let today = chrono::Local::now().date_naive();
                 s.events = db
@@ -482,7 +488,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // The detail pane opens and closes in several places: focus follows it here too.
     s.sync_agent_focus();
-    let chat_changed = chat::poll(s, now, tx) | review::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
+    let chat_changed = chat::poll(s, now, tx) | review::poll(s, tx) | terminal::poll(s, tx) | notifications::poll(s, tx) | copied_changed | update::poll(s, tx) | toasts::poll(s, now, tx);
     let Some(link) = &s.link else { return chat_changed };
     let events: Vec<Event> = link.events.try_iter().collect();
     let mut changed = chat_changed || !events.is_empty();
@@ -524,7 +530,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.shortcuts_open = false;
         return true;
     }
-    if toasts::key(s, ev, tx) || chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) || review::key(s, ev, tx) {
+    if toasts::key(s, ev, tx) || chat::on_key(s, ev, tx) || auto_accept::key(s, ev, tx) || review::key(s, ev, tx) || terminal::key(s, ev, tx) {
         return true;
     }
     if ev.is_command(',') {
@@ -610,7 +616,8 @@ fn main() {
     };
     // Closing the board hides it and keeps the app (its agents' notifications too) running; the
     // Dock icon brings it back.
-    let mut main_app = App::new(main_spec).chrome(chrome).keep_running();
+    // The input method's text goes to the terminal that has the keyboard (`terminal.rs`).
+    let mut main_app = App::new(main_spec).chrome(chrome).keep_running().on_ime(terminal::ime);
     let main_handle = main_app.handle();
     if live() {
         for item in menu(main_handle.clone()) {
@@ -1015,11 +1022,12 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         for step in 1..=8 {
-            rt.pointer_move(x, y + step as f32 * 6.0);
+            // Each row has its Run line under it: past the second's middle.
+            rt.pointer_move(x, y + step as f32 * 12.0);
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(rt.state.form.checkout_order.target().map(|t| t.gap), Some(2), "it would land after the second");
-        rt.pointer_up(x, y + 48.0);
+        rt.pointer_up(x, y + 96.0);
         settle(&mut rt);
         assert_eq!(names(&rt.state), ["junction", "lumen"]);
         assert_eq!(rt.state.form.checkout_names.iter().map(|e| e.text.clone()).collect::<Vec<_>>(), ["junction", "lumen"], "the name fields follow");

@@ -1030,6 +1030,17 @@ pub fn chat_pane(s: &State, k: &Kit, under_ticket: bool, layer: &mut Vec<El>) ->
     if !a.no_checkout() {
         top = top.child(crate::review::view::toggle(s, k));
     }
+    // The session's terminals, in the same pane (`terminal.rs`).
+    let term_open = s.terminal_shown().is_some();
+    let term_label = if term_open { "Hide terminal" } else { "Show terminal" };
+    top = top.child(
+        IconButton::new(&crate::terminal::TERMINAL)
+            .label(term_label)
+            .help(format!("{term_label}  ⌃`"))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_terminal(tx))
+            .build(k)
+            .key("terminal-toggle"),
+    );
     top = top.child(open.key("open-in-editor"));
     top = push_and_disconnect(s, a, top, k, layer);
     let mut head = col().w_full().gap(6.0).px(16.0).pt(if under_ticket { 8.0 } else { 16.0 }).pb(8.0);

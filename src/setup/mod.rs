@@ -113,7 +113,7 @@ impl SettingsPage {
             SettingsPage::GitHub => "gh account pull requests cli login",
             SettingsPage::Calendar => "meetings oauth client id secret sign in",
             SettingsPage::OpenCode => "service cli install update version start serve",
-            SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete",
+            SettingsPage::Checkouts => "repositories repos folders order agents worktree no checkout standalone sessions data purge clean up delete run command dev server terminal port junction_port",
             SettingsPage::Models => "providers start agent picker show hide",
             SettingsPage::PrWatch => "pull requests github watch wake review feedback comments ci checks failing conflicts rebase merge merged closed pause auto fix",
             SettingsPage::Usage => "claude code codex plan limits",
@@ -161,6 +161,8 @@ pub struct Form {
     pub accent_hex: TextEdit,
     /// Each checkout's name field, by its index in `Settings::checkouts`.
     pub checkout_names: Vec<TextEdit>,
+    /// Each checkout's Run command field, by its index in `Settings::checkouts`.
+    pub checkout_runs: Vec<TextEdit>,
     /// The checkouts' drag (or keyboard lift) to reorder them.
     pub checkout_order: SortableState,
     /// Why the last folder picked couldn't be added.
@@ -206,6 +208,7 @@ impl Form {
             accent_hsv: Hsv::new(0.0, 0.0, 0.0),
             accent_hex: TextEdit::new(""),
             checkout_names: checkout_names(settings),
+            checkout_runs: checkout_runs(settings),
             checkout_order: SortableState::new(),
             checkout_error: None,
             editors: None,
@@ -233,6 +236,10 @@ impl Form {
 
 fn checkout_names(settings: &Settings) -> Vec<TextEdit> {
     settings.checkouts.iter().map(|c| TextEdit::new(&c.name)).collect()
+}
+
+fn checkout_runs(settings: &Settings) -> Vec<TextEdit> {
+    settings.checkouts.iter().map(|c| TextEdit::new(settings.run_commands.get(&c.name).map_or("", String::as_str))).collect()
 }
 impl State {
     /// Changes the settings, saves them and tells the sync worker.
