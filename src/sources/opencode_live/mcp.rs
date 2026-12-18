@@ -218,7 +218,7 @@ impl Runner {
 }
 
 /// The watched root `session` descends from, read up its parents (at most 8).
-fn root_by_parents(server: &Server, session: &str, roots: &[String]) -> Option<String> {
+pub(crate) fn root_by_parents(server: &Server, session: &str, roots: &[String]) -> Option<String> {
     let mut cur = session.to_owned();
     for _ in 0..8 {
         if roots.contains(&cur) {

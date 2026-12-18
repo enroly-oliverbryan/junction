@@ -1,5 +1,6 @@
 //! Master's tools on the `junction` client MCP (`docs/MASTER.md`, Tools): `list_sessions`,
-//! `start_session`, `send_prompt`, `read_session`, `stop_session` and `answer_question`; PR
+//! `start_session`, `send_prompt`, `read_session`, `stop_session`, `close_session` and
+//! `answer_question`; PR
 //! watching's `list_watches` and `set_watch`; and `notify_user`. Listed
 //! only on Master's folder's connection (`opencode_live`'s `mcp`) and answered only for the
 //! recorded Master session (its subagents count as it). Each call runs on its own thread, reads
@@ -7,17 +8,19 @@
 //! act on comes back as an `Effect`. Master reads any session but acts only on its own
 //! (`Owner::ByMaster`).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use opencode_kit::client::{Prompt, Server};
 use opencode_kit::client_mcp::McpTool;
-use opencode_kit::model::{Delivery, FieldKind, Message, NoticeKind, Part, Pending, parse_messages};
+use opencode_kit::client::AutomationEndpoint;
+use opencode_kit::model::{AutomationInfo, Delivery, FieldKind, Message, NoticeKind, Part, Pending, parse_messages};
 use serde_json::{Value, json};
 
 use super::context_tool::{self, Reads};
 use super::opencode::StartRequest;
 use super::opencode_live::LiveSession;
-use crate::model::{AgentSession, Owner, PullRequest, Ticket};
+use crate::model::{AgentSession, Owner, PullRequest, SessionState, Ticket};
 use crate::settings::{Checkout, ModelChoice, Settings};
 use crate::store::Store;
 
@@ -26,14 +29,15 @@ pub const START: &str = "start_session";
 pub const SEND: &str = "send_prompt";
 pub const READ: &str = "read_session";
 pub const STOP: &str = "stop_session";
+pub const CLOSE: &str = "close_session";
 pub const ANSWER: &str = "answer_question";
 pub const WATCHES: &str = "list_watches";
 pub const SET_WATCH: &str = "set_watch";
 pub const NOTIFY: &str = "notify_user";
-pub const NAMES: [&str; 9] = [LIST, START, SEND, READ, STOP, ANSWER, WATCHES, SET_WATCH, NOTIFY];
+pub const NAMES: [&str; 10] = [LIST, START, SEND, READ, STOP, CLOSE, ANSWER, WATCHES, SET_WATCH, NOTIFY];
 
 pub const INSTRUCTIONS: &str = "This server's tools are Master's: `list_sessions` and `read_session` to see Junction's sessions; \
-`start_session`, `send_prompt`, `stop_session` and `answer_question` to act on the sessions you started. Junction wakes you when one of them ends a run: never poll. \
+`start_session`, `send_prompt`, `stop_session`, `close_session` and `answer_question` to act on the sessions you started. Junction wakes you when one of them ends a run: never poll. \
 `list_watches` and `set_watch` see and steer PR watching. Your replies don't notify the user: `notify_user` does, for what needs them.";
 
 /// `notify_user`'s title and message stay about this long.
@@ -57,7 +61,8 @@ pub fn tools() -> Vec<McpTool> {
         McpTool::new(
             LIST,
             "Every session Junction records: yours (started by you) and the user's own, each with its id, title, ticket, checkout and folder, \
-live state (running, finished, waiting on a question or a permission, errored, idle), and the questions it waits on with their ids. No arguments.",
+live state (running, finished, waiting on a question or a permission, errored, idle), the questions it waits on with their ids, \
+and the OpenCode automations it or its subagents set up. No arguments.",
             json!({ "type": "object", "properties": {} }),
         ),
         McpTool::new(
@@ -106,6 +111,13 @@ or with `queue: true` waits for the run to end.",
         McpTool::new(
             STOP,
             "Stop one of your sessions' run and the background jobs (shells, subagents) it left going.",
+            json!({ "type": "object", "properties": { "session": session }, "required": ["session"] }),
+        ),
+        McpTool::new(
+            CLOSE,
+            "Close one of your sessions once its work is done, so it leaves the user's lists: stops its run and background jobs, deletes the OpenCode automations it or its \
+subagents set up, archives it in OpenCode (where it can still be found), and removes the worktree Junction made for it when that has no uncommitted changes \
+(its branch and commits stay). A worktree with uncommitted changes is left in place and reported. Junction no longer records the session after this.",
             json!({ "type": "object", "properties": { "session": session }, "required": ["session"] }),
         ),
         McpTool::new(
@@ -196,7 +208,10 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
     let sessions = store.agent_sessions().map_err(|e| format!("Junction's cache: {e}"))?;
     check_caller(root, &sessions)?;
     match name {
-        LIST => Ok(render_list(&sessions, &env.live)),
+        LIST => {
+            let automations = env.server.as_ref().map(|s| automations_by_root(s, &sessions)).unwrap_or_default();
+            Ok(render_list(&sessions, &env.live, &automations))
+        }
         READ => {
             let s = target(args, &sessions, false)?;
             let server = env.server.as_ref().ok_or("OpenCode isn't connected.")?;
@@ -234,6 +249,11 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
             Ok(format!("Stopping {} ({}): its run and the background jobs it left.", s.title, s.id))
         }
         ANSWER => answer(args, &sessions, env),
+        CLOSE => {
+            let s = target(args, &sessions, true)?;
+            let server = env.server.as_ref().ok_or("OpenCode isn't connected.")?;
+            close(s, server, &store, env, &sessions, effect)
+        }
         WATCHES => {
             let prs = store.prs().map_err(|e| format!("Junction's cache: {e}"))?;
             let rows = store.pr_watch_rows().map_err(|e| format!("Junction's cache: {e}"))?;
@@ -276,6 +296,96 @@ fn target<'a>(args: &Value, sessions: &'a [AgentSession], acting: bool) -> Resul
         return Err(format!("{} ({id}) is the user's own session: you can read it, but act only on sessions you started. The user can hand it to you.", s.title));
     }
     Ok(s)
+}
+
+/// The OpenCode automations each recorded session set up, by session: those it created, and its
+/// subagents' (found up their parents). Empty when the server has no automations API.
+pub fn automations_by_root(server: &Server, sessions: &[AgentSession]) -> HashMap<String, Vec<AutomationInfo>> {
+    let list = match server.list_automations() {
+        Ok(AutomationEndpoint::Supported(list)) => list,
+        Ok(AutomationEndpoint::Unsupported) => return HashMap::new(),
+        Err(e) => {
+            crate::log::error(format_args!("listing OpenCode's automations: {e}"));
+            return HashMap::new();
+        }
+    };
+    let roots: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
+    let mut by: HashMap<String, Vec<AutomationInfo>> = HashMap::new();
+    for a in list {
+        let Some(sid) = a.session_id.as_deref() else { continue };
+        let root = if roots.iter().any(|r| r == sid) { Some(sid.to_owned()) } else { super::opencode_live::root_by_parents(server, sid, &roots) };
+        if let Some(root) = root {
+            by.entry(root).or_default().push(a);
+        }
+    }
+    by
+}
+
+/// An automation in a line: its id, name, when it runs and whether it's active.
+fn automation_line(a: &AutomationInfo) -> String {
+    format!("OpenCode automation {} \"{}\": {}, {}", a.id, a.name, crate::chat::automation_schedule(&a.trigger).to_lowercase(), a.status.as_str())
+}
+
+/// `close_session`: stops `s`, deletes its automations, archives it, forgets it, and removes its
+/// worktree when it's clean. What it did, in a few lines.
+fn close(s: &AgentSession, server: &Server, store: &Store, env: &Env, sessions: &[AgentSession], effect: &dyn Fn(Effect)) -> Result<String, String> {
+    let mut done = vec![format!("Closed {} ({}).", s.title, s.id)];
+    let state = env.live.iter().find(|l| l.id == s.id).map(|l| l.state);
+    if !matches!(state, Some(SessionState::Idle | SessionState::Finished) | None) {
+        effect(Effect::Stop(s.id.clone()));
+        done.push("Stopped its run and background jobs.".into());
+    }
+    let mine = automations_by_root(server, std::slice::from_ref(s)).remove(&s.id).unwrap_or_default();
+    for a in &mine {
+        match server.delete_automation(&a.id) {
+            Ok(()) => done.push(format!("Deleted its {}.", automation_line(a))),
+            Err(e) => done.push(format!("Couldn't delete its {} ({e}): it still runs.", automation_line(a))),
+        }
+    }
+    server.archive(&s.id).map_err(|e| format!("archiving {}: {e}. Nothing else was changed{}.", s.id, if mine.is_empty() { "" } else { " but its automations" }))?;
+    done.push("Archived it in OpenCode.".into());
+    store.delete_agent_session(&s.id).map_err(|e| format!("Archived {}, but Junction couldn't forget it: {e}", s.id))?;
+    if let Some((seq, sessions)) = crate::sync::read_sessions(store) {
+        effect(Effect::Sync(crate::sync::Event::AgentSessions { seq, sessions }));
+    }
+    if let Some(name) = s.worktree_name() {
+        // Another recorded session working in it keeps it.
+        let shared = sessions.iter().any(|o| o.id != s.id && o.directory == s.directory);
+        done.push(if shared { format!("Left its worktree {name}: another session works in it.") } else { remove_worktree(server, &s.directory, &name) });
+    }
+    Ok(done.join("\n"))
+}
+
+/// Removes the worktree at `dir` when it has no uncommitted changes; what happened, in a line.
+fn remove_worktree(server: &Server, dir: &str, name: &str) -> String {
+    let path = std::path::Path::new(dir);
+    if !path.exists() {
+        return format!("Its worktree {name} was already gone.");
+    }
+    let branch = super::git::branch(path).ok().flatten();
+    match super::git::uncommitted(path) {
+        Ok(files) if !files.is_empty() => {
+            let shown: Vec<&str> = files.iter().take(5).map(String::as_str).collect();
+            let more = if files.len() > shown.len() { format!(" and {} more", files.len() - shown.len()) } else { String::new() };
+            format!("Left its worktree {name} ({dir}) in place: {} uncommitted file{} ({}{more}). Tell the user.", files.len(), if files.len() == 1 { "" } else { "s" }, shown.join(", "))
+        }
+        Err(e) => format!("Left its worktree {name} ({dir}) in place: couldn't read its changes ({e})."),
+        Ok(_) => {
+            let unpushed = super::git::unpushed(path).unwrap_or(0);
+            let removed = server.resolve_location(dir).map_err(|e| e.to_string()).and_then(|l| server.remove_worktree(&l.project_id, dir).map_err(|e| e.to_string()));
+            match removed {
+                Err(e) => format!("Couldn't remove its worktree {name} ({dir}): {e}."),
+                Ok(()) => {
+                    let kept = match (branch, unpushed) {
+                        (Some(b), 0) => format!(" Its branch {b} stays."),
+                        (Some(b), n) => format!(" Its branch {b} stays, with {n} unpushed commit{}.", if n == 1 { "" } else { "s" }),
+                        (None, _) => String::new(),
+                    };
+                    format!("Removed its worktree {name}.{kept}")
+                }
+            }
+        }
+    }
 }
 
 /// The user's open pull request `want` names: a URL, `owner/repo#n`, or `#n` / `n` when only
@@ -368,7 +478,7 @@ fn state_of(id: &str, live: &[LiveSession]) -> String {
 }
 
 /// `list_sessions`'s answer: Markdown, Master's sessions first.
-pub fn render_list(sessions: &[AgentSession], live: &[LiveSession]) -> String {
+pub fn render_list(sessions: &[AgentSession], live: &[LiveSession], automations: &HashMap<String, Vec<AutomationInfo>>) -> String {
     let mut o = String::from("# Sessions\n");
     type Pick = fn(&AgentSession) -> bool;
     let groups: [(&str, Pick); 2] = [("Yours (started by you)", |s| s.by_master()), ("The user's own (read only)", |s| !s.by_master() && !s.is_master())];
@@ -388,6 +498,9 @@ pub fn render_list(sessions: &[AgentSession], live: &[LiveSession]) -> String {
             let _ = writeln!(o, "{line}");
             for p in live.iter().find(|l| l.id == s.id).map(|l| l.pending.as_slice()).unwrap_or_default() {
                 let _ = writeln!(o, "  - {}", pending_line(p));
+            }
+            for a in automations.get(&s.id).map(Vec::as_slice).unwrap_or_default() {
+                let _ = writeln!(o, "  - {}", automation_line(a));
             }
         }
     }
@@ -695,13 +808,22 @@ mod tests {
             busy: None,
             revert: None,
         }];
-        let out = render_list(&sessions, &live);
+        let trigger = opencode_kit::model::AutomationTrigger::Every { every: "5 minutes".into(), tz: None };
+        let automation = opencode_kit::model::parse_automation(&json!({
+            "id": "aut_1", "name": "Poll CI", "sessionID": "ses_c", "trigger": { "type": "every", "every": "5 minutes" },
+            "action": { "type": "prompt", "prompt": "check", "to": { "session": "ses_c" } }, "status": "active"
+        }))
+        .unwrap();
+        assert_eq!(automation.trigger, trigger);
+        let automations = HashMap::from([("ses_c".to_owned(), vec![automation])]);
+        let out = render_list(&sessions, &live, &automations);
         let yours = out.find("## Yours").unwrap();
         let theirs = out.find("## The user's own").unwrap();
         assert!(yours < theirs);
         assert!(out.contains("- ses_c \"LUM-1: ses_c\": waiting for input, ticket LUM-1, in lumen (/w/lumen)"), "{out}");
         assert!(out.contains("question frm_1: Which store?\n    - field `store` (one of): Pick store; options: Postgres; DynamoDB; or a custom answer"), "{out}");
         assert!(out.contains("- ses_1 \"LUM-1: ses_1\": unknown"), "{out}");
+        assert!(out.contains("  - OpenCode automation aut_1 \"Poll CI\": every 5 minutes, active"), "{out}");
         assert!(!out.contains("ses_m"), "not Master itself");
     }
 
@@ -759,6 +881,18 @@ mod tests {
         assert!(out.ends_with("#9 \"PR 9\" (https://github.com/lumen-labs/lumen/pull/9): not watching"), "{out}");
         assert!(out.contains("for review feedback, failing CI and conflicts, and once on a merge or close."), "{out}");
         assert!(!out.contains("#11"), "not the user's");
+    }
+
+    #[test]
+    fn closing_leaves_a_dirty_worktree_in_place() {
+        let r = super::super::git::tests::Repo::new("close-dirty");
+        let server = Server::anonymous("http://127.0.0.1:9");
+        let dir = r.0.to_string_lossy().into_owned();
+        r.write("a.txt", "changed\n");
+        let out = remove_worktree(&server, &dir, "lum-1-fix");
+        assert!(out.starts_with("Left its worktree lum-1-fix") && out.contains("1 uncommitted file (a.txt)"), "{out}");
+        assert!(r.0.exists());
+        assert!(remove_worktree(&server, "/nowhere/at/all", "gone").contains("already gone"));
     }
 
     #[test]

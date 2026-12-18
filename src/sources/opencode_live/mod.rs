@@ -22,6 +22,7 @@ use serde_json::Value;
 
 mod live;
 mod mcp;
+pub(crate) use mcp::root_by_parents;
 mod suggest;
 
 pub use live::Live;

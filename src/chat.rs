@@ -601,7 +601,7 @@ impl State {
 }
 
 /// An automation trigger in words: "Once, <date>", "Every 5 minutes", a cron line, or an event.
-fn automation_schedule(trigger: &opencode_kit::model::AutomationTrigger) -> String {
+pub(crate) fn automation_schedule(trigger: &opencode_kit::model::AutomationTrigger) -> String {
     use opencode_kit::model::AutomationTrigger as T;
     let zoned = |what: &str, tz: &Option<String>| match tz.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(tz) => format!("{what} {tz}"),

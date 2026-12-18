@@ -221,6 +221,23 @@ pub fn unpushed(dir: &Path) -> Result<usize, String> {
     out.trim().parse().map_err(|e| format!("counting commits to push: {e}"))
 }
 
+/// The files with uncommitted changes in `dir`'s working tree, untracked ones included (ignored
+/// ones not), as `git status` names them. Empty when it's clean.
+pub fn uncommitted(dir: &Path) -> Result<Vec<String>, String> {
+    let out = run(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all"], &[], None)?;
+    // `-z`: each entry is "XY path", a rename's original path following as its own entry.
+    let mut files = Vec::new();
+    let mut entries = out.split('\0').filter(|e| !e.is_empty());
+    while let Some(e) = entries.next() {
+        let (status, path) = e.split_at(e.len().min(3));
+        files.push(path.to_owned());
+        if status.starts_with('R') || status.starts_with('C') {
+            entries.next();
+        }
+    }
+    Ok(files)
+}
+
 /// The environment for git talking to a remote: never asks for a password or a host key, so one
 /// that would is an error, not a hang.
 pub(crate) fn quiet() -> Vec<(&'static str, std::ffi::OsString)> {
@@ -353,6 +370,18 @@ pub(crate) fn run(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)], s
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn uncommitted_lists_changed_new_and_renamed_files() {
+        let r = Repo::new("uncommitted");
+        assert!(uncommitted(&r.0).unwrap().is_empty(), "clean");
+        r.write("a.txt", "changed\n");
+        r.write("new dir/c.txt", "new\n");
+        r.git(&["mv", "b.txt", "d.txt"]);
+        let mut got = uncommitted(&r.0).unwrap();
+        got.sort();
+        assert_eq!(got, ["a.txt", "d.txt", "new dir/c.txt"]);
+    }
 
     /// A scratch repository with one commit (`a.txt`, `b.txt`), removed on drop.
     pub(crate) struct Repo(pub PathBuf);
