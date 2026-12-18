@@ -228,6 +228,10 @@ impl TimelineHost for State {
     fn reply_media_width(&self) -> f32 {
         self.content_width().min((self.chat_pane_width() - 52.0).max(1.0))
     }
+    /// A clip's expand button, or a double press on it: the clip over the whole window (`fullscreen.rs`).
+    fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
+        crate::fullscreen::open(self, name, clip, tx);
+    }
     /// Play on a clip: the file found for it, played from disk.
     fn load_reply_media(
         &mut self,
@@ -809,6 +813,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= crate::chat_features::poll(s, now, tx);
         changed |= crate::history::poll(s, tx);
         changed |= crate::subagents::poll(s, tx);
+        changed |= crate::fullscreen::poll(s, tx);
         changed |= opencode_feature_annotations::quote::poll(s, now, tx);
         changed |= crate::dropzone::poll(s, tx);
         s.agents.live.view_polling = true;

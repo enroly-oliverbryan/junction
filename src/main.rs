@@ -13,6 +13,7 @@ mod context;
 mod dropzone;
 mod editor;
 mod fonts;
+mod fullscreen;
 mod history;
 mod log;
 mod login;
@@ -505,6 +506,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Settings' editor picker's menu takes its keys (arrows, Return, Escape) first.
     if s.settings_open && opencode_ui::popup::PopupHost::popup(s).is_open() && opencode_ui::popup::key(s, ev, tx) {
+        return true;
+    }
+    // A clip full screen takes its keys over everything behind it.
+    if fullscreen::key(s, ev, tx) {
         return true;
     }
     if ev.is_command('/') {

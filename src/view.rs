@@ -255,6 +255,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         layer.extend(opencode_ui::popup::view(s, &crate::chat::palette(&k)));
     }
     layer.extend(overlays);
+    s.agents.live.fullscreen.window.set(cx.is_full_screen());
+    layer.extend(crate::fullscreen::view(s));
     layer.extend(crate::toasts::view(s, &k));
     rune_kit::root(shell, layer)
 }
