@@ -7,8 +7,7 @@
 //! run on while the chat is elsewhere and through Junction's restarts (each reattaches and
 //! replays), until their tab is closed or their session deleted (`opencode::delete_on`). ⌃`
 //! shows or hides the session's terminal, starting one when it has none; the strip's + starts
-//! another, and ▶ Run starts its checkout's Run command (Settings › Checkouts,
-//! `Settings::run_commands`). Every shell Junction starts has `JUNCTION_PORT` set: a port of the
+//! another. Every shell Junction starts has `JUNCTION_PORT` set: a port of the
 //! session's own from 3100 up, picked when its first terminal starts and kept in the store's
 //! `session_ports`, so dev servers in different worktrees don't fight over one.
 //!
@@ -56,12 +55,6 @@ pub static TERMINAL: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/><path d="M5 6.5L7 8L5 9.5M8.5 10H11" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
-/// Run: a play triangle.
-pub(crate) static RUN: Icon = Icon {
-    name: "junction-run",
-    view: 16.0,
-    body: r#"<path d="M5 3.5L12.5 8L5 12.5V3.5Z" stroke="currentColor" stroke-linejoin="round" fill="none"/>"#,
-};
 /// A served port: a globe.
 static GLOBE: Icon = Icon {
     name: "junction-globe",
@@ -79,8 +72,8 @@ pub enum Tab {
 enum Reply {
     /// The surface's own server calls (list, rename, remove).
     Job(TerminalReply),
-    /// A terminal Junction started (`State::new_terminal`): `run` is typed into it once there.
-    Started { session: String, run: Option<String>, result: Result<PersistentPtyInfo, String> },
+    /// A terminal Junction started (`State::new_terminal`).
+    Started { session: String, result: Result<PersistentPtyInfo, String> },
     /// The ports that answered, by session.
     Probed(HashMap<String, Vec<u16>>),
 }
@@ -218,7 +211,7 @@ impl State {
         };
         match picked {
             Some(id) => self.select_terminal(&sid, &id, tx),
-            None => self.new_terminal(false, tx),
+            None => self.new_terminal(tx),
         }
     }
 
@@ -230,27 +223,10 @@ impl State {
         self.agents.live.composer.focused = false;
     }
 
-    /// The Run command of `sid`'s checkout, if it has one.
-    pub(crate) fn run_command(&self, sid: &str) -> Option<&str> {
-        let a = self.agents.sessions.iter().find(|a| a.id == sid)?;
-        self.settings.run_commands.get(&a.checkout).map(String::as_str).filter(|r| !r.trim().is_empty())
-    }
-
-    /// Starts a terminal in the chat's session, in its folder with its `JUNCTION_PORT`: a shell,
-    /// or with `run` its checkout's Run command in one. Its tab shows once the service started it.
-    pub(crate) fn new_terminal(&mut self, run: bool, tx: &mut Tx) {
+    /// Starts a shell in the chat's session, in its folder with its `JUNCTION_PORT`. Its tab
+    /// shows once the service started it.
+    pub(crate) fn new_terminal(&mut self, tx: &mut Tx) {
         let Some(a) = self.pane_chat().cloned() else { return };
-        let command = if run {
-            match self.run_command(&a.id) {
-                Some(c) => Some(c.to_owned()),
-                None => {
-                    self.toast_fail(format!("{} has no Run command", a.checkout), "Set one in Settings › Checkouts.");
-                    return;
-                }
-            }
-        } else {
-            None
-        };
         let wk = ops::terminal_workspace_key_for_session(self, &a.id);
         let Some(server) = self.menus_server() else {
             // Scenes and tests: a recorded shell of the surface's own.
@@ -265,14 +241,13 @@ impl State {
         surface::ensure_terminal_workspace_hydrated(self, &wk);
         let port = self.junction_port(&a.id);
         let n = self.terminals.pane.workspaces.get(&wk).map_or(1, |ws| ws.next_title_number());
-        let title = if command.is_some() { "Run".to_owned() } else { format!("Terminal {n}") };
-        let create = TerminalCreate::new(title).cwd(Some(a.directory.clone())).size(Some(self.grid_estimate())).env("JUNCTION_PORT", port.to_string());
+        let create = TerminalCreate::new(format!("Terminal {n}")).cwd(Some(a.directory.clone())).size(Some(self.grid_estimate())).env("JUNCTION_PORT", port.to_string());
         let launch = calls::launch_inputs(self, &server);
         let (send, wake, session) = (self.terminals.replies.0.clone(), self.agents.live.waker.clone(), a.id.clone());
         std::thread::spawn(move || {
             let (create, _) = calls::launch(&server, &launch, create, None, Vec::new());
             let result = server.terminal_create(&session, &create).map_err(|e| e.to_string());
-            let _ = send.send(Reply::Started { session, run: command, result });
+            let _ = send.send(Reply::Started { session, result });
             if let Some(w) = wake {
                 w();
             }
@@ -382,7 +357,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         changed = true;
         match reply {
             Reply::Job(r) => ops::apply_reply(s, r, tx),
-            Reply::Started { session, run, result } => started(s, session, run, result, tx),
+            Reply::Started { session, result } => started(s, session, result, tx),
             Reply::Probed(serving) => {
                 changed = s.terminals.serving != serving;
                 s.terminals.serving = serving;
@@ -407,8 +382,8 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 /// A terminal the service started for `session`: its tab joins the strip and shows, taking the
-/// keyboard, and Run's command is typed into it.
-fn started(s: &mut State, session: String, run: Option<String>, result: Result<PersistentPtyInfo, String>, tx: &mut Tx) {
+/// keyboard.
+fn started(s: &mut State, session: String, result: Result<PersistentPtyInfo, String>, tx: &mut Tx) {
     s.terminals.starting.remove(&session);
     let info = match result {
         Ok(info) => info,
@@ -416,12 +391,6 @@ fn started(s: &mut State, session: String, run: Option<String>, result: Result<P
     };
     let id = info.id.clone();
     ops::adopt_terminal(s, &session, info);
-    if let Some(cmd) = run {
-        let wk = ops::terminal_workspace_key_for_session(s, &session);
-        if let Some(tab) = s.terminals.pane.workspaces.get(&wk).and_then(|ws| ws.tabs.iter().find(|t| t.id == id)) {
-            tab.session.write_bytes(format!("{cmd}\r").into_bytes());
-        }
-    }
     if s.panel_session() == Some(session.as_str()) {
         s.select_terminal(&session, &id, tx);
     } else {
@@ -513,7 +482,7 @@ pub fn ime(s: &mut State, ime: &Ime, _tx: &mut Tx) -> bool {
     surface::ime_terminal(s, ime)
 }
 
-/// The pane beside the chat: its tab strip (Review, the terminals, +, Run, the ports served and
+/// The pane beside the chat: its tab strip (Review, the terminals, +, the ports served and
 /// a close), then the tab shown.
 pub fn panel(s: &State, k: &Kit, sid: &str) -> El {
     let p = &*crate::chat::palette(k);
@@ -578,34 +547,9 @@ fn strip(s: &State, k: &Kit, p: &Pal, sid: &str, shown: Option<&Tab>) -> El {
         .label("New terminal")
         .help("New terminal")
         .disabled(starting)
-        .on_press(|s: &mut State, tx: &mut Tx| s.new_terminal(false, tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.new_terminal(tx))
         .build(k)
         .key("terminal-new");
-    let run_help = match s.run_command(sid) {
-        Some(cmd) => format!("Run {cmd}"),
-        None => "Run: set this checkout's command in Settings › Checkouts".to_owned(),
-    };
-    let run = row()
-        .key("terminal-run")
-        .h(28.0)
-        .px(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .center_y()
-        .border(1.0, p.border)
-        .hover(p.hover)
-        .role("button")
-        .label("Run")
-        .help(run_help)
-        .child(icon(&RUN, 14.0).color(p.icon))
-        .child(text("Run").font(surface::TAB_UI).color(p.text))
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            if s.pane_chat().is_some_and(|a| s.run_command(&a.id).is_none()) {
-                s.open_settings_at(crate::setup::SettingsPage::Checkouts);
-                return;
-            }
-            s.new_terminal(true, tx);
-        });
     let close = IconButton::new(&glyphs::CLOSE)
         .variant(IconButtonVariant::GhostMuted)
         .label("Close the pane")
@@ -625,7 +569,6 @@ fn strip(s: &State, k: &Kit, p: &Pal, sid: &str, shown: Option<&Tab>) -> El {
         .child(new)
         .child(el().grow(1.0).min_w(0.0))
         .children(port_links(s, k, sid))
-        .child(run)
         .child(close)
 }
 
@@ -856,7 +799,7 @@ mod tests {
         crate::scene_review(&mut s);
         let sid = s.panel_session().unwrap().to_owned();
         let mut tx = Tx::default();
-        s.new_terminal(false, &mut tx);
+        s.new_terminal(&mut tx);
         let id = s.terminal_shown().expect("the new terminal shows");
         assert_eq!(s.session_terminals(&sid).len(), 1);
         s.close_terminal(&id, &mut tx);

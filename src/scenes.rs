@@ -108,17 +108,14 @@ pub const ALL: &[Scene] = &[
     ("review-long", scene_review_long),
     ("review-commit", scene_review_commit),
     ("terminal", scene_terminal),
-    ("settings-run", scene_settings_run),
 ];
 
-/// A session's dev server in a terminal beside its chat (`terminal.rs`), started with Run: its
+/// A session's dev server in a terminal beside its chat (`terminal.rs`): its
 /// output, the port it serves in the pane's strip, the ticket's header and the board's card.
 pub(crate) fn scene_terminal(s: &mut State) {
     use opencode_feature_terminal_surface::ops;
     scene_review(s);
     let sid = s.panel_session().expect("the chat's session").to_owned();
-    let checkout = s.agents.sessions.iter().find(|a| a.id == sid).map(|a| a.checkout.clone()).unwrap_or_default();
-    s.settings.run_commands.insert(checkout, "PORT=$JUNCTION_PORT pnpm dev".into());
     s.terminals.ports.insert(sid.clone(), 3104);
     let wk = ops::terminal_workspace_key_for_session(s, &sid);
     let prompt = "\x1b[1;34m~/lumen\x1b[0m \x1b[38;5;245mgit:(\x1b[1;36mlum-248-bulk-tags\x1b[0;38;5;245m)\x1b[0m \x1b[1;32m\u{276f}\x1b[0m ";
@@ -131,22 +128,13 @@ pub(crate) fn scene_terminal(s: &mut State) {
     );
     let theme = opencode_feature_terminal_surface::TerminalSurfaceHost::terminal_theme(s, true);
     let config = ::terminal::TerminalConfig { cols: 96, rows: 30, theme: theme.clone(), ..::terminal::TerminalConfig::default() };
-    ops::insert_stream_terminal(s, &wk, "pty_run", "Run", 0, config, None, run.as_bytes());
+    ops::insert_stream_terminal(s, &wk, "pty_run", "Terminal 1", 0, config, None, run.as_bytes());
     let config = ::terminal::TerminalConfig { cols: 96, rows: 30, theme, ..::terminal::TerminalConfig::default() };
     let tests = format!("{prompt}pnpm test tags\r\n\x1b[1;32m ✓\x1b[0m test/tag-service.test.ts \x1b[2m(12 tests)\x1b[0m 38ms\r\n\r\n\x1b[2m Test Files \x1b[0m \x1b[1;32m1 passed\x1b[0m\r\n{prompt}");
     ops::insert_stream_terminal(s, &wk, "pty_tests", "Terminal 2", 2, config, None, tests.as_bytes());
     s.terminals.serving.insert(sid.clone(), vec![3104]);
     s.terminals.tabs.insert(sid.clone(), crate::terminal::Tab::Terminal("pty_run".into()));
     s.agents.live.composer.focused = false;
-}
-
-/// Settings › Checkouts with a Run command for lumen.
-pub(crate) fn scene_settings_run(s: &mut State) {
-    scene_connections(s);
-    s.form.page = setup::SettingsPage::Checkouts;
-    s.settings.run_commands.insert("lumen".into(), "PORT=$JUNCTION_PORT pnpm dev".into());
-    let form = Form::new(&s.settings);
-    s.form.checkout_runs = form.checkout_runs;
 }
 
 /// The review beside the chat (`review/`): the session's three changed files, the first's
@@ -704,7 +692,6 @@ pub(crate) fn scene_connections(s: &mut State) {
     s.settings.checkouts = checkout_fixtures();
     let form = Form::new(&s.settings);
     s.form.checkout_names = form.checkout_names;
-    s.form.checkout_runs = form.checkout_runs;
     s.opencode = Some(sources::opencode::Status::Connected { version: "2.4.3".into(), url: "http://127.0.0.1:4096".into() });
     s.form.opencode_cli = Some(cli_fixture("2.4.3"));
     s.settings.usage = vec![sources::usage::Provider::Claude];

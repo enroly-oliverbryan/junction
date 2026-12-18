@@ -1022,7 +1022,7 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         for step in 1..=8 {
-            // Each row has its Run line under it: past the second's middle.
+            // Past the second row's middle.
             rt.pointer_move(x, y + step as f32 * 12.0);
             rt.frame(1.0 / 60.0);
         }

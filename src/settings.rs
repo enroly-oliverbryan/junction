@@ -63,9 +63,6 @@ pub struct Settings {
     pub auto_accept: bool,
     /// Checkouts' own auto-accept choices (⇧⌘A in one of their sessions), by checkout name.
     pub auto_accept_checkouts: BTreeMap<String, bool>,
-    /// Each checkout's Run command (Settings › Checkouts), by checkout name: what the terminal
-    /// pane's Run starts in a session's folder, with `JUNCTION_PORT` set (`terminal.rs`).
-    pub run_commands: BTreeMap<String, String>,
     /// Which OpenCode events post a system notification while Junction isn't focused.
     pub notify: opencode_feature_notifications::Kinds,
     /// Which groups of sound effects play, and how loud (`sounds.rs`).
@@ -235,7 +232,6 @@ impl Default for Settings {
             reactions: true,
             auto_accept: false,
             auto_accept_checkouts: BTreeMap::new(),
-            run_commands: BTreeMap::new(),
             // As OpenCode Desktop, but a finished run notifies too: agents run while you're elsewhere.
             notify: opencode_feature_notifications::Kinds { agent: true, ..Default::default() },
             sounds: crate::sounds::Sounds::default(),

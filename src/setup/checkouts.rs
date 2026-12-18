@@ -10,7 +10,7 @@ use crate::sources::session_folders;
 use crate::sync::Command;
 use crate::view::button;
 
-use super::{checkout_names, checkout_runs, error, left, note, section};
+use super::{checkout_names, error, left, note, section};
 
 /// Six dots: a checkout's handle, dragged to reorder the list.
 static GRIP: Icon = Icon {
@@ -58,53 +58,21 @@ impl State {
         self.reset_checkout_fields();
     }
 
-    /// The checkouts' name and Run fields, as saved.
+    /// The checkouts' name fields, as saved.
     fn reset_checkout_fields(&mut self) {
         self.form.checkout_names = checkout_names(&self.settings);
-        self.form.checkout_runs = checkout_runs(&self.settings);
-        self.form.run_editing = None;
     }
 
-    /// Checkout `i`'s Run pill becomes its field, focused with the command selected.
-    fn edit_run_command(&mut self, i: usize) {
-        self.reset_checkout_fields();
-        let Some(edit) = self.form.checkout_runs.get_mut(i) else { return };
-        edit.anchor = 0;
-        edit.focus = edit.text.len();
-        edit.focused = true;
-        self.form.run_editing = Some(i);
-    }
-
-    /// Takes checkout `i`'s name field. A blank name goes back to the saved one. Its Run
-    /// command and auto-accept choice follow it to the new name.
+    /// Takes checkout `i`'s name field. A blank name goes back to the saved one. Its
+    /// auto-accept choice follows it to the new name.
     fn rename_checkout(&mut self, i: usize) {
         let Some(edit) = self.form.checkout_names.get(i) else { return };
         let name = edit.text.trim().to_owned();
         if !name.is_empty() && i < self.settings.checkouts.len() && self.settings.checkouts[i].name != name {
             self.update_settings(|s| {
                 let old = std::mem::replace(&mut s.checkouts[i].name, name.clone());
-                if let Some(run) = s.run_commands.remove(&old) {
-                    s.run_commands.insert(name.clone(), run);
-                }
                 if let Some(on) = s.auto_accept_checkouts.remove(&old) {
                     s.auto_accept_checkouts.insert(name, on);
-                }
-            });
-        }
-        self.reset_checkout_fields();
-    }
-
-    /// Takes checkout `i`'s Run field: what the terminal pane's Run starts in its sessions. A
-    /// blank one has no Run.
-    fn set_run_command(&mut self, i: usize) {
-        let (Some(edit), Some(c)) = (self.form.checkout_runs.get(i), self.settings.checkouts.get(i)) else { return };
-        let (run, name) = (edit.text.trim().to_owned(), c.name.clone());
-        if self.settings.run_commands.get(&name).map_or("", String::as_str) != run {
-            self.update_settings(|s| {
-                if run.is_empty() {
-                    s.run_commands.remove(&name);
-                } else {
-                    s.run_commands.insert(name, run);
                 }
             });
         }
@@ -207,38 +175,7 @@ pub(super) fn session_folders_section(s: &State, k: &Kit, layer: &mut Vec<El>) -
     sec
 }
 
-/// Checkout `i`'s Run command as a pill: ▶ and the command in mono, or "Add Run command" when
-/// it has none. A press opens it as a field in the path's place.
-fn run_pill(s: &State, c: &Checkout, i: usize, k: &Kit) -> El {
-    let run = s.settings.run_commands.get(&c.name).map(String::as_str).filter(|r| !r.is_empty());
-    let label = match run {
-        Some(r) => text(r.to_owned()).font(rune::TextStyle { size: 12.0, line_height: 16.0, ..k.ty.mono }).color(k.c.text_base),
-        None => text("Add Run command").font(k.ty.small).color(k.c.text_muted),
-    };
-    row()
-        .key(format!("checkout-run-pill-{i}"))
-        .h(26.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
-        .max_w(300.0)
-        .shrink()
-        .min_w(0.0)
-        .radius(k.radius.sm)
-        .border(1.0, if run.is_some() { k.c.border_muted } else { k.c.border_weak })
-        .hover(k.c.hover)
-        .role("button")
-        .label(match run {
-            Some(r) => format!("Run command for {}: {r}", c.name),
-            None => format!("Add a Run command for {}", c.name),
-        })
-        .help(if run.is_some() { "Edit the Run command" } else { "What ▶ Run starts in this checkout's sessions" })
-        .child(icon(&crate::terminal::RUN, 12.0).color(if run.is_some() { k.c.icon_base } else { k.c.icon_muted }))
-        .child(label.truncate().shrink().min_w(0.0))
-        .on_press(move |s: &mut State| s.edit_run_command(i))
-}
-
-/// The checkouts an agent can start in: a grip, a name field, the path, the Run pill and Remove for each, then
+/// The checkouts an agent can start in: a grip, a name field, the path and Remove for each, then
 /// Add. A row drags by its grip (or lifts with Space from the keyboard) to a new place in the
 /// list, the order the Start agent dialog offers them in. `heading` titles it, inside another
 /// section.
@@ -248,8 +185,7 @@ pub(super) fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
         .w_full()
         .gap(10.0)
         .children(heading.then(|| text("Checkouts").font(k.ty.ui_medium).color(k.c.text_base)))
-        .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one, in this order: drag a checkout to move it.", k))
-        .child(note("A checkout's Run command is what ▶ Run starts in the terminal beside a session's chat, e.g. PORT=$JUNCTION_PORT pnpm dev. Each session gets its own JUNCTION_PORT, so copies in different worktrees don't fight over one.", k));
+        .child(note("The local repositories an agent can work in. Starting an agent on a ticket asks which one, in this order: drag a checkout to move it.", k));
     let mut rows = Vec::with_capacity(s.settings.checkouts.len());
     for (i, c) in s.settings.checkouts.iter().enumerate() {
         let Some(edit) = s.form.checkout_names.get(i) else { continue };
@@ -269,29 +205,8 @@ pub(super) fn checkouts(s: &State, k: &Kit, heading: bool) -> El {
             .on_press(move |s: &mut State| s.remove_checkout(i))
             .build(k)
             .key(format!("checkout-remove-{i}"));
-        let mut line = row().w_full().center_y().gap(12.0).child(grip).child(name);
-        match s.form.checkout_runs.get(i).filter(|_| s.form.run_editing == Some(i)) {
-            // Editing: the field takes the path's place until Enter or leaving it saves.
-            Some(run_edit) => {
-                let field = TextInput::new(run_edit)
-                    .label(format!("Run command for {}", c.name))
-                    .placeholder("PORT=$JUNCTION_PORT pnpm dev")
-                    .on_edit(move |s: &mut State| &mut s.form.checkout_runs[i])
-                    .on_submit(move |s: &mut State, _| s.set_run_command(i))
-                    .on_blur(move |s: &mut State, _| s.set_run_command(i))
-                    .build(k)
-                    .key(format!("checkout-run-{i}"))
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0);
-                line = line.child(field);
-            }
-            None => {
-                let path = text(c.path.clone()).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).shrink().w(0.0);
-                line = line.child(path).child(run_pill(s, c, i, k));
-            }
-        }
-        let content = line.key(format!("checkout-{i}")).child(remove);
+        let path = text(c.path.clone()).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).shrink().w(0.0);
+        let content = row().key(format!("checkout-{i}")).w_full().center_y().gap(12.0).child(grip).child(name).child(path).child(remove);
         rows.push(SortableItem::new(c.path.clone(), c.name.clone(), content));
     }
     if !rows.is_empty() {
