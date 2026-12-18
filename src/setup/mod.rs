@@ -106,7 +106,7 @@ impl SettingsPage {
         match self {
             SettingsPage::Appearance => "theme light dark accent colour color code font monospace typeface",
             SettingsPage::Board => "columns status statuses jira todo doing waiting release",
-            SettingsPage::Chat => "editor open files in links wrap code blocks lines suggest next prompt suggestions emoji reactions react auto accept approve permissions",
+            SettingsPage::Chat => "editor open files in links wrap code blocks lines media images video audio gallery suggest next prompt suggestions emoji reactions react auto accept approve permissions",
             SettingsPage::Notifications => "sounds volume permission question run finishes fails events actions errors bell",
             SettingsPage::Jira => "atlassian site project key board type scrum kanban sprints tickets sign in",
             SettingsPage::GitHub => "gh account pull requests cli login",

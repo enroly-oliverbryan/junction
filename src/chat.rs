@@ -221,6 +221,46 @@ impl TimelineHost for State {
         (!found.is_empty()).then_some(found)
     }
 
+    /// Settings › Chat's media switch: galleries for the images, video and audio a reply names in
+    /// inline code or a tool call (`generate_video`, ...) saved.
+    fn transcript_media(&self) -> bool {
+        self.settings.transcript_media
+    }
+    /// The file each video or audio clip a gallery names is, of its candidates (its folder hint,
+    /// then the path read against the session's folder), as the tile shows it. A tile shows only
+    /// once its file is found, so a path a reply merely announces shows nothing.
+    fn reply_media_sources(&self, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
+        let dir = self.session_directory(session);
+        files.iter().map(|&(path, folder)| media_file(self, dir, path, folder, lookup)).collect()
+    }
+    /// A gallery lays its tiles out at a fixed width, where prose wraps to the pane: the chat's
+    /// width less its margins, as in Desktop.
+    fn reply_media_width(&self) -> f32 {
+        self.content_width().min((self.chat_pane_width() - 52.0).max(1.0))
+    }
+    /// Play on a clip: the file found for it, played from disk.
+    fn load_reply_media(
+        &mut self,
+        _kind: session_view::media::ClipKind,
+        key: &session_view::media::ClipKey,
+        _token: u64,
+        path: &str,
+        folder: Option<&str>,
+        lookup: bool,
+        _tx: &mut Tx,
+    ) -> session_view::media::ReplyMediaLoad {
+        let dir = self.session_directory(&key.0).map(str::to_owned);
+        // Looked up again: the file may have gone since the tile showed.
+        self.agents.live.media_files.borrow_mut().clear();
+        match media_file(self, dir.as_deref(), path, folder, lookup) {
+            Some(found) => session_view::media::ReplyMediaLoad::Ready(found),
+            None => {
+                self.chat_error(format!("Can't find {path}"));
+                session_view::media::ReplyMediaLoad::Failed
+            }
+        }
+    }
+
     // `session_view::delegate_view_state!`, which takes a field of `self` and not a path.
     fn find_row_version(&self, row_key: &str) -> u64 {
         self.agents.live.find.row_version(row_key)
@@ -733,6 +773,22 @@ pub(crate) fn pick_attachments(tx: &mut Tx, to: AttachTo) {
 }
 
 /// Inline code spans in `body` that name a file under `dir` (a path, maybe with `:line`).
+/// The first of `path`'s candidates (session-view's `candidate_paths`: the folder hint, then the
+/// path, `~` and project-relative forms when `lookup`) that is a file, absolute. Each is looked up
+/// once (`AgentLive::media_files`).
+fn media_file(s: &State, dir: Option<&str>, path: &str, folder: Option<&str>, lookup: bool) -> Option<String> {
+    let mut seen = s.agents.live.media_files.borrow_mut();
+    session_view::media::parse::candidate_paths(dir, path, folder, lookup).into_iter().find_map(|cand| {
+        let abs = match dir {
+            Some(d) => opencode_kit::path::absolute(d, &cand),
+            None if Path::new(&cand).is_absolute() => cand,
+            None => return None,
+        };
+        let there = *seen.entry(abs.clone()).or_insert_with(|| Path::new(&abs).is_file());
+        there.then_some(abs)
+    })
+}
+
 fn file_spans(body: &str, dir: &Path) -> HashMap<String, Option<String>> {
     let mut found = HashMap::new();
     let mut in_fence = false;

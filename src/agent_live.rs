@@ -161,6 +161,9 @@ pub struct AgentLive {
     pub dismissed: HashSet<(String, i64)>,
     /// Inline code naming files, per reply (`chat`'s `code_links`), so the disk is read once.
     pub code_links: std::cell::RefCell<HashMap<u64, CodeLinks>>,
+    /// Whether a video or audio file a reply names is there, by absolute path (`chat`'s
+    /// `reply_media_sources`), so each is looked up once while Junction runs.
+    pub media_files: std::cell::RefCell<HashMap<String, bool>>,
     /// Code blocks whose wrap button was pressed, against `Settings::wrap_code`, by
     /// session-view's `"{row}:{block}"` key. Kept while Junction runs.
     pub code_wrap: HashMap<String, bool>,
@@ -235,6 +238,7 @@ impl Default for AgentLive {
             now_ms: 0,
             dock_shown: None,
             code_links: Default::default(),
+            media_files: Default::default(),
             suggestions: HashMap::new(),
             menus: Default::default(),
             dismissed: HashSet::new(),

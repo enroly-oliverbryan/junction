@@ -69,6 +69,9 @@ pub struct Settings {
     pub sounds: crate::sounds::Sounds,
     /// Soft-wrap code blocks in the OpenCode chat (each block's wrap button overrides it).
     pub wrap_code: bool,
+    /// Images, video and audio a reply names in inline code, or a tool call saved, drawn as a
+    /// gallery in the chat (session-view's media, `transcript_media`). Video and audio load on Play.
+    pub transcript_media: bool,
     /// Soft-wrap long lines in the Commit popover's diff (its wrap button).
     pub wrap_diff: bool,
     /// Status (lower-case) to column, on top of `model::DEFAULT_COLUMNS`.
@@ -189,6 +192,7 @@ impl Default for Settings {
             model_visibility: BTreeMap::new(),
             models_seeded: false,
             wrap_code: true,
+            transcript_media: true,
             wrap_diff: false,
             prompt_suggestions: true,
             reactions: true,

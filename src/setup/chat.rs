@@ -85,6 +85,7 @@ pub(super) fn chat_section(s: &State, k: &Kit) -> El {
         s.agents.live.code_wrap.clear();
         s.update_settings(|st| st.wrap_code = !st.wrap_code);
     });
+    let media = setting_switch(s.settings.transcript_media, "Show images, video and audio replies name", "transcript-media", k, |s: &mut State| s.update_settings(|st| st.transcript_media = !st.transcript_media));
     let suggest = setting_switch(s.settings.prompt_suggestions, "Suggest the next prompt", "prompt-suggestions", k, |s: &mut State| s.update_settings(|st| st.prompt_suggestions = !st.prompt_suggestions));
     let react = setting_switch(s.settings.reactions, "Let agents react to my messages with emoji", "reactions", k, |s: &mut State| s.update_settings(|st| st.reactions = !st.reactions));
     let auto = setting_switch(s.settings.auto_accept, "Approve permissions without asking", "auto-accept", k, |s: &mut State| {
@@ -92,5 +93,5 @@ pub(super) fn chat_section(s: &State, k: &Kit) -> El {
         opencode_feature_timeline_extras::auto_accept::set_auto_accept(s, on);
     });
     let auto_note = super::note("The default for every checkout. ⇧⌘A in a session sets it for that session's checkout.", k);
-    section("setup-editor", "Chat", None, k).child(field.build(k)).child(wrap).child(suggest).child(react).child(auto).child(auto_note)
+    section("setup-editor", "Chat", None, k).child(field.build(k)).child(wrap).child(media).child(suggest).child(react).child(auto).child(auto_note)
 }

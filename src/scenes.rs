@@ -71,6 +71,7 @@ pub const ALL: &[Scene] = &[
     ("agent-live", scene_agent_live),
     ("agent-chat", scene_agent_chat),
     ("agent-reactions", scene_agent_reactions),
+    ("agent-media", scene_agent_media),
     ("agent-standalone", scene_agent_standalone),
     ("agent-pushed", scene_agent_pushed),
     ("agent-delete", scene_agent_delete),
@@ -1357,6 +1358,26 @@ pub(crate) fn scene_agent_two_prompts(s: &mut State) {
             completed: Some(view::FIXTURE_NOW * 1000).into(),
             ..Assistant::default()
         }));
+    }
+    s.agents.live.transcript_version += 1;
+}
+
+/// The agent's reply names a recording of the change in inline code: a gallery under it with the
+/// clip, which loads on Play (session-view's media, `transcript_media`). The file is written to a
+/// scene folder in the temp directory, as the session's folder isn't on this machine.
+pub(crate) fn scene_agent_media(s: &mut State) {
+    use opencode_kit::model::{Message, Part};
+    scene_agent_two_prompts(s);
+    let dir = std::env::temp_dir().join("junction-scene");
+    let clip = dir.join("bulk-apply-walkthrough.mp4");
+    let _ = std::fs::create_dir_all(&dir);
+    if !clip.exists() {
+        let _ = std::fs::write(&clip, b"");
+    }
+    let t = s.agents.live.transcript.as_mut().expect("the chat's transcript");
+    if let Some(Message::Assistant(a)) = t.messages.last_mut() {
+        let text = format!("Done: the menu's query filters archived tags. I recorded the menu with an archived tag in the list:\n\n`{}`", clip.display());
+        a.parts = vec![Part::Text { text: text.into() }].into();
     }
     s.agents.live.transcript_version += 1;
 }
