@@ -9,19 +9,9 @@ use rune_kit::{Field, IconButton, IconButtonVariant, Kit, SegmentedControl, glyp
 
 use crate::model::PullRequest;
 use crate::settings::PAUSE_STEPS;
-use crate::sources::pr_watch::{Row, watchable};
+pub use crate::sources::pr_watch::Standing;
+use crate::sources::pr_watch::{Row, standing};
 use crate::State;
-
-/// How a pull request's watch stands, for its eye.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    Watching,
-    Off,
-    /// `PrWatch::pause_after` wakes in a row.
-    Paused,
-    /// The last thing to wake for found no session.
-    NoSession,
-}
 
 impl State {
     fn watch_row(&self, pr: &str) -> Option<&Row> {
@@ -31,18 +21,10 @@ impl State {
     /// How `pr`'s watch stands; None for one that can't be watched (not mine, merged) or with
     /// OpenCode off.
     pub fn watch_standing(&self, pr: &PullRequest) -> Option<Standing> {
-        if !self.settings.opencode || !watchable(pr) {
+        if !self.settings.opencode {
             return None;
         }
-        let on = &self.settings.pr_watch;
-        Some(match self.watch_row(&pr.id) {
-            Some(r) if !r.watched(on) => Standing::Off,
-            Some(r) if r.paused(on) => Standing::Paused,
-            Some(r) if r.unrouted => Standing::NoSession,
-            Some(_) => Standing::Watching,
-            None if on.default_on => Standing::Watching,
-            None => Standing::Off,
-        })
+        standing(pr, &self.watches, &self.settings.pr_watch)
     }
 
     /// The eye's press: watching stops, or starts (a paused one resumes), its wakes in a row

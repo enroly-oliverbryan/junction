@@ -1,5 +1,6 @@
 //! Master's tools on the `junction` client MCP (`docs/MASTER.md`, Tools): `list_sessions`,
-//! `start_session`, `send_prompt`, `read_session`, `stop_session` and `answer_question`. Listed
+//! `start_session`, `send_prompt`, `read_session`, `stop_session` and `answer_question`; PR
+//! watching's `list_watches` and `set_watch`; and `notify_user`. Listed
 //! only on Master's folder's connection (`opencode_live`'s `mcp`) and answered only for the
 //! recorded Master session (its subagents count as it). Each call runs on its own thread, reads
 //! the store on its own connection and OpenCode directly; what the UI or the live thread must
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use super::context_tool::{self, Reads};
 use super::opencode::StartRequest;
 use super::opencode_live::LiveSession;
-use crate::model::{AgentSession, Owner, Ticket};
+use crate::model::{AgentSession, Owner, PullRequest, Ticket};
 use crate::settings::{Checkout, ModelChoice, Settings};
 use crate::store::Store;
 
@@ -26,10 +27,18 @@ pub const SEND: &str = "send_prompt";
 pub const READ: &str = "read_session";
 pub const STOP: &str = "stop_session";
 pub const ANSWER: &str = "answer_question";
-pub const NAMES: [&str; 6] = [LIST, START, SEND, READ, STOP, ANSWER];
+pub const WATCHES: &str = "list_watches";
+pub const SET_WATCH: &str = "set_watch";
+pub const NOTIFY: &str = "notify_user";
+pub const NAMES: [&str; 9] = [LIST, START, SEND, READ, STOP, ANSWER, WATCHES, SET_WATCH, NOTIFY];
 
 pub const INSTRUCTIONS: &str = "This server's tools are Master's: `list_sessions` and `read_session` to see Junction's sessions; \
-`start_session`, `send_prompt`, `stop_session` and `answer_question` to act on the sessions you started. Junction wakes you when one of them ends a run: never poll.";
+`start_session`, `send_prompt`, `stop_session` and `answer_question` to act on the sessions you started. Junction wakes you when one of them ends a run: never poll. \
+`list_watches` and `set_watch` see and steer PR watching. Your replies don't notify the user: `notify_user` does, for what needs them.";
+
+/// `notify_user`'s title and message stay about this long.
+const TITLE_CHARS: usize = 60;
+const NOTIFY_CHARS: usize = 300;
 
 pub const NOT_MASTER: &str = "Only Junction's Master session can use this tool.";
 
@@ -113,6 +122,40 @@ else `answers` by field key. A choice can be given by its label or its value; a 
                 "required": ["question"]
             }),
         ),
+        McpTool::new(
+            WATCHES,
+            "PR watching, which wakes the session working on one of the user's open pull requests when review feedback comes in, CI fails, it conflicts, or it's merged or closed. \
+Lists each of the user's open pull requests with its watch (watching, not watching, paused after too many wakes in a row with no prompt from the user, or watching with no session to wake), \
+its wakes in a row, the session it last woke and what woke it. No arguments.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        McpTool::new(
+            SET_WATCH,
+            "Watch, stop watching or resume a paused watch on one of the user's open pull requests (any of them, not only your sessions'), as the eye in its ticket's details does: \
+the eye shows your change. Junction never starts a session for it: a watch wakes the session already working on the pull request.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pr": { "type": "string", "description": "The pull request: its URL, owner/repo#number, or #number when that's unambiguous." },
+                    "action": { "type": "string", "enum": ["watch", "stop", "resume"], "description": "watch and resume both watch it and count its wakes afresh." }
+                },
+                "required": ["pr", "action"]
+            }),
+        ),
+        McpTool::new(
+            NOTIFY,
+            "Post the user a system notification; a click opens your chat. Your replies alone don't notify them (they see an unread dot on your button), so use this when \
+something needs them: a session is done with what they asked, something failed that you can't fix, or you need a decision. Not for routine progress. \
+Shown only while Junction isn't the app in front, and as their notification settings allow.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": format!("A few words (about {TITLE_CHARS} characters at most).") },
+                    "message": { "type": "string", "description": format!("One or two sentences (about {NOTIFY_CHARS} characters at most).") }
+                },
+                "required": ["message"]
+            }),
+        ),
     ]
 }
 
@@ -126,6 +169,8 @@ pub enum Effect {
     Sync(crate::sync::Event),
     /// Master sent the session's latest prompt (a start's first, or `send_prompt`).
     Prompted(String),
+    /// Post the user a notification that opens Master's chat (`notify_user`).
+    Notify { title: String, message: String },
 }
 
 /// Where a call reads from: the store and Jira (`reads`), OpenCode, and the recorded sessions'
@@ -189,6 +234,32 @@ pub fn handle(name: &str, args: &Value, root: Option<&str>, env: &Env, effect: &
             Ok(format!("Stopping {} ({}): its run and the background jobs it left.", s.title, s.id))
         }
         ANSWER => answer(args, &sessions, env),
+        WATCHES => {
+            let prs = store.prs().map_err(|e| format!("Junction's cache: {e}"))?;
+            let rows = store.pr_watch_rows().map_err(|e| format!("Junction's cache: {e}"))?;
+            Ok(render_watches(&prs, &rows, &Settings::stored(&store).pr_watch, &sessions))
+        }
+        SET_WATCH => {
+            let prs = store.prs().map_err(|e| format!("Junction's cache: {e}"))?;
+            let pr = find_pr(args["pr"].as_str().unwrap_or_default(), &prs)?;
+            let (watch, done) = match args["action"].as_str() {
+                Some("watch") => (true, "Watching"),
+                Some("resume") => (true, "Resumed watching"),
+                Some("stop") => (false, "Stopped watching"),
+                _ => return Err("`action` is watch, stop or resume.".into()),
+            };
+            store.set_pr_watch(&pr.id, Some(watch)).map_err(|e| format!("Junction's cache: {e}"))?;
+            if let Ok(rows) = store.pr_watch_rows() {
+                effect(Effect::Sync(crate::sync::Event::PrWatch(rows)));
+            }
+            Ok(format!("{done} #{} \"{}\" ({}).", pr.number, pr.title, pr.url))
+        }
+        NOTIFY => {
+            let message = args["message"].as_str().map(str::trim).filter(|m| !m.is_empty()).ok_or("`message` is missing or empty.")?;
+            let title = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Master");
+            effect(Effect::Notify { title: clip(title, TITLE_CHARS), message: clip(message, NOTIFY_CHARS) });
+            Ok("Posted, if Junction isn't the app in front and the user's notification settings allow it.".into())
+        }
         START => start(args, &store, env, effect),
         _ => Err(format!("Unknown tool: {name}")),
     }
@@ -205,6 +276,71 @@ fn target<'a>(args: &Value, sessions: &'a [AgentSession], acting: bool) -> Resul
         return Err(format!("{} ({id}) is the user's own session: you can read it, but act only on sessions you started. The user can hand it to you.", s.title));
     }
     Ok(s)
+}
+
+/// The user's open pull request `want` names: a URL, `owner/repo#n`, or `#n` / `n` when only
+/// one has that number.
+fn find_pr<'a>(want: &str, prs: &'a [PullRequest]) -> Result<&'a PullRequest, String> {
+    let want = want.trim();
+    if want.is_empty() {
+        return Err("`pr` is missing.".into());
+    }
+    let open: Vec<&PullRequest> = prs.iter().filter(|p| super::pr_watch::watchable(p)).collect();
+    let url = want.trim_end_matches('/');
+    let found: Vec<&PullRequest> = if let Some(n) = want.trim_start_matches('#').parse::<u64>().ok().filter(|_| !want.contains('/')) {
+        open.iter().copied().filter(|p| p.number == n).collect()
+    } else {
+        open.iter().copied().filter(|p| p.url.trim_end_matches('/').eq_ignore_ascii_case(url) || p.id.eq_ignore_ascii_case(want)).collect()
+    };
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("{want} isn't one of the user's open pull requests: only those can be watched. `list_watches` lists them.")),
+        many => Err(format!("Several open pull requests are {want}: name one as owner/repo#number ({}).", many.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// `list_watches`'s answer: the user's open pull requests, each with its watch.
+pub fn render_watches(prs: &[PullRequest], rows: &[super::pr_watch::Row], on: &crate::settings::PrWatch, sessions: &[AgentSession]) -> String {
+    let mut o = String::from("# PR watching\n");
+    let kinds: Vec<&str> = [(on.feedback, "review feedback"), (on.ci, "failing CI"), (on.conflicts, "conflicts")].into_iter().filter(|(b, _)| *b).map(|(_, l)| l).collect();
+    let kinds = match kinds.as_slice() {
+        [] => "nothing but a merge or close".to_owned(),
+        [one] => format!("{one}, and once on a merge or close"),
+        [rest @ .., last] => format!("{} and {last}, and once on a merge or close", rest.join(", ")),
+    };
+    let _ = writeln!(
+        o,
+        "\nWatched pull requests wake their session for {kinds}. New pull requests are {} by default; a watch pauses after {}.\n",
+        if on.default_on { "watched" } else { "not watched" },
+        if on.pause_after == 0 { "no number of wakes".to_owned() } else { format!("{} wakes in a row with no prompt from the user", on.pause_after) },
+    );
+    let mut any = false;
+    for pr in prs {
+        let Some(standing) = super::pr_watch::standing(pr, rows, on) else { continue };
+        any = true;
+        let _ = write!(o, "- {} #{} \"{}\" ({}): {}", pr.id, pr.number, pr.title, pr.url, standing.label());
+        if let Some(r) = rows.iter().find(|r| r.pr == pr.id) {
+            if r.wakes > 0 {
+                let _ = write!(o, ", {} wake{} in a row", r.wakes, if r.wakes == 1 { "" } else { "s" });
+            }
+            if let Some(id) = &r.session {
+                let whose = match sessions.iter().find(|s| &s.id == id) {
+                    Some(s) if s.by_master() => format!("your session {id} \"{}\"", s.title),
+                    Some(s) => format!("the user's session {id} \"{}\"", s.title),
+                    None => format!("session {id}, no longer recorded"),
+                };
+                let _ = write!(o, ", last woke {whose}");
+                if !r.last_woke.is_empty() {
+                    let _ = write!(o, " ({})", r.last_woke);
+                }
+            }
+        }
+        o.push('\n');
+    }
+    if !any {
+        o.push_str("\nThe user has no open pull requests.");
+    }
+    o.trim_end().to_owned()
 }
 
 /// `s` cut to about `max` characters, on a character boundary, with an ellipsis.
@@ -592,6 +728,37 @@ mod tests {
         assert!(checkout(&json!({ "checkout": "nope" }), &checkouts).unwrap_err().contains("lumen"));
         assert_eq!(model(&json!({ "model": "anthropic/claude-sonnet-4-5" })).unwrap(), Some(ModelChoice { provider: "anthropic".into(), id: "claude-sonnet-4-5".into() }));
         assert!(model(&json!({ "model": "sonnet" })).is_err());
+    }
+
+    fn pr(repo: &str, number: u64, mine: bool) -> PullRequest {
+        PullRequest { id: format!("{repo}#{number}"), repo: repo.into(), url: format!("https://github.com/{repo}/pull/{number}"), mine, ..crate::model::pr(number, &format!("PR {number}")) }
+    }
+
+    #[test]
+    fn a_pull_request_is_named_by_url_id_or_number() {
+        let prs = vec![pr("lumen-labs/lumen", 7, true), pr("lumen-labs/docs", 7, true), pr("lumen-labs/lumen", 9, true), pr("lumen-labs/lumen", 11, false)];
+        assert_eq!(find_pr("https://github.com/lumen-labs/lumen/pull/9/", &prs).unwrap().id, "lumen-labs/lumen#9");
+        assert_eq!(find_pr("#9", &prs).unwrap().id, "lumen-labs/lumen#9");
+        assert_eq!(find_pr("lumen-labs/docs#7", &prs).unwrap().id, "lumen-labs/docs#7");
+        assert!(find_pr("7", &prs).unwrap_err().contains("lumen-labs/lumen#7, lumen-labs/docs#7"), "ambiguous");
+        assert!(find_pr("#11", &prs).unwrap_err().contains("only those can be watched"), "not the user's");
+    }
+
+    #[test]
+    fn the_watch_list_says_how_each_stands_and_what_woke_it() {
+        use super::super::pr_watch::Row;
+        let prs = vec![pr("lumen-labs/lumen", 7, true), pr("lumen-labs/lumen", 9, true), pr("lumen-labs/lumen", 11, false)];
+        let rows = vec![
+            Row { pr: "lumen-labs/lumen#7".into(), looked: true, wakes: 2, session: Some("ses_c".into()), last_woke: "From GitHub: #7 CI failing: Test".into(), ..Default::default() },
+            Row { pr: "lumen-labs/lumen#9".into(), watch: Some(false), ..Default::default() },
+        ];
+        let on = crate::settings::PrWatch::default();
+        let sessions = vec![session("ses_c", Owner::ByMaster)];
+        let out = render_watches(&prs, &rows, &on, &sessions);
+        assert!(out.contains("- lumen-labs/lumen#7 #7 \"PR 7\" (https://github.com/lumen-labs/lumen/pull/7): watching, 2 wakes in a row, last woke your session ses_c \"LUM-1: ses_c\" (From GitHub: #7 CI failing: Test)"), "{out}");
+        assert!(out.ends_with("#9 \"PR 9\" (https://github.com/lumen-labs/lumen/pull/9): not watching"), "{out}");
+        assert!(out.contains("for review feedback, failing CI and conflicts, and once on a merge or close."), "{out}");
+        assert!(!out.contains("#11"), "not the user's");
     }
 
     #[test]

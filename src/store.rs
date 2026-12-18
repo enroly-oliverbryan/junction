@@ -246,6 +246,9 @@ const MIGRATIONS: &[&str] = &[
     // Whose a session is (`model::Owner`): '' the user's own, 'master' the Master session,
     // 'by-master' one Master started or was handed, 'automation' an automation's run.
     "ALTER TABLE agent_sessions ADD COLUMN owner TEXT NOT NULL DEFAULT '';",
+    // What last woke a watched pull request's session (`pr_watch::description`), for Master's
+    // `list_watches`.
+    "ALTER TABLE pr_watch ADD COLUMN last_woke TEXT NOT NULL DEFAULT '';",
 ];
 
 impl Store {
@@ -410,6 +413,12 @@ impl Store {
         Ok(Some(prompt))
     }
 
+    /// Whose the session is (Take over, Hand to Master).
+    pub fn set_agent_owner(&self, session_id: &str, owner: crate::model::Owner) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE agent_sessions SET owner = ?2 WHERE session_id = ?1", params![session_id, owner.as_str()])?;
+        Ok(())
+    }
+
     pub fn rename_agent_session(&self, session_id: &str, title: &str) -> rusqlite::Result<()> {
         self.conn.execute("UPDATE agent_sessions SET title = ?2 WHERE session_id = ?1", params![session_id, title])?;
         Ok(())
@@ -466,7 +475,7 @@ impl Store {
 
     /// Every pull request's watch (`sources/pr_watch.rs`).
     pub fn pr_watch_rows(&self) -> rusqlite::Result<Vec<WatchRow>> {
-        let mut stmt = self.conn.prepare("SELECT pr, watch, looked, head, ci_seen, conflicting, wakes, session, unrouted, data FROM pr_watch ORDER BY pr")?;
+        let mut stmt = self.conn.prepare("SELECT pr, watch, looked, head, ci_seen, conflicting, wakes, session, unrouted, data, last_woke FROM pr_watch ORDER BY pr")?;
         let rows = stmt.query_map([], |r| {
             Ok(WatchRow {
                 pr: r.get(0)?,
@@ -479,6 +488,7 @@ impl Store {
                 session: r.get(7)?,
                 unrouted: r.get(8)?,
                 data: r.get::<_, Option<String>>(9)?.and_then(|d| serde_json::from_str(&d).ok()),
+                last_woke: r.get(10)?,
             })
         })?;
         rows.collect()
@@ -521,10 +531,10 @@ impl Store {
             Wake::Unrouted => {
                 tx.execute("UPDATE pr_watch SET unrouted = 1 WHERE pr = ?1", [&pr.id])?;
             }
-            Wake::Sent { session, counts } => {
+            Wake::Sent { session, counts, why } => {
                 tx.execute(
-                    "UPDATE pr_watch SET unrouted = 0, session = ?2, wakes = wakes + ?3 WHERE pr = ?1",
-                    params![pr.id, session, u32::from(*counts)],
+                    "UPDATE pr_watch SET unrouted = 0, session = ?2, wakes = wakes + ?3, last_woke = ?4 WHERE pr = ?1",
+                    params![pr.id, session, u32::from(*counts), why],
                 )?;
             }
         }
@@ -965,10 +975,11 @@ mod tests {
         let row = &s.pr_watch_rows().unwrap()[0];
         assert_eq!((row.looked, row.head.as_str(), row.ci_seen.as_slice(), row.conflicting, row.watch), (true, "a", &["Test".to_owned()][..], true, None));
         assert_eq!(row.data.as_ref().map(|p| p.number), Some(7));
-        s.pr_watch_look(&pr, &step("b", &["c2"]), &Wake::Sent { session: "ses_1".into(), counts: true }).unwrap();
-        s.pr_watch_look(&pr, &step("b", &[]), &Wake::Sent { session: "ses_1".into(), counts: true }).unwrap();
+        s.pr_watch_look(&pr, &step("b", &["c2"]), &Wake::Sent { session: "ses_1".into(), counts: true, why: "From GitHub: #7 conflicts with master".into() }).unwrap();
+        s.pr_watch_look(&pr, &step("b", &[]), &Wake::Sent { session: "ses_1".into(), counts: true, why: "From GitHub: #7 conflicts with master".into() }).unwrap();
         let row = &s.pr_watch_rows().unwrap()[0];
         assert_eq!((row.wakes, row.session.as_deref(), row.unrouted), (2, Some("ses_1"), false));
+        assert_eq!(row.last_woke, "From GitHub: #7 conflicts with master");
         assert_eq!(s.pr_watch_seen(&pr.id).unwrap().len(), 2);
         s.pr_watch_look(&pr, &step("b", &[]), &Wake::Unrouted).unwrap();
         assert!(s.pr_watch_rows().unwrap()[0].unrouted);

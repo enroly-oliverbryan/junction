@@ -1,21 +1,22 @@
 //! Master (`docs/MASTER.md`): one long-running OpenCode session the user asks to start, follow
 //! and report on sessions in their checkouts. This is the UI's side: creating its session on the
 //! first press of its button over the widget's Sessions, opening its chat, the widget's Master
-//! section of the sessions it started, waking it when one of them ends a run (`wake`), and
-//! Settings › Master. Its folder and instructions are `folder`; its tools are
-//! `sources::master_tool`, served by the live thread.
+//! section of the sessions it started, waking it when one of them ends a run (`wake`), its own
+//! runs ending quietly (an unread dot on its button; it posts a notification itself with
+//! `notify_user`), Take over and Hand to Master, and Settings › Master. Its folder and
+//! instructions are `folder`; its tools are `sources::master_tool`, served by the live thread.
 
 pub mod folder;
 pub mod wake;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rune::{Color, El, Icon, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner};
 use serde_json::Value;
 
 use crate::State;
-use crate::model::{AgentSession, Session, SessionState};
+use crate::model::{AgentSession, Owner, Session, SessionState};
 use crate::sources::opencode::Status;
 use crate::sources::opencode_live::LiveCommand;
 use crate::sync::Command;
@@ -32,8 +33,9 @@ pub struct Master {
     open_when_ready: bool,
     /// Its folder was written this run (its instructions follow Junction's).
     folder_written: bool,
-    /// Master's sessions the user prompted since Master last did: their next run's note says so.
-    pub user_prompted: HashSet<String>,
+    /// Who last prompted each of Master's sessions, when it wasn't Master: their next run's
+    /// note says so.
+    pub prompted: HashMap<String, Prompter>,
 }
 
 /// Opens Master's chat from anywhere on the board.
@@ -100,7 +102,7 @@ impl State {
         }
         // Forgets the sessions no longer Master's.
         let ids: HashSet<&str> = self.agents.sessions.iter().filter(|a| a.by_master()).map(|a| a.id.as_str()).collect();
-        self.master.user_prompted.retain(|id| ids.contains(id.as_str()));
+        self.master.prompted.retain(|id, _| ids.contains(id.as_str()));
     }
 
     pub(crate) fn master_failed(&mut self, error: String) {
@@ -111,28 +113,66 @@ impl State {
         self.master.error = Some(error);
     }
 
-    /// Who sent a Master session's latest prompt: Master (`LiveEvent::MasterPrompted`) or the
-    /// user (the chat's composer).
+    /// Who sent a Master session's latest prompt: Master (`LiveEvent::MasterPrompted`), the
+    /// user (the chat's composer) or PR watching (`Event::PrWoke`).
     pub(crate) fn master_prompted(&mut self, session: &str, by: Prompter) {
-        match by {
-            Prompter::Master => {
-                self.master.user_prompted.remove(session);
-            }
-            Prompter::User => {
-                if self.agents.sessions.iter().any(|a| a.id == session && a.by_master()) {
-                    self.master.user_prompted.insert(session.to_owned());
-                }
-            }
+        if by == Prompter::Master {
+            self.master.prompted.remove(session);
+        } else if self.agents.sessions.iter().any(|a| a.id == session && a.by_master()) {
+            self.master.prompted.insert(session.to_owned(), by);
         }
     }
 
-    /// A notice from the live thread (`LiveEvent::Notice`) about one of Master's sessions: Master
-    /// is woken when its run finished (with no subagent still going), failed, or stopped on a
-    /// question or permission. True when the user isn't to hear of it (no sound or
-    /// notification): all but a permission, which only the user can grant.
+    /// A Master session's note to Master about `a`.
+    fn wake_master(&mut self, master: String, a: &AgentSession, ended: Ended) {
+        let by = self.master.prompted.get(&a.id).cloned().unwrap_or_default();
+        let wake = Wake { master, session: a.id.clone(), title: a.title.clone(), ticket: a.ticket().map(str::to_owned), ended, by };
+        self.live(LiveCommand::WakeMaster(Box::new(wake)));
+    }
+
+    /// Hand to Master (a session's menu): one of the user's sessions becomes Master's, and Master
+    /// is woken to read it and ask the user what they want done.
+    pub fn hand_to_master(&mut self, id: &str) {
+        let Some(master) = self.master_session().map(|a| a.id.clone()) else { return };
+        let Some(a) = self.set_owner(id, Owner::User, Owner::ByMaster) else { return };
+        self.master.prompted.remove(id);
+        self.wake_master(master, &a, Ended::Handed);
+        self.toast_succeed("Handed to Master", a.short_title().to_owned());
+    }
+
+    /// Take over (a session's menu): one of Master's sessions becomes the user's own, and Master
+    /// is told.
+    pub fn take_over(&mut self, id: &str) {
+        let Some(a) = self.set_owner(id, Owner::ByMaster, Owner::User) else { return };
+        self.master.prompted.remove(id);
+        if let Some(master) = self.master_session().map(|a| a.id.clone()) {
+            self.wake_master(master, &a, Ended::TakenOver);
+        }
+        self.toast_succeed("Took over from Master", a.short_title().to_owned());
+    }
+
+    /// Moves session `id` from `from` to `to`, in the store and here; its record after, or None
+    /// when it isn't `from`'s.
+    fn set_owner(&mut self, id: &str, from: Owner, to: Owner) -> Option<AgentSession> {
+        let a = self.agents.sessions.iter_mut().find(|a| a.id == id && a.owner == from)?;
+        a.owner = to;
+        let a = a.clone();
+        self.persist(|db| db.set_agent_owner(id, to));
+        Some(a)
+    }
+
+    /// A notice from the live thread (`LiveEvent::Notice`) about Master or one of its sessions.
+    /// Master's own run ending is quiet: its button's dot says it replied, and it posts a
+    /// notification itself when one is due (`notify_user`). Master is woken when one of its
+    /// sessions' runs finished (with no subagent still going), failed, or stopped on a question or
+    /// permission. True when the user isn't to hear of it (no sound or notification): all but a
+    /// permission, which only the user can grant, and Master's own questions and permissions.
     pub(crate) fn master_notice(&mut self, ty: &str, data: &Value, session: &str, root: &str, running_child: bool) -> bool {
         let Some(master) = self.master_session().map(|a| a.id.clone()) else { return false };
-        let Some(a) = self.agents.sessions.iter().find(|a| a.id == root && a.by_master()) else { return false };
+        if root == master {
+            return ty.starts_with("session.execution.");
+        }
+        let Some(a) = self.agents.sessions.iter().find(|a| a.id == root && a.by_master()).cloned() else { return false };
         let ended = match ty {
             "session.execution.succeeded" if session == root && !running_child => Ended::Finished,
             "session.execution.succeeded" => return true,
@@ -148,9 +188,7 @@ impl State {
             _ => return false,
         };
         let quiet = !matches!(ended, Ended::Permission(_));
-        let by = if self.master.user_prompted.contains(root) { Prompter::User } else { Prompter::Master };
-        let wake = Wake { master, session: a.id.clone(), title: a.title.clone(), ticket: a.ticket().map(str::to_owned), ended, by };
-        self.live(LiveCommand::WakeMaster(Box::new(wake)));
+        self.wake_master(master, &a, ended);
         quiet
     }
 }
@@ -165,6 +203,8 @@ pub fn button(s: &State, k: &Kit) -> El {
     let mut label = "Master".to_owned();
     if s.master.creating {
         label.push_str(", starting");
+    } else if state == Some(SessionState::Finished) {
+        label.push_str(", unread reply");
     } else if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
         label.push_str(&format!(", {}", crate::model::state_label(st, a.and_then(|a| s.run_secs(&a.id))).to_lowercase()));
     }
@@ -176,8 +216,10 @@ pub fn button(s: &State, k: &Kit) -> El {
     let disc = if open { disc.border(1.5, c.text_base) } else { disc.border(1.0, Color::WHITE.alpha(0.45)) };
     let mut ring = el().size(22.0, 22.0).child(disc);
     if let Some(st) = state.filter(|st| *st != SessionState::Idle) {
-        // Ringed in the widget's ground, so it reads over the accent's edge.
-        let dot = el().size(8.0, 8.0).radius(4.0).fill(crate::view::session_color(st, k));
+        // Ringed in the widget's ground, so it reads over the accent's edge. A reply not yet read
+        // is the unread dot, in the text's colour.
+        let fill = if st == SessionState::Finished { c.text_base } else { crate::view::session_color(st, k) };
+        let dot = el().size(8.0, 8.0).radius(4.0).fill(fill);
         let halo = el().size(12.0, 12.0).radius(6.0).center().fill(c.layer_01).child(dot);
         ring = ring.child(halo.pin(None, None, Some(-4.0), Some(-4.0)));
     }
@@ -362,11 +404,43 @@ mod tests {
         let mut rx = linked(&mut s);
         s.master_prompted(&child, Prompter::User);
         s.master_prompted("ses_u", Prompter::User);
-        assert!(!s.master.user_prompted.contains("ses_u"), "only Master's sessions");
+        assert!(!s.master.prompted.contains_key("ses_u"), "only Master's sessions");
         s.master_notice("session.execution.succeeded", &json!({}), &child, &child, false);
         s.master_prompted(&child, Prompter::Master);
         s.master_notice("session.execution.succeeded", &json!({}), &child, &child, false);
+        s.apply(crate::sync::Event::PrWoke(vec![(child.clone(), "From GitHub: #7 conflicts with master".into()), ("ses_u".into(), "x".into())]));
+        s.master_notice("session.execution.succeeded", &json!({}), &child, &child, false);
         let by: Vec<Prompter> = wakes(&mut rx).into_iter().map(|w| w.by).collect();
-        assert_eq!(by, [Prompter::User, Prompter::Master]);
+        assert_eq!(by, [Prompter::User, Prompter::Master, Prompter::PrWatch("From GitHub: #7 conflicts with master".into())]);
+    }
+
+    #[test]
+    fn masters_own_runs_end_quietly() {
+        let mut s = crate::init();
+        let (master, _) = recorded(&mut s);
+        let mut rx = linked(&mut s);
+        assert!(s.master_notice("session.execution.succeeded", &json!({}), &master, &master, false), "no sound or notification");
+        assert!(s.master_notice("session.execution.failed", &json!({}), &master, &master, false));
+        let form = json!({ "form": { "id": "frm_2", "sessionID": master, "title": "Which checkout?", "fields": [] } });
+        assert!(!s.master_notice("form.created", &form, &master, &master, false), "a question it asks me is mine");
+        assert!(wakes(&mut rx).is_empty(), "Master isn't woken about itself");
+    }
+
+    #[test]
+    fn sessions_change_hands_and_master_hears_of_it() {
+        let mut s = crate::init();
+        let (_, child) = recorded(&mut s);
+        let mut rx = linked(&mut s);
+        s.take_over("ses_u");
+        assert!(wakes(&mut rx).is_empty(), "already mine");
+        s.take_over(&child);
+        assert_eq!(s.agents.sessions.iter().find(|a| a.id == child).unwrap().owner, Owner::User);
+        assert!(!s.master_notice("session.execution.succeeded", &json!({}), &child, &child, false), "no longer Master's: I hear of it");
+        s.hand_to_master("ses_u");
+        assert_eq!(s.agents.sessions.iter().find(|a| a.id == "ses_u").unwrap().owner, Owner::ByMaster);
+        let ended: Vec<(String, Ended)> = wakes(&mut rx).into_iter().map(|w| (w.session, w.ended)).collect();
+        assert_eq!(ended, [(child, Ended::TakenOver), ("ses_u".into(), Ended::Handed)]);
+        s.hand_to_master("ses_m");
+        assert!(wakes(&mut rx).is_empty(), "Master isn't handed itself");
     }
 }

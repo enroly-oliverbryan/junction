@@ -273,6 +273,8 @@ pub enum LiveEvent {
     Sync(Box<crate::sync::Event>),
     /// Master sent a session's latest prompt (`start_session`, `send_prompt`).
     MasterPrompted(String),
+    /// Master asked for a notification (`notify_user`).
+    MasterNotify { title: String, message: String },
 }
 
 enum Msg {
@@ -1661,7 +1663,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. } | LiveEvent::PtyEvent { .. }) => {}
-                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_) | LiveEvent::Sync(_) | LiveEvent::MasterPrompted(_)) => {}
+                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_) | LiveEvent::Sync(_) | LiveEvent::MasterPrompted(_) | LiveEvent::MasterNotify { .. }) => {}
                 }
             }
         };

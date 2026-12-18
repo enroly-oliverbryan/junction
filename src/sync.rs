@@ -201,6 +201,8 @@ pub enum Event {
     Purged(session_folders::Purged),
     /// The pull requests' watches, after a round's look at them.
     PrWatch(Vec<pr_watch::Row>),
+    /// PR watching woke these sessions, each with the message's line (`pr_watch::description`).
+    PrWoke(Vec<(String, String)>),
 }
 
 /// The UI's end of the worker.
@@ -726,7 +728,10 @@ impl Worker {
                     let server = opencode::server(&opencode::endpoint().0);
                     let send = |session: &str, body: serde_json::Value| server.write("POST", &format!("/api/session/{session}/synthetic"), Some(body)).map(|_| ()).map_err(|e| e.to_string());
                     let log = |repo: &str, job: u64| github::job_log(&account, repo, job);
-                    pr_watch::deliver(&store, &read, &on, &send, &log);
+                    let woken = pr_watch::deliver(&store, &read, &on, &send, &log);
+                    if !woken.is_empty() {
+                        emit(Event::PrWoke(woken));
+                    }
                     match store.pr_watch_rows() {
                         Ok(rows) => emit(Event::PrWatch(rows)),
                         Err(e) => crate::log::error(format_args!("reading PR watches: {e}")),

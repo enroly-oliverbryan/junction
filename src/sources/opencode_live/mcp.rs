@@ -115,6 +115,7 @@ impl Runner {
                         master_tool::Effect::Stop(session) => Msg::Cmd(LiveCommand::Stop(session)),
                         master_tool::Effect::Sync(e) => Msg::Emit(LiveEvent::Sync(Box::new(e))),
                         master_tool::Effect::Prompted(session) => Msg::Emit(LiveEvent::MasterPrompted(session)),
+                        master_tool::Effect::Notify { title, message } => Msg::Emit(LiveEvent::MasterNotify { title, message }),
                     });
                 };
                 let answer = master_tool::handle(&call.name, &call.arguments, root.as_deref(), &env, &effect);

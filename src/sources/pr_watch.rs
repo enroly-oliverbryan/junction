@@ -43,6 +43,8 @@ pub struct Row {
     pub unrouted: bool,
     /// The pull request as last on the board, to route its merge or close after it's left.
     pub data: Option<PullRequest>,
+    /// What last woke its session (`description`); empty before any wake.
+    pub last_woke: String,
 }
 
 impl Row {
@@ -65,6 +67,43 @@ pub fn watchable(pr: &PullRequest) -> bool {
 /// Whether `pr` is watched: watchable, and its eye (else the default) says so.
 pub fn watched(pr: &PullRequest, rows: &[Row], on: &PrWatch) -> bool {
     watchable(pr) && rows.iter().find(|r| r.pr == pr.id).map_or(on.default_on, |r| r.watched(on))
+}
+
+/// How a pull request's watch stands, for its eye and Master's `list_watches`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Watching,
+    Off,
+    /// `PrWatch::pause_after` wakes in a row.
+    Paused,
+    /// The last thing to wake for found no session.
+    NoSession,
+}
+
+impl Standing {
+    pub fn label(self) -> &'static str {
+        match self {
+            Standing::Watching => "watching",
+            Standing::Off => "not watching",
+            Standing::Paused => "paused",
+            Standing::NoSession => "watching, no session to wake",
+        }
+    }
+}
+
+/// How `pr`'s watch stands; None for one that can't be watched (not mine, merged).
+pub fn standing(pr: &PullRequest, rows: &[Row], on: &PrWatch) -> Option<Standing> {
+    if !watchable(pr) {
+        return None;
+    }
+    Some(match rows.iter().find(|r| r.pr == pr.id) {
+        Some(r) if !r.watched(on) => Standing::Off,
+        Some(r) if r.paused(on) => Standing::Paused,
+        Some(r) if r.unrouted => Standing::NoSession,
+        Some(_) => Standing::Watching,
+        None if on.default_on => Standing::Watching,
+        None => Standing::Off,
+    })
 }
 
 /// A pull request to read: its id, repository and number.
@@ -553,14 +592,24 @@ fn body(pr: &PullRequest, text: String, description: String, events: &[Event]) -
 
 /// Takes a round's read in: compares each pull request with its row, wakes sessions, and
 /// records what was seen. Blocking (git, `gh` and OpenCode). `send` posts a synthetic message
-/// to a session; `job_log` reads an Actions job's log.
-pub fn deliver(store: &Store, read: &Read, on: &PrWatch, send: &dyn Fn(&str, Value) -> Result<(), String>, job_log: &dyn Fn(&str, u64) -> Result<String, String>) {
-    if let Err(e) = deliver_inner(store, read, on, send, job_log) {
+/// to a session; `job_log` reads an Actions job's log. Returns the sessions woken, each with the
+/// message's line (`description`).
+pub fn deliver(store: &Store, read: &Read, on: &PrWatch, send: &dyn Fn(&str, Value) -> Result<(), String>, job_log: &dyn Fn(&str, u64) -> Result<String, String>) -> Vec<(String, String)> {
+    let mut woken = Vec::new();
+    if let Err(e) = deliver_inner(store, read, on, send, job_log, &mut woken) {
         crate::log::error(format_args!("PR watching: {e}"));
     }
+    woken
 }
 
-fn deliver_inner(store: &Store, read: &Read, on: &PrWatch, send: &dyn Fn(&str, Value) -> Result<(), String>, job_log: &dyn Fn(&str, u64) -> Result<String, String>) -> rusqlite::Result<()> {
+fn deliver_inner(
+    store: &Store,
+    read: &Read,
+    on: &PrWatch,
+    send: &dyn Fn(&str, Value) -> Result<(), String>,
+    job_log: &dyn Fn(&str, u64) -> Result<String, String>,
+    woken: &mut Vec<(String, String)>,
+) -> rusqlite::Result<()> {
     let rows = store.pr_watch_rows()?;
     // Not watched any more (or never): forget what they saw, so watching them again is a first look.
     for r in rows.iter().filter(|r| !read.targets.contains(&r.pr) && (r.looked || r.watch.is_none())) {
@@ -594,12 +643,13 @@ fn deliver_inner(store: &Store, read: &Read, on: &PrWatch, send: &dyn Fn(&str, V
                     };
                     let text = text(&pr, &now.base, &step.events, &logs);
                     let description = description(&pr, &now.base, &step.events);
-                    if let Err(e) = send(&s.id, body(&pr, text, description, &step.events)) {
+                    if let Err(e) = send(&s.id, body(&pr, text, description.clone(), &step.events)) {
                         // Found again next round.
                         crate::log::error(format_args!("waking {} for {}: {e}", s.id, pr.id));
                         continue;
                     }
-                    Wake::Sent { session: s.id.clone(), counts: !ending }
+                    woken.push((s.id.clone(), description.clone()));
+                    Wake::Sent { session: s.id.clone(), counts: !ending, why: description }
                 }
             }
         };
@@ -619,8 +669,8 @@ pub enum Wake {
     None,
     /// Something to wake for, and no session to wake.
     Unrouted,
-    /// Woken; `counts` toward pausing.
-    Sent { session: String, counts: bool },
+    /// Woken; `counts` toward pausing. `why` is the message's line (`description`).
+    Sent { session: String, counts: bool, why: String },
 }
 
 #[cfg(test)]

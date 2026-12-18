@@ -638,7 +638,7 @@ pub(crate) fn scene_update_done(s: &mut State) {
     s.updates.installed = Some(installed);
 }
 
-/// Master started and running: its button over Sessions, and the widget's Master section with
+/// Master started, with a reply not yet read (its button's unread dot), and the widget's Master section with
 /// the session it started on LUM-268 (marked on its card too) and a standalone one of its own
 /// waiting on a permission.
 pub(crate) fn scene_master(s: &mut State) {
@@ -650,7 +650,7 @@ pub(crate) fn scene_master(s: &mut State) {
     let child = model::AgentSession { id: "ses_m1".into(), title: "Audit the booking API's error codes".into(), owner: model::Owner::ByMaster, ..base };
     s.agents.sessions.extend([master, child]);
     let live = s.agents.live.sessions[3].clone();
-    s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: "ses_m".into(), state: Running, busy: Some((view::FIXTURE_NOW - 40) * 1000), ..live.clone() });
+    s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: "ses_m".into(), state: Finished, ..live.clone() });
     s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: "ses_m1".into(), state: WaitingApproval, ..live });
 }
 

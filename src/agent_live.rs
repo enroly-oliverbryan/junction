@@ -14,7 +14,7 @@ use rune::{El, TextEdit, row, text};
 use rune_kit::Kit;
 
 use crate::State;
-use crate::model::{AgentSession, OPENCODE, Session, SessionState};
+use crate::model::{AgentSession, OPENCODE, Owner, Session, SessionState};
 use crate::sources::opencode_live::{LiveCommand, LiveEvent, LiveSession};
 use crate::sync::Command;
 use crate::view::{red, session_color, state_dot};
@@ -47,6 +47,16 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
     if let Some(item) = read {
         menu = menu.item(item).separator();
     }
+    // Whose it is: Master's sessions can be taken over, the user's own handed to Master.
+    let owner = s.agents.sessions.iter().find(|a| a.id == id).map(|a| a.owner);
+    let hand = match owner {
+        Some(Owner::ByMaster) => Some(Item::new("take-over", "Take Over")),
+        Some(Owner::User) if s.master_session().is_some() => Some(Item::new("hand", "Hand to Master")),
+        _ => None,
+    };
+    if let Some(item) = hand {
+        menu = menu.item(item).separator();
+    }
     let generating = s.agents.live.generating.contains(id);
     menu = menu
         .item(Item::new("rename", "Rename"))
@@ -62,6 +72,8 @@ pub fn session_menu(s: &mut State, id: &str, at: rune::PointerPress, tx: &mut ru
     popup::open(s, menu, at, tx, move |s: &mut State, picked: Option<&str>, tx: &mut rune::Tx| match picked {
         Some("unread") => s.set_marked_unread(&id, true),
         Some("read") => s.mark_read(&id),
+        Some("take-over") => s.take_over(&id),
+        Some("hand") => s.hand_to_master(&id),
         Some("rename") => {
             s.open_chat(&id);
             s.start_rename(&id);
@@ -708,6 +720,7 @@ impl State {
             LiveEvent::Queue(reply) => crate::queue::reply(self, reply.0),
             LiveEvent::Sync(e) => self.apply(*e),
             LiveEvent::MasterPrompted(session) => self.master_prompted(&session, crate::master::wake::Prompter::Master),
+            LiveEvent::MasterNotify { title, message } => crate::notifications::master(self, &title, &message),
             LiveEvent::Failed { session, error } => {
                 // Answers to this session's requests (its own, or its subagents' when it's a
                 // root) are no longer in flight; others' still are.

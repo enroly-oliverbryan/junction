@@ -304,6 +304,11 @@ impl State {
                 self.keep_selection_valid();
             }
             Event::PrWatch(rows) => self.watches = rows,
+            Event::PrWoke(woken) => {
+                for (session, why) in woken {
+                    self.master_prompted(&session, crate::master::wake::Prompter::PrWatch(why));
+                }
+            }
             Event::Prs { prs, at } => {
                 self.prs = prs;
                 self.github = SourceStatus { last_ok: Some(at), ..SourceStatus::default() };
@@ -863,6 +868,29 @@ mod tests {
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert_eq!(rt.state.session_state("ses_t4"), Some(SessionState::Idle), "opening it reads it");
+    }
+
+    #[test]
+    fn a_sessions_menu_takes_one_over_from_master_or_hands_one_to_it() {
+        use crate::model::Owner;
+        let mut rt = runtime(scenes::scene_master);
+        settle(&mut rt);
+        let pick = |rt: &mut Runtime<State>, key: &str, item: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key}"));
+            rt.pointer_move(x, y);
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            settle(rt);
+            assert!(rt.popup_menu().is_some(), "its menu opened");
+            rt.resolve_popup(Some(item)).unwrap();
+            settle(rt);
+        };
+        pick(&mut rt, "session-ses_m1", "take-over");
+        let owner = |rt: &Runtime<State>, id: &str| rt.state.agents.sessions.iter().find(|a| a.id == id).unwrap().owner;
+        assert_eq!(owner(&rt, "ses_m1"), Owner::User, "mine now");
+        assert!(rt.find("session-ses_m1").is_some(), "listed with my own sessions");
+        pick(&mut rt, "session-ses_t4", "hand");
+        assert_eq!(owner(&rt, "ses_t4"), Owner::ByMaster);
     }
 
     #[test]

@@ -45,6 +45,24 @@ pub fn event(s: &mut State, ty: &str, data: &Value, session: &str, root: &str, r
     notifications::notify_event(s, ty, data, session, running_child, &mut |want| want);
 }
 
+/// Master's `notify_user`: a notification whose click opens Master's chat, posted while Junction
+/// isn't in front and Settings › Notifications' run-finished switch is on (its own runs post
+/// none: `State::master_notice`).
+pub fn master(s: &mut State, title: &str, message: &str) {
+    let Some(master) = s.master_session().map(|a| a.id.clone()) else { return };
+    let notice = opencode_feature_notifications::plugin::PluginNotice {
+        plugin_id: "junction-master",
+        dedup_id: None,
+        title,
+        body: message,
+        session: Some(&master),
+        server: "",
+        is_error: false,
+        callback_id: None,
+    };
+    opencode_feature_notifications::plugin::post_plugin_os(s, &notice);
+}
+
 /// A request was answered or cancelled, here or elsewhere: its notification goes.
 pub fn settled(s: &mut State, request: &str) {
     notifications::answered(s, request);
