@@ -54,7 +54,7 @@ Whenever you finish work that needs committing, without being asked, call the `j
 (in code mode: `tools.junction.suggest_commit`) once per group of files by area of work, with a message in the repository's style. \
 Don't write commit messages in the chat instead.";
 
-/// After `BRIEFING` in a Junction checkout (`self_update::is_checkout`): the build comes before
+/// After `BRIEFING` in Junction's main checkout (`self_update::builds_updates`, not a worktree): the build comes before
 /// the commits, so finishing a change brings both to mind.
 const BUILD_BRIEFING: &str = "\n\n\
 This folder is a Junction checkout. Once a change is done and `cargo test` passes, before suggesting commits, \
@@ -84,7 +84,7 @@ fn briefing(dir: &Path, reactions: bool) -> String {
     if super::session_folders::owns(&dir.to_string_lossy()) {
         return format!("{NO_CHECKOUT_BRIEFING}{react}");
     }
-    let build = if self_update::is_checkout(dir) { BUILD_BRIEFING } else { "" };
+    let build = if self_update::builds_updates(dir) { BUILD_BRIEFING } else { "" };
     format!("{BRIEFING}{PR_BRIEFING}{RETRACT_BRIEFING}{react}{build}")
 }
 
@@ -239,9 +239,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_session_in_a_junction_checkout_is_briefed_on_building_it() {
-        let p = briefing(Path::new(env!("CARGO_MANIFEST_DIR")), true);
+    fn a_session_in_junctions_main_checkout_is_briefed_on_building_it() {
+        let c = self_update::tests::checkouts("briefed-build");
+        let p = briefing(&c.main.0, true);
         assert!(p.contains("tools.junction.suggest_commit") && p.contains("tools.junction.install_build"), "{p}");
+        let wt = briefing(&c.worktree, true);
+        assert!(wt.contains("tools.junction.suggest_commit") && !wt.contains("install_build"), "a worktree isn't: {wt}");
     }
 
     #[test]

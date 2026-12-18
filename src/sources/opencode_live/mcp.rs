@@ -1,8 +1,8 @@
 //! The `junction` client MCP the live thread serves on the recorded sessions' folders, its tools
 //! taken from the watched families only: `suggest_commit` (`commit_tool`), `suggest_pr`
 //! (`pr_tool`), `retract_suggestion` (`retract_tool`), `session_context` (`context_tool`) and,
-//! while reactions are on, `react` (`react_tool`), and `install_build` (`self_update`) in a
-//! Junction checkout.
+//! while reactions are on, `react` (`react_tool`), and `install_build` (`self_update`) in
+//! Junction's main checkout (not a worktree: `self_update::builds_updates`).
 //! Calls come with the calling session's id from the OpenCode server, which Junction trusts as
 //! it trusts the server itself (local, found through its own registration).
 
@@ -29,7 +29,7 @@ fn tools(dir: &str, reactions: bool) -> (Vec<McpTool>, String) {
         tools.push(react_tool::tool());
         instructions = format!("{instructions}\n\n{}", react_tool::INSTRUCTIONS);
     }
-    if self_update::is_checkout(Path::new(dir)) {
+    if self_update::builds_updates(Path::new(dir)) {
         tools.push(self_update::tool());
         instructions = format!("{instructions}\n\n{}", self_update::INSTRUCTIONS);
     }
@@ -120,8 +120,8 @@ impl Runner {
             }
             if call.name == self_update::TOOL {
                 let directory = call.directory.clone();
-                if !self_update::is_checkout(Path::new(&directory)) {
-                    return call.respond(McpResult::error(format!("{directory} isn't a Junction checkout.")));
+                if !self_update::builds_updates(Path::new(&directory)) {
+                    return call.respond(McpResult::error(format!("{directory} isn't Junction's main checkout: a worktree's changes reach the user through a pull request.")));
                 }
                 call.respond(McpResult::text(self_update::reply(&directory)));
                 let _ = tx.send(Msg::Build { session: root, directory });
@@ -205,10 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn install_build_is_served_in_a_junction_checkout_only() {
-        let here = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(names(here), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, self_update::TOOL]);
-        assert!(tools(here, false).1.contains("install_build"));
+    fn install_build_is_served_in_junctions_main_checkout_only() {
+        let c = self_update::tests::checkouts("mcp-tools");
+        let (main, wt) = (c.main.0.to_str().unwrap(), c.worktree.to_str().unwrap());
+        assert_eq!(names(main), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, self_update::TOOL]);
+        assert!(tools(main, false).1.contains("install_build"));
+        assert_eq!(names(wt), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL], "not in a worktree");
         assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL]);
         let instructions = tools("/Users/sam/work/lumen", false).1;
         assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("retract_suggestion"));
