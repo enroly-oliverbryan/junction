@@ -291,10 +291,10 @@ fn under_widget(w: f32, i: usize, n: usize) -> bool {
 }
 
 /// The card floating over the board's bottom-left corner: standalone sessions (with standalone
-/// starts under way), after any ticket's session whose ticket has no card
+/// starts under way), after any ticket's session whose ticket has no card, then Master's
 /// (`widget_sessions`), then today's calendar. None when it would be empty.
 fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
-    let (linked, standalone) = widget_sessions(all, on_board);
+    let w = widget_sessions(all, on_board);
     let starting: Vec<&str> = s.agents.starting.iter().filter(|(t, _)| t.is_empty()).map(|(_, l)| l.as_str()).collect();
     // With OpenCode on, Sessions always shows: its + starts a standalone session.
     let any_sessions = s.settings.opencode || !all.is_empty() || !starting.is_empty();
@@ -314,7 +314,7 @@ fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: 
         .border(1.0, c.border_muted)
         .on_layout(|s: &mut State, r| s.widget_h = r[3]);
     if any_sessions {
-        card = card.child(sessions_section(s, &linked, &standalone, &starting, k, layer));
+        card = card.child(sessions_section(s, &w, &starting, k, layer));
     }
     if s.settings.calendar {
         if any_sessions {
@@ -326,10 +326,11 @@ fn widget(s: &State, all: &[Session], on_board: &HashSet<&str>, k: &Kit, layer: 
 }
 
 /// Sessions: ticket sessions with no card to show on, a divider, then standalone ones and
-/// standalone starts.
+/// standalone starts, then Master's in a section of their own. Master's button heads it.
 /// The header folds the sessions away, as Today's folds the day; starts under way still show.
-fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], starting: &[&str], k: &Kit, layer: &mut Vec<El>) -> El {
+fn sessions_section(s: &State, w: &crate::model::WidgetSessions, starting: &[&str], k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
+    let (linked, standalone) = (&w.linked[..], &w.standalone[..]);
     let folded = !s.settings.sessions_open;
     let toggle = row()
         .key("sessions-header")
@@ -343,13 +344,13 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
         .radius(k.radius.sm)
         .child(icon(if folded { &glyphs::CARET_RIGHT } else { &glyphs::TRIANGLE_DOWN }, 12.0).color(c.text_faint))
         .child(text("Sessions").font(k.ty.ui_medium).color(c.text_base))
-        .child(text((linked.len() + standalone.len()).to_string()).font(k.ty.small).color(c.text_faint))
+        .child(text((linked.len() + standalone.len() + w.master.len()).to_string()).font(k.ty.small).color(c.text_faint))
         .child(el().grow(1.0))
         .on_press(|s: &mut State| s.update_settings(|st| st.sessions_open = !st.sessions_open));
     let (linked, standalone) = if folded { (&[][..], &[][..]) } else { (linked, standalone) };
     let mut head = row().w_full().center_y().gap(6.0).child(k.interactive(toggle));
     if s.settings.opencode {
-        head = head.child(
+        head = head.child(crate::master::button(s, k)).child(
             IconButton::new(&glyphs::PLUS)
                 .variant(IconButtonVariant::GhostMuted)
                 .label("New session")
@@ -361,7 +362,8 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     }
     let section = col().key("sessions").w_full().shrink().gap(8.0).child(head);
     let any_standalone = !standalone.is_empty() || !starting.is_empty();
-    if linked.is_empty() && !any_standalone {
+    let master = if folded { None } else { crate::master::section(s, &w.master, k, layer) };
+    if linked.is_empty() && !any_standalone && master.is_none() {
         return section;
     }
     let mut list = col().w_full().max_h(400.0).gap(2.0).scroll(ScrollSpec { stick_bottom: false });
@@ -378,6 +380,12 @@ fn sessions_section(s: &State, linked: &[&Session], standalone: &[&Session], sta
     }
     for sess in standalone {
         list = list.child(session_row(s, sess, k, layer));
+    }
+    if let Some(m) = master {
+        if !linked.is_empty() || any_standalone {
+            list = list.child(el().key("master-divider").w_full().py(4.0).child(Divider::horizontal().build(k)));
+        }
+        list = list.child(m);
     }
     section.child(list)
 }
@@ -413,7 +421,7 @@ fn place(sess: &Session, k: &Kit) -> El {
 
 /// A session with its state and its ticket's key, opening its chat on click, with Disconnect
 /// at its top right on hover.
-fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
+pub(crate) fn session_row(s: &State, sess: &Session, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let mut meta = row().w_full().center_y().gap(6.0);
     if let Some(key) = &sess.ticket_key {
@@ -469,14 +477,9 @@ pub(crate) fn state_dot(state: SessionState, k: &Kit) -> El {
 
 /// One linked session on a ticket card: state dot and state. A right-click opens its menu.
 fn session_line(sess: &Session, k: &Kit) -> El {
-    row()
-        .key(format!("card-session-{}", sess.id))
-        .on_secondary_press(session_menu(sess))
-        .w_full()
-        .center_y()
-        .gap(6.0)
-        .child(state_dot(sess.state, k))
-        .child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k)).truncate().shrink().min_w(0.0))
+    let line = row().key(format!("card-session-{}", sess.id)).on_secondary_press(session_menu(sess)).w_full().center_y().gap(6.0).child(state_dot(sess.state, k));
+    let line = if sess.by_master { line.child(crate::master::mark(k)) } else { line };
+    line.child(text(sess.state_label()).font(k.ty.small).color(session_color(sess.state, k)).truncate().shrink().min_w(0.0))
         .children(crate::terminal::port_pills(&sess.ports, k))
 }
 

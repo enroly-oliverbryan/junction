@@ -3,7 +3,8 @@
 //! (`pr_tool`), `retract_suggestion` (`retract_tool`), `session_context` (`context_tool`),
 //! `read_terminal` (`terminal_tool`) and,
 //! while reactions are on, `react` (`react_tool`), and `install_build` (`self_update`) in
-//! Junction's main checkout (not a worktree: `self_update::builds_updates`).
+//! Junction's main checkout (not a worktree: `self_update::builds_updates`). Master's folder has
+//! Master's tools (`master_tool`) and `react` instead.
 //! Calls come with the calling session's id from the OpenCode server, which Junction trusts as
 //! it trusts the server itself (local, found through its own registration).
 
@@ -14,13 +15,22 @@ use std::time::Duration;
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, ClientMcpOptions, McpCall, McpResult, McpTool};
 
-use super::{LiveEvent, Msg, Runner};
+use super::{LiveCommand, LiveEvent, Msg, Runner};
 use crate::settings::Settings;
-use crate::sources::{commit_tool, context_tool, pr_tool, react_tool, retract_tool, self_update, terminal_tool};
+use crate::sources::{commit_tool, context_tool, master_tool, pr_tool, react_tool, retract_tool, self_update, terminal_tool};
 use crate::store::Store;
 
 /// The tools served on `dir`, and the MCP's instructions there; `react` while `reactions` are on.
 fn tools(dir: &str, reactions: bool) -> (Vec<McpTool>, String) {
+    if crate::master::folder::is(dir) {
+        let mut tools = master_tool::tools();
+        let mut instructions = master_tool::INSTRUCTIONS.to_owned();
+        if reactions {
+            tools.push(react_tool::tool());
+            instructions = format!("{instructions}\n\n{}", react_tool::INSTRUCTIONS);
+        }
+        return (tools, instructions);
+    }
     let mut tools = commit_tool::tools();
     tools.push(pr_tool::tool());
     tools.push(retract_tool::tool());
@@ -86,16 +96,33 @@ impl Runner {
     /// there, `install_build` asks the UI for a build, and `react` stores its emoji and tells the
     /// UI.
     pub(super) fn call(&mut self, call: McpCall) {
-        if ![commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL, self_update::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
+        let master = master_tool::NAMES.contains(&call.name.as_str());
+        if !master && ![commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL, self_update::TOOL, react_tool::TOOL].contains(&call.name.as_str()) {
             let name = call.name.clone();
             return call.respond(McpResult::error(format!("Unknown tool: {name}")));
         }
         let sid = call.session_id.clone().unwrap_or_default();
         let known = self.live.root(&sid).map(str::to_owned);
         let (server, roots, tx, reads) = (self.server.clone(), self.live.roots.clone(), self.stream_tx.clone(), self.reads.clone());
+        let live = if master { self.live.snapshot() } else { Vec::new() };
         let spawned = std::thread::Builder::new().name("junction-mcp-call".into()).spawn(move || {
             // A subagent can call before its `session.created` arrives: walk up its parents.
             let root = known.or_else(|| server.as_ref().and_then(|s| root_by_parents(s, &sid, &roots)));
+            if master {
+                let env = master_tool::Env { reads, server, live };
+                let effect = |e: master_tool::Effect| {
+                    let _ = tx.send(match e {
+                        master_tool::Effect::Stop(session) => Msg::Cmd(LiveCommand::Stop(session)),
+                        master_tool::Effect::Sync(e) => Msg::Emit(LiveEvent::Sync(Box::new(e))),
+                        master_tool::Effect::Prompted(session) => Msg::Emit(LiveEvent::MasterPrompted(session)),
+                    });
+                };
+                let answer = master_tool::handle(&call.name, &call.arguments, root.as_deref(), &env, &effect);
+                return call.respond(match answer {
+                    Ok(t) => McpResult::text(t),
+                    Err(e) => McpResult::error(e),
+                });
+            }
             if call.name == react_tool::TOOL {
                 let Some(root) = root else { return call.respond(McpResult::error(react_tool::NOT_JUNCTION)) };
                 return match react(&reads, server.as_ref(), &root, &call.arguments) {
@@ -227,6 +254,17 @@ mod tests {
         assert_eq!(names("/Users/sam/work/lumen"), [commit_tool::TOOL, pr_tool::TOOL, retract_tool::TOOL, context_tool::TOOL, terminal_tool::TOOL]);
         let instructions = tools("/Users/sam/work/lumen", false).1;
         assert!(instructions.contains("session_context") && instructions.contains("suggest_pr") && instructions.contains("retract_suggestion"));
+    }
+
+    #[test]
+    fn masters_folder_has_masters_tools_and_only_there() {
+        let dir = crate::master::folder::dir().to_string_lossy().into_owned();
+        assert_eq!(names(&dir), master_tool::NAMES);
+        assert_eq!(names(&format!("{dir}/")), master_tool::NAMES, "however the path is written");
+        assert!(tools(&dir, false).1.contains("start_session"));
+        assert!(tools(&dir, true).0.iter().any(|t| t.name == react_tool::TOOL), "Master reacts too");
+        let other = names("/Users/sam/work/lumen");
+        assert!(other.iter().all(|n| !master_tool::NAMES.contains(&n.as_str())), "no Master tools elsewhere: {other:?}");
     }
 
     #[test]

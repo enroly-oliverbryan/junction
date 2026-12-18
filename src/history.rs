@@ -390,7 +390,7 @@ impl ForkHost for State {
         let parent = self.agents.live.history.fork_parent.take().or_else(|| self.agents.live.focused.clone());
         let Some(parent) = parent.and_then(|p| self.agents.sessions.iter().find(|a| a.id == p).cloned()) else { return };
         let title = if session.title.is_empty() { fork::fork_title(&parent.title) } else { session.title.to_string() };
-        let forked = crate::model::AgentSession { id: session.id.to_string(), title, created_at: chrono::Utc::now().timestamp(), sent: true, error: None, ..parent };
+        let forked = crate::model::AgentSession { id: session.id.to_string(), title, created_at: chrono::Utc::now().timestamp(), sent: true, error: None, owner: crate::model::Owner::User, ..parent };
         self.agents.sessions.insert(0, forked.clone());
         self.agents.live.history.infos.insert(session.id.to_string(), session);
         self.send(crate::sync::Command::RecordFork(forked));

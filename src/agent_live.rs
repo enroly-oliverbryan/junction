@@ -671,6 +671,10 @@ impl State {
                 if self.auto_accepted_notice(&ty, &data, &root) {
                     return;
                 }
+                // Master hears of its sessions' runs ending and questions instead of me.
+                if self.master_notice(&ty, &data, &session, &root, running_child) {
+                    return;
+                }
                 let sound = match ty.as_str() {
                     "permission.asked" | "form.created" => Some(crate::sounds::Sound::Waiting),
                     "session.execution.succeeded" if session == root && !running_child => Some(crate::sounds::Sound::Finished),
@@ -702,6 +706,8 @@ impl State {
             LiveEvent::Inbox { session, ty, data } => crate::queue::event(self, &session, &ty, &data),
             LiveEvent::InboxListed { session, since, rows } => crate::queue::listed(self, &session, since, rows.as_deref()),
             LiveEvent::Queue(reply) => crate::queue::reply(self, reply.0),
+            LiveEvent::Sync(e) => self.apply(*e),
+            LiveEvent::MasterPrompted(session) => self.master_prompted(&session, crate::master::wake::Prompter::Master),
             LiveEvent::Failed { session, error } => {
                 // Answers to this session's requests (its own, or its subagents' when it's a
                 // root) are no longer in flight; others' still are.
@@ -805,13 +811,14 @@ fn placed(dir: &str, checkouts: &[crate::settings::Checkout]) -> (String, bool) 
 }
 
 impl State {
-    /// Junction's OpenCode sessions with their live state, as the board takes them.
+    /// Junction's OpenCode sessions with their live state, as the board takes them. Master
+    /// itself isn't one: it has its own button.
     pub fn board_sessions(&self) -> Vec<Session> {
         let mut all = Vec::new();
         if !self.settings.opencode {
             return all;
         }
-        for a in &self.agents.sessions {
+        for a in self.agents.sessions.iter().filter(|a| !a.is_master()) {
             let Some(l) = self.agents.live.get(&a.id) else { continue };
             let at = if l.updated > 0 { l.updated / 1000 } else { a.created_at };
             all.push(Session {
@@ -825,6 +832,7 @@ impl State {
                 last_activity: chrono::DateTime::from_timestamp(at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(),
                 run_secs: self.run_secs(&a.id),
                 ports: self.serving(&a.id).to_vec(),
+                by_master: a.by_master(),
             });
         }
         all

@@ -114,6 +114,10 @@ pub enum Command {
     /// Remove those folders but `keep` (in use), and the sessions in the ones removed, recorded
     /// and in OpenCode (answered with `Event::AgentSessions`, `Event::Purged` and `Event::SessionFolders`).
     PurgeSessionFolders { keep: Vec<String> },
+    /// Write Master's folder (`master::folder`) and, when `create`, create and record the Master
+    /// session on `model` unless one is recorded (answered with `Event::AgentSessions`, or
+    /// `Event::MasterFailed`).
+    EnsureMaster { create: bool, model: Option<crate::settings::ModelChoice> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +181,8 @@ pub enum Event {
     /// Starting, connecting, forking or disconnecting on this ticket failed: what didn't, and why
     /// (a toast).
     AgentFailed { ticket_key: String, what: &'static str, error: String },
+    /// Creating the Master session failed.
+    MasterFailed(String),
     Models(Box<Result<opencode::Models, String>>),
     ServiceSessions(Result<Vec<opencode_kit::model::SessionInfo>, String>),
     /// The installed editors, by `open-in` id.
@@ -477,6 +483,7 @@ impl Worker {
                         tokio::task::spawn_blocking(move || emit.send(Event::SessionFolders(session_folders::usage())));
                     }
                     Some(Command::PurgeSessionFolders { keep }) => self.agent_thread(move |store, emit| purge_session_folders(store, emit, &keep)),
+                    Some(Command::EnsureMaster { create, model }) => self.agent_thread(move |store, emit| ensure_master(store, emit, create, model)),
                     Some(Command::Live(cmd)) => self.live_command(cmd),
                     Some(Command::Git(job)) => {
                         let emit = self.emit.clone();
@@ -992,17 +999,20 @@ async fn calendar_run(client: Option<Calendar>) -> (Option<Calendar>, Outcome<Ve
     }
 }
 
-/// Creates the session, records it, then sends its first prompt: a failed send leaves a recorded
-/// session to send to again.
 /// Moves tickets in Jira (`jira_moves`) through the worker's Jira connection, from the worker's
 /// tasks or a thread of its own.
 #[derive(Clone)]
-struct Mover {
+pub(crate) struct Mover {
     reader: Arc<std::sync::Mutex<Option<jira::Reader>>>,
     rt: tokio::runtime::Handle,
 }
 
 impl Mover {
+    /// Moves through `reader` (the worker's, shared with the live thread) on `rt`.
+    pub(crate) fn new(reader: Arc<std::sync::Mutex<Option<jira::Reader>>>, rt: tokio::runtime::Handle) -> Mover {
+        Mover { reader, rt }
+    }
+
     async fn move_to(&self, key: &str, status: &str) -> Result<String, String> {
         let reader = self.reader.lock().ok().and_then(|r| r.clone()).ok_or("Jira isn't connected")?;
         reader.move_to(key, status).await.map_err(|e| e.to_string())
@@ -1014,28 +1024,36 @@ impl Mover {
     }
 }
 
-/// `mover`: moving tickets is on; with the status to move to and the board's columns.
-fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest, mover: Option<(Mover, String, crate::model::StatusColumns)>) {
+/// Moving tickets is on: the mover, the status to move to and the board's columns.
+pub(crate) type Moves = Option<(Mover, String, crate::model::StatusColumns)>;
+
+/// The Start agent dialog's start, on an agent thread: a failure is a toast.
+fn start_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: opencode::StartRequest, moves: Moves) {
     let ticket_key = req.ticket.as_ref().map(|t| t.key.clone()).unwrap_or_default();
-    let store = match store {
-        Ok(s) => s,
-        Err(e) => return emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error: e }),
-    };
-    let recorded = |store: &Store| emit_sessions(store, emit);
-    match start_recorded(&store, &req, &recorded) {
-        Err(error) => emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error }),
-        // Its first prompt went: the work has started.
-        Ok((_, Ok(()))) => {
-            let (Some((mover, status, columns)), Some(asked)) = (mover, req.ticket) else { return };
-            // The board's latest copy: the dialog's may be a round old.
-            let ticket = store.tickets().ok().and_then(|all| all.into_iter().find(|t| t.key == asked.key)).unwrap_or(asked);
-            if jira_moves::forward(&ticket, &status, &columns) {
-                let result = mover.move_blocking(&ticket.key, &status);
-                emit(Event::TicketMoved { key: ticket.key, status, result });
-            }
-        }
-        Ok(_) => {}
+    let result = store.and_then(|store| start_and_move(&store, emit, req, moves));
+    if let Err(error) = result {
+        emit(Event::AgentFailed { ticket_key, what: "Couldn't start a session", error });
     }
+}
+
+/// Starts a session as the Start agent dialog does (`start_recorded`), then, once its first
+/// prompt went, moves its ticket to the started status when `moves` says to. The worker's start
+/// and Master's `start_session` (`master_tool`) both start this way. Blocking.
+pub(crate) fn start_and_move(store: &Store, emit: &dyn Fn(Event), req: opencode::StartRequest, moves: Moves) -> Result<(AgentSession, Result<(), String>), String> {
+    let recorded = |store: &Store| emit_sessions(store, emit);
+    let (session, sent) = start_recorded(store, &req, &recorded)?;
+    // Its first prompt went: the work has started.
+    if sent.is_ok()
+        && let (Some((mover, status, columns)), Some(asked)) = (moves, req.ticket)
+    {
+        // The board's latest copy: the dialog's may be a round old.
+        let ticket = store.tickets().ok().and_then(|all| all.into_iter().find(|t| t.key == asked.key)).unwrap_or(asked);
+        if jira_moves::forward(&ticket, &status, &columns) {
+            let result = mover.move_blocking(&ticket.key, &status);
+            emit(Event::TicketMoved { key: ticket.key, status, result });
+        }
+    }
+    Ok((session, sent))
 }
 
 /// Creates the session, records it and sends its first prompt, calling `recorded` once it's
@@ -1232,6 +1250,30 @@ fn connect_agent(store: Result<Store, String>, emit: &dyn Fn(Event), req: &openc
         return failed(format!("recording it: {e}"));
     }
     emit_sessions(&store, emit);
+}
+
+/// Writes Master's folder; with `create`, creates the Master session there and records it,
+/// unless one is recorded already. It has no first prompt: the user's are its prompts.
+fn ensure_master(store: Result<Store, String>, emit: &dyn Fn(Event), create: bool, model: Option<crate::settings::ModelChoice>) {
+    use crate::master::folder;
+    if !create {
+        let dir = folder::dir();
+        if let Err(e) = folder::ensure(&dir) {
+            crate::log::error(format_args!("writing {}: {e}", dir.display()));
+        }
+        return;
+    }
+    let store = match store {
+        Ok(s) => s,
+        Err(e) => return emit(Event::MasterFailed(e)),
+    };
+    if store.agent_sessions().is_ok_and(|all| all.iter().any(AgentSession::is_master)) {
+        return emit_sessions(&store, emit);
+    }
+    match folder::create(model.as_ref(), chrono::Utc::now().timestamp(), |s| record_sent(&store, s).map_err(|e| e.to_string())) {
+        Ok(_) => emit_sessions(&store, emit),
+        Err(e) => emit(Event::MasterFailed(e)),
+    }
 }
 
 /// Records a session whose prompts don't come from Junction.

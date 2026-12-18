@@ -52,6 +52,7 @@ pub const ALL: &[Scene] = &[
     ("setup-opencode-update", scene_setup_opencode_update),
     ("settings", scene_settings),
     ("settings-models", scene_settings_models),
+    ("settings-master", scene_settings_master),
     ("settings-checkouts", scene_settings_checkouts),
     ("settings-pr-watch", scene_settings_pr_watch),
     ("settings-jira-moves", scene_settings_jira_moves),
@@ -76,6 +77,7 @@ pub const ALL: &[Scene] = &[
     ("agent-reactions", scene_agent_reactions),
     ("agent-media", scene_agent_media),
     ("agent-standalone", scene_agent_standalone),
+    ("master", scene_master),
     ("agent-pushed", scene_agent_pushed),
     ("agent-delete", scene_agent_delete),
     ("agent-disconnect", scene_agent_disconnect),
@@ -411,6 +413,7 @@ pub(crate) fn agent_fixtures(s: &mut State) {
             created_at: view::FIXTURE_NOW - 3600,
             sent: true,
             error: None,
+            owner: model::Owner::User,
         })
         .collect();
     s.agents.live.sessions = fixtures
@@ -633,6 +636,30 @@ pub(crate) fn scene_update_done(s: &mut State) {
     let installed = update::fixture_installed();
     s.toast_succeed("Updated to Version 170", installed.label());
     s.updates.installed = Some(installed);
+}
+
+/// Master started and running: its button over Sessions, and the widget's Master section with
+/// the session it started on LUM-268 (marked on its card too) and a standalone one of its own
+/// waiting on a permission.
+pub(crate) fn scene_master(s: &mut State) {
+    use model::SessionState::*;
+    scene_board(s);
+    let base = s.agents.sessions[3].clone();
+    s.agents.sessions[1].owner = model::Owner::ByMaster;
+    let master = model::AgentSession { id: "ses_m".into(), title: "Master".into(), checkout: "Master".into(), directory: "/Users/sam/Library/Application Support/Junction/master".into(), owner: model::Owner::Master, ..base.clone() };
+    let child = model::AgentSession { id: "ses_m1".into(), title: "Audit the booking API's error codes".into(), owner: model::Owner::ByMaster, ..base };
+    s.agents.sessions.extend([master, child]);
+    let live = s.agents.live.sessions[3].clone();
+    s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: "ses_m".into(), state: Running, busy: Some((view::FIXTURE_NOW - 40) * 1000), ..live.clone() });
+    s.agents.live.sessions.push(sources::opencode_live::LiveSession { id: "ses_m1".into(), state: WaitingApproval, ..live });
+}
+
+/// Settings › Master, with the service's models listed.
+pub(crate) fn scene_settings_master(s: &mut State) {
+    scene_settings(s);
+    s.settings.opencode = true;
+    list_models(s);
+    s.form.page = setup::SettingsPage::Master;
 }
 
 /// Settings › Models with the service's models listed, two switched from their default and one
@@ -902,6 +929,7 @@ pub(crate) fn scene_agents(s: &mut State) {
         created_at: view::FIXTURE_NOW,
         sent,
         error: error.map(String::from),
+        owner: model::Owner::User,
     };
     s.agents.sessions = vec![session("ses_2", true, true, None), session("ses_1", false, false, Some("OpenCode isn't answering at http://127.0.0.1:4096"))];
     s.agents.starting.push(("LUM-268".into(), "junction, new worktree".into()));

@@ -310,7 +310,7 @@ impl State {
         };
         self.agents.starting.push((d.ticket_key.clone(), label));
         self.agents.open_standalone |= ticket.is_none();
-        let req = StartRequest { ticket, checkout, worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths };
+        let req = StartRequest { ticket, checkout, worktree, instructions: d.notes.text.clone(), model: d.model.clone(), files: d.files, paths: d.paths, owner: crate::model::Owner::User };
         self.send(Command::StartAgent(Box::new(req)));
     }
 
@@ -370,11 +370,12 @@ impl State {
         self.send(Command::DeleteAgent { session: a.id });
     }
 
-    /// Shows `sessions` as the recorded ones. A newly recorded session ends its ticket's start in
-    /// flight.
+    /// Shows `sessions` as the recorded ones. A newly recorded session of the user's own ends its
+    /// ticket's start in flight; one Master started doesn't, nor does it take over the chat.
     pub fn set_agent_sessions(&mut self, sessions: Vec<AgentSession>) {
         let known: Vec<&str> = self.agents.sessions.iter().map(|s| s.id.as_str()).collect();
-        let added: Vec<(String, String)> = sessions.iter().filter(|s| !known.contains(&s.id.as_str())).map(|s| (s.ticket_key.clone(), s.id.clone())).collect();
+        let fresh = |s: &&AgentSession| !known.contains(&s.id.as_str()) && s.owner == crate::model::Owner::User;
+        let added: Vec<(String, String)> = sessions.iter().filter(fresh).map(|s| (s.ticket_key.clone(), s.id.clone())).collect();
         let mut open = None;
         for (key, id) in added {
             if let Some(i) = self.agents.starting.iter().position(|(k, _)| *k == key) {
@@ -390,7 +391,7 @@ impl State {
         if open.is_none()
             && let Some(key) = shown.as_deref()
         {
-            open = sessions.iter().filter(|a| a.ticket() == Some(key) && !known.contains(&a.id.as_str())).max_by_key(|a| a.created_at).map(|a| a.id.clone());
+            open = sessions.iter().filter(fresh).filter(|a| a.ticket() == Some(key)).max_by_key(|a| a.created_at).map(|a| a.id.clone());
         }
         // A disconnected session's chat goes with it: its ticket shows another of its own, and a
         // standalone one's pane closes.
@@ -406,6 +407,7 @@ impl State {
         if let Some(id) = open {
             self.open_chat(&id);
         }
+        self.master_recorded();
     }
 
     /// Asks whether to disconnect `id`, in a popover on the Disconnect pressed (`from`), before
@@ -522,6 +524,9 @@ fn tab(s: &State, sess: &AgentSession, selected: bool, k: &Kit) -> El {
         .max_w(240.0);
     if let Some(st) = state {
         t = t.child(crate::view::state_dot(st, k));
+    }
+    if sess.by_master() {
+        t = t.child(crate::master::mark(k));
     }
     t = t.child(text(name).font(k.ty.small_medium).color(ink).truncate().shrink().min_w(0.0));
     if let Some(w) = sess.worktree_name() {
@@ -1014,6 +1019,7 @@ mod tests {
             created_at: 1,
             sent,
             error: error.map(String::from),
+            owner: crate::model::Owner::User,
         }
     }
 

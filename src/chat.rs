@@ -594,6 +594,7 @@ impl State {
         }
         self.sound(crate::sounds::Sound::Sent);
         self.reset_pr_wakes(&session);
+        self.master_prompted(&session, crate::master::wake::Prompter::User);
         self.live(LiveCommand::Send { session, text, prompt: Box::new(prompt), from_revert, briefing });
         tx.instant();
     }

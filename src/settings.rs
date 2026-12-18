@@ -94,6 +94,11 @@ pub struct Settings {
     pub agenda_open: bool,
     /// The widget lists the sessions under its Sessions header. Open until folded.
     pub sessions_open: bool,
+    /// The widget's Master section lists Master's sessions. Open until folded.
+    pub master_open: bool,
+    /// The model the Master session is created on (`master/`). None: the Start agent dialog's
+    /// last (`agent_model`).
+    pub master_model: Option<ModelChoice>,
     /// The side pane's width (a ticket's detail and its chat) as last dragged. None until
     /// resized. (`inspector_width` and `chat_width`, from when the chat had a pane of its own,
     /// are left to go: the pane is wider now.)
@@ -244,6 +249,8 @@ impl Default for Settings {
             zoom: 1.0,
             agenda_open: false,
             sessions_open: true,
+            master_open: true,
+            master_model: None,
             pane_width: None,
             review_width: None,
             review_split: true,

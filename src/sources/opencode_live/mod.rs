@@ -174,6 +174,9 @@ pub enum LiveCommand {
     /// A queue edit, reorder or restore (`opencode-feature-inbox`'s `QueueJob`), run on a thread
     /// of its own; its progress and outcome come back as `LiveEvent::Queue`.
     Queue(QueueJob),
+    /// Wake Master with a note about one of its sessions (`master::wake`), on a thread of its
+    /// own: the session's final reply is read first when the note carries it.
+    WakeMaster(Box<crate::master::wake::Wake>),
 }
 
 /// A queue job from the UI (`QueueHost::spawn_queue_job`).
@@ -265,6 +268,11 @@ pub enum LiveEvent {
     InboxListed { session: String, since: u64, rows: Option<Vec<Value>> },
     /// A `LiveCommand::Queue`'s progress or outcome.
     Queue(QueueReply),
+    /// What a Master tool did that the worker would otherwise report (`master_tool::Effect::Sync`):
+    /// the recorded sessions after a start, a ticket moved.
+    Sync(Box<crate::sync::Event>),
+    /// Master sent a session's latest prompt (`start_session`, `send_prompt`).
+    MasterPrompted(String),
 }
 
 enum Msg {
@@ -810,6 +818,12 @@ impl Runner {
                 });
             }
             LiveCommand::Queue(job) => self.queue_job(job.0),
+            LiveCommand::WakeMaster(wake) => {
+                let Some(server) = self.server.clone() else {
+                    return crate::log::error(format_args!("waking Master about {}: OpenCode isn't connected", wake.session));
+                };
+                let _ = std::thread::Builder::new().name("junction-master-wake".into()).spawn(move || wake_master(&server, &wake));
+            }
             LiveCommand::ReadContext { session, key } => {
                 let Some(server) = self.server.clone() else { return };
                 let tx = self.stream_tx.clone();
@@ -950,7 +964,8 @@ impl Runner {
                 | LiveCommand::Background(_)
                 | LiveCommand::ReadContext { .. }
                 | LiveCommand::ReadInbox { .. }
-                | LiveCommand::Queue(_) => {}
+                | LiveCommand::Queue(_)
+                | LiveCommand::WakeMaster(_) => {}
             };
         };
         let (session, result) = match cmd {
@@ -1019,11 +1034,32 @@ impl Runner {
             | LiveCommand::Background(_)
             | LiveCommand::ReadContext { .. }
             | LiveCommand::ReadInbox { .. }
-            | LiveCommand::Queue(_) => return,
+            | LiveCommand::Queue(_)
+            | LiveCommand::WakeMaster(_) => return,
         };
         if let Err(e) = result {
             (self.emit)(LiveEvent::Failed { session, error: e.to_string() });
         }
+    }
+}
+
+/// Posts `wake` to Master, with its session's final reply and error when it carries them.
+/// Blocking.
+fn wake_master(server: &Server, wake: &crate::master::wake::Wake) {
+    let (mut reply, mut error) = (None, None);
+    if wake.needs_reply() {
+        match server.read(&format!("/api/session/{}/message?limit=20&order=desc", wake.session)) {
+            Ok(v) => {
+                let messages = parse_messages(&v);
+                reply = super::master_tool::last_reply(&messages);
+                error = messages.iter().rev().find_map(|m| if let Message::Assistant(a) = m { Some(a.error().map(str::to_owned)) } else { None }).flatten();
+            }
+            Err(e) => crate::log::error(format_args!("reading {}'s reply for Master: {e}", wake.session)),
+        }
+    }
+    let body = wake.body(&opencode_kit::client::message_id(), reply.as_deref(), error.as_deref());
+    if let Err(e) = server.write("POST", &format!("/api/session/{}/synthetic", wake.master), Some(body)) {
+        crate::log::error(format_args!("waking Master about {}: {e}", wake.session));
     }
 }
 
@@ -1523,7 +1559,7 @@ mod tests {
 
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live run".into();
-        let req = StartRequest { ticket: Some(ticket), checkout: Some(Checkout::at(repo.to_str().unwrap())), worktree: true, instructions: String::new(), model: Some(model), files: Vec::new(), paths: Vec::new() };
+        let req = StartRequest { ticket: Some(ticket), checkout: Some(Checkout::at(repo.to_str().unwrap())), worktree: true, instructions: String::new(), model: Some(model), files: Vec::new(), paths: Vec::new(), owner: crate::model::Owner::User };
         let created = opencode::create(&req, 0).expect("Start agent makes the worktree and session");
         let id = created.session.id.clone();
         let dir = created.session.directory.clone();
@@ -1625,7 +1661,7 @@ mod tests {
                     Ok(LiveEvent::Notice { ty, session, .. }) => println!("  notice {ty} for {session}"),
                     Ok(LiveEvent::Settled(_) | LiveEvent::Reverted { .. } | LiveEvent::Written { .. } | LiveEvent::CommitSuggested(_) | LiveEvent::PrSuggested(_) | LiveEvent::Retracted { .. } | LiveEvent::BuildRequested { .. }) | Err(_) => {}
                     Ok(LiveEvent::Family(_) | LiveEvent::BackgroundEvent { .. } | LiveEvent::Background(_) | LiveEvent::SyntheticSent { .. } | LiveEvent::FilesEvent { .. } | LiveEvent::PtyEvent { .. }) => {}
-                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_)) => {}
+                    Ok(LiveEvent::Context { .. } | LiveEvent::Reacted { .. } | LiveEvent::MoreAbove(_) | LiveEvent::Inbox { .. } | LiveEvent::InboxListed { .. } | LiveEvent::Queue(_) | LiveEvent::Sync(_) | LiveEvent::MasterPrompted(_)) => {}
                 }
             }
         };

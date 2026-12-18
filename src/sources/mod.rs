@@ -8,6 +8,7 @@ pub mod github;
 pub mod google;
 pub mod jira;
 pub mod jira_moves;
+pub mod master_tool;
 pub mod oauth;
 pub mod opencode;
 pub mod opencode_install;

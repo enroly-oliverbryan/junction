@@ -92,7 +92,7 @@ pub fn gather(reads: &Reads, root: &str) -> Result<Context, String> {
 }
 
 /// Ticket `key` from Jira, else the board's copy, else why neither. Blocking (Jira).
-fn read_ticket(reads: &Reads, store: &Store, key: &str) -> TicketRead {
+pub(crate) fn read_ticket(reads: &Reads, store: &Store, key: &str) -> TicketRead {
     let board = || store.tickets().unwrap_or_default().into_iter().find(|t| t.key == key);
     let reader = reads.jira.lock().ok().and_then(|r| r.clone());
     let read = match reader {

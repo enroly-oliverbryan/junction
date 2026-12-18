@@ -88,6 +88,8 @@ pub struct StartRequest {
     /// Files attached in the dialog: inline (images, PDFs) and by path.
     pub files: Vec<opencode_kit::model::Attachment>,
     pub paths: Vec<opencode_kit::client::PathAttachment>,
+    /// Whose the session is: the user's from the dialog, `ByMaster` from Master's `start_session`.
+    pub owner: crate::model::Owner,
 }
 
 /// A model the service offers.
@@ -408,6 +410,7 @@ pub fn create(req: &StartRequest, now: i64) -> Result<Created, String> {
         created_at: now,
         sent: false,
         error: None,
+        owner: req.owner,
     };
     let text = match &req.ticket {
         Some(t) => {
@@ -462,6 +465,7 @@ pub fn existing(req: &ConnectRequest, now: i64) -> Result<AgentSession, String> 
         created_at: now,
         sent: true,
         error: None,
+        owner: crate::model::Owner::User,
     })
 }
 
@@ -787,7 +791,7 @@ mod tests {
     fn live_create_session() {
         let mut ticket = crate::model::ticket("ENROLY-1", "To Do", "To Do");
         ticket.summary = "Junction live test".into();
-        let req = StartRequest { ticket: Some(ticket), checkout: Some(Checkout::at(env!("CARGO_MANIFEST_DIR"))), worktree: false, instructions: String::new(), model: None, files: Vec::new(), paths: Vec::new() };
+        let req = StartRequest { ticket: Some(ticket), checkout: Some(Checkout::at(env!("CARGO_MANIFEST_DIR"))), worktree: false, instructions: String::new(), model: None, files: Vec::new(), paths: Vec::new(), owner: crate::model::Owner::User };
         let created = create(&req, 0).unwrap();
         let id = &created.session.id;
         let info = created.server.get(&format!("/api/session/{id}"));

@@ -243,6 +243,9 @@ const MIGRATIONS: &[&str] = &[
          session_id TEXT PRIMARY KEY,
          port INTEGER NOT NULL
      );",
+    // Whose a session is (`model::Owner`): '' the user's own, 'master' the Master session,
+    // 'by-master' one Master started or was handed, 'automation' an automation's run.
+    "ALTER TABLE agent_sessions ADD COLUMN owner TEXT NOT NULL DEFAULT '';",
 ];
 
 impl Store {
@@ -338,7 +341,7 @@ impl Store {
     /// Every agent session, newest first.
     pub fn agent_sessions(&self) -> rusqlite::Result<Vec<AgentSession>> {
         let mut stmt = self.conn.prepare(
-            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error
+            "SELECT session_id, ticket_key, service, checkout, directory, worktree, title, created_at, sent_at IS NOT NULL, error, owner
              FROM agent_sessions ORDER BY created_at DESC, session_id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -353,6 +356,7 @@ impl Store {
                 created_at: r.get(7)?,
                 sent: r.get(8)?,
                 error: r.get(9)?,
+                owner: crate::model::Owner::parse(&r.get::<_, String>(10)?),
             })
         })?;
         rows.collect()
@@ -362,9 +366,9 @@ impl Store {
     pub fn add_agent_session(&self, s: &AgentSession, prompt: &FirstPrompt) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at],
+            "INSERT INTO agent_sessions (session_id, ticket_key, service, checkout, directory, worktree, title, prompt, message_id, created_at, owner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![s.id, s.ticket_key, s.service, s.checkout, s.directory, s.worktree, s.title, prompt.text, prompt.message_id, s.created_at, s.owner.as_str()],
         )?;
         let mut insert = tx.prepare("INSERT INTO first_prompt_files (session_id, position, name, mime, path, bytes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
         let mut position = 0;
@@ -795,6 +799,7 @@ mod tests {
             created_at: 10,
             sent: false,
             error: None,
+            owner: crate::model::Owner::ByMaster,
         };
         let prompt = FirstPrompt {
             text: "plan ENROLY-1".into(),

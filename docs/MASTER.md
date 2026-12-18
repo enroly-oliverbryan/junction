@@ -118,7 +118,7 @@ Events need no table: each sync round compares with the last in memory, and the 
 
 Each phase ships on its own and is usable without the next.
 
-1. **Master session.** The icon over the Sessions list, Master's folder and notes file, `owner`, the session tools (`list_sessions`, `start_session`, `send_prompt`, `read_session`, `stop_session`, `answer_question`), wake notes, the Master section, Master's model setting.
+1. **Master session** (built). The icon over the Sessions list, Master's folder and notes file, `owner`, the session tools (`list_sessions`, `start_session`, `send_prompt`, `read_session`, `stop_session`, `answer_question`), wake notes, the Master section, Master's model setting.
 2. **Attention and ownership.** `notify_user` and quiet Master run endings with the unread dot, `list_watches` and `set_watch`, Take over and Hand to Master.
 3. **Scheduled automations.** `automations` and `automation_runs`, the scheduler (intervals and times of day, overdue, skip on overlap), runs and their section, allow-list answering, approval, Settings › Automations, cleanup, pausing on failures, Master's automation tools.
 4. **Event automations.** The event list from sync rounds' comparisons, filters, templates, one run per event with the per-automation cap. Jira's "new comment" needs more from the round: its search (`jira::Jira::tickets`) reads no comments, so it would add the `comment` field's total to the search and read a ticket's newest comments (`Reader::issue`) when the total grows.

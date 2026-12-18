@@ -16,6 +16,7 @@ mod fonts;
 mod fullscreen;
 mod history;
 mod log;
+mod master;
 mod login;
 mod model;
 mod notifications;
@@ -94,6 +95,8 @@ pub struct State {
     pub opencode: Option<sources::opencode::Status>,
     /// OpenCode sessions started from tickets, and the Start agent dialog.
     pub agents: agent::Agents,
+    /// Master: creating its session, and who prompted its sessions (`master/`).
+    pub master: master::Master,
     /// The Claude Code and Codex plan limits, and the toolbar's popover of them.
     pub usage: usage::Usage,
     /// Junction's own updates: master's, and builds agents asked for.
@@ -255,6 +258,7 @@ impl State {
             Event::OpenCode(status) => {
                 self.opencode = Some(status);
                 self.refresh_menus_server();
+                self.master_probed();
             }
             Event::OpenCodeCli(cli) => self.form.opencode_cli = Some(cli),
             Event::OpenCodeInstalled(result) => self.opencode_installed(result),
@@ -272,6 +276,7 @@ impl State {
             },
             Event::DeleteFailed { title, error } => self.toast_fail(format!("Couldn't delete {title}"), error),
             Event::AgentFailed { ticket_key, what, error } => self.agent_failed(ticket_key, what, error),
+            Event::MasterFailed(error) => self.master_failed(error),
             Event::Models(models) => self.got_models(*models),
             Event::ServiceSessions(list) => self.agents.service_sessions = Some(list),
             Event::Editors(found) => self.form.editors = Some(found),
@@ -384,6 +389,7 @@ fn init() -> State {
         calendar: SourceStatus::default(),
         opencode: None,
         agents: agent::Agents::default(),
+        master: master::Master::default(),
         usage: usage::Usage::default(),
         updates: update::Updates::default(),
         chime: chime::Chime::default(),
@@ -548,6 +554,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.is_command('n') && !s.settings_open && s.agents.dialog.is_none() && s.settings.opencode {
         s.open_new_session();
+        return true;
+    }
+    if rune::Keybind::new(master::SHORTCUT).matches(ev) && !s.settings_open && s.agents.dialog.is_none() && s.settings.opencode {
+        s.open_master();
         return true;
     }
     // The board's keys: arrows walk the cards, Escape closes the detail. A text field has

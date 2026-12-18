@@ -385,6 +385,7 @@ mod tests {
             created_at: 0,
             sent: true,
             error: None,
+            owner: crate::model::Owner::User,
         };
         s.agents.sessions = vec![session];
         s.agents.live.focused = Some("ses_menus".into());

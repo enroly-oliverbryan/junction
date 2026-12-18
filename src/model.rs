@@ -53,9 +53,18 @@ pub struct Session {
     pub run_secs: Option<i64>,
     /// The local ports its terminals serve, while they answer (`terminal.rs`).
     pub ports: Vec<u16>,
+    /// Master started it (or was handed it): it shows in the widget's Master section, with a
+    /// Master mark wherever else it shows.
+    pub by_master: bool,
 }
 
 impl Session {
+    /// Whether it waits on me: Master hears when one of its sessions finishes, fails or asks a
+    /// question, so only a permission it waits on is mine.
+    pub fn needs_me(&self) -> bool {
+        if self.by_master { self.state == SessionState::WaitingApproval } else { self.state.needs_me() }
+    }
+
     /// Its state as shown: "Running for 12s", "Running for 11m" while a run goes (`run_time`).
     pub fn state_label(&self) -> String {
         state_label(self.state, self.run_secs)
@@ -134,18 +143,67 @@ pub struct AgentSession {
     pub sent: bool,
     /// Why the first prompt didn't send (it can be sent again).
     pub error: Option<String>,
+    /// Whose it is: the user's own, Master itself, or one Master started (`docs/MASTER.md`).
+    pub owner: Owner,
+}
+
+/// Who a recorded session belongs to (the store's `owner` column).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Owner {
+    /// The user's own: started, connected or forked by them.
+    #[default]
+    User,
+    /// The Master session itself (`master/`). One at a time.
+    Master,
+    /// One Master started (or was handed): Master hears when its runs end.
+    ByMaster,
+    /// An automation's run.
+    Automation,
+}
+
+impl Owner {
+    /// As the store's `owner` column has it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Owner::User => "",
+            Owner::Master => "master",
+            Owner::ByMaster => "by-master",
+            Owner::Automation => "automation",
+        }
+    }
+
+    /// The store's `owner` column; anything unknown is the user's.
+    pub fn parse(s: &str) -> Owner {
+        match s {
+            "master" => Owner::Master,
+            "by-master" => Owner::ByMaster,
+            "automation" => Owner::Automation,
+            _ => Owner::User,
+        }
+    }
 }
 
 impl AgentSession {
+    /// The Master session itself: none of the board's, the widget's rows' or Connect existing's
+    /// business.
+    pub fn is_master(&self) -> bool {
+        self.owner == Owner::Master
+    }
+
+    /// One Master started or was handed.
+    pub fn by_master(&self) -> bool {
+        self.owner == Owner::ByMaster
+    }
+
     /// The ticket it works on; None for a standalone session.
     pub fn ticket(&self) -> Option<&str> {
         Some(self.ticket_key.as_str()).filter(|k| !k.is_empty())
     }
 
     /// Whether it was started without a checkout, in a folder of its own with no repository
-    /// (`session_folders`): nothing to push or commit.
+    /// (`session_folders`, or Master's): nothing to push or commit.
     pub fn no_checkout(&self) -> bool {
-        crate::sources::session_folders::owns(&self.directory)
+        self.is_master() || crate::sources::session_folders::owns(&self.directory)
     }
 
     /// The worktree's folder name, when it works in one rather than in the checkout.
@@ -253,18 +311,30 @@ pub fn on_board<'a>(columns: &[(Column, Vec<Card<'a>>)]) -> HashSet<&'a str> {
     columns.iter().flat_map(|(_, cards)| cards.iter().map(|c| c.ticket.key.as_str())).collect()
 }
 
-/// The widget's sessions: the standalone ones, after any ticket's session left with nowhere else
-/// to show, each latest activity first. A ticket's session shows on its card, so it's here only
-/// while its ticket has none (`on_board`: it went done before today, or isn't mine any more, or is
-/// someone else's) and it's running or waiting on me.
-pub fn widget_sessions<'a>(sessions: &'a [Session], on_board: &HashSet<&str>) -> (Vec<&'a Session>, Vec<&'a Session>) {
+/// The widget's sessions, each list latest activity first.
+#[derive(Debug, Default)]
+pub struct WidgetSessions<'a> {
+    /// Ticket sessions left with nowhere else to show. A ticket's session shows on its card, so
+    /// it's here only while its ticket has none (`on_board`: it went done before today, or isn't
+    /// mine any more, or is someone else's) and it's running or waiting on me.
+    pub linked: Vec<&'a Session>,
+    /// Sessions on no ticket.
+    pub standalone: Vec<&'a Session>,
+    /// Master's, all of them, on a ticket or not: the Master section.
+    pub master: Vec<&'a Session>,
+}
+
+/// The widget's sessions: the user's own (`linked` and `standalone`) and Master's.
+pub fn widget_sessions<'a>(sessions: &'a [Session], on_board: &HashSet<&str>) -> WidgetSessions<'a> {
     let shown = |s: &Session| match s.ticket_key.as_deref() {
-        Some(k) => !on_board.contains(k) && (s.state.needs_me() || s.state == SessionState::Running),
+        Some(k) => !on_board.contains(k) && (s.needs_me() || s.state == SessionState::Running),
         None => true,
     };
-    let mut v: Vec<&Session> = sessions.iter().filter(|s| shown(s)).collect();
-    v.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
-    v.into_iter().partition(|s| s.ticket_key.is_some())
+    let mut all: Vec<&Session> = sessions.iter().collect();
+    all.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    let (master, own): (Vec<&Session>, Vec<&Session>) = all.into_iter().partition(|s| s.by_master);
+    let (linked, standalone) = own.into_iter().filter(|s| shown(s)).partition(|s| s.ticket_key.is_some());
+    WidgetSessions { linked, standalone, master }
 }
 
 /// A calendar event today.
@@ -493,7 +563,7 @@ impl<'a> Card<'a> {
     /// Active sessions: ones that need me first, then running. Idle ones only show in the detail.
     pub fn sessions_shown(&self) -> Vec<&'a Session> {
         let mut sessions: Vec<&Session> = self.sessions.iter().copied().filter(|s| s.state != SessionState::Idle).collect();
-        sessions.sort_by_key(|s| !s.state.needs_me());
+        sessions.sort_by_key(|s| !s.needs_me());
         sessions
     }
 
@@ -535,7 +605,7 @@ pub fn board<'a>(
         let prs = prs_of.get(t.key.as_str()).cloned().unwrap_or_default();
         let sessions = sessions_of.get(t.key.as_str()).cloned().unwrap_or_default();
         let mut needs: Vec<Need> = prs.iter().flat_map(|pr| needs_me(pr).into_iter().map(move |r| Need::Pr(pr, r))).collect();
-        needs.extend(sessions.iter().filter(|s| s.state.needs_me()).map(|s| Need::Session(s)));
+        needs.extend(sessions.iter().filter(|s| s.needs_me()).map(|s| Need::Session(s)));
         needs.sort_by(|a, b| b.updated().cmp(a.updated()));
         Card { ticket: t, prs, sessions, needs }
     };
@@ -897,6 +967,7 @@ mod tests {
             last_activity: "2026-11-27T10:00:00Z".into(),
             run_secs: None,
             ports: Vec::new(),
+            by_master: false,
         }
     }
 
@@ -923,9 +994,29 @@ mod tests {
 
     fn widget_ids(sessions: &[Session], tickets: &[Ticket]) -> (Vec<String>, Vec<String>) {
         let b = board(tickets, &[], sessions, &StatusColumns::new());
-        let (linked, standalone) = widget_sessions(sessions, &on_board(&b));
+        let w = widget_sessions(sessions, &on_board(&b));
         let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        (ids(&linked), ids(&standalone))
+        (ids(&w.linked), ids(&w.standalone))
+    }
+
+    #[test]
+    fn masters_sessions_have_their_own_section_and_need_me_only_for_a_permission() {
+        let master = |id: &str, state, key| Session { by_master: true, ..session(id, state, key) };
+        let sessions = [
+            master("m-done", SessionState::Finished, Some("ENROLY-1")),
+            master("m-asks", SessionState::WaitingInput, None),
+            master("m-perm", SessionState::WaitingApproval, Some("ENROLY-2")),
+            session("mine", SessionState::Idle, None),
+        ];
+        let tickets = [ticket("ENROLY-1", "In Progress", "In Progress"), ticket("ENROLY-2", "In Progress", "In Progress")];
+        let b = board(&tickets, &[], &sessions, &StatusColumns::new());
+        let w = widget_sessions(&sessions, &on_board(&b));
+        let ids = |v: &[&Session]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&w.master), ["m-done", "m-asks", "m-perm"], "all of them, on a ticket or not");
+        assert_eq!(ids(&w.standalone), ["mine"]);
+        let keys = |col: Column| -> Vec<&str> { b.iter().find(|(c, _)| *c == col).unwrap().1.iter().map(|c| c.ticket.key.as_str()).collect() };
+        assert_eq!(keys(Column::NeedsMe), ["ENROLY-2"], "Master hears of a finished run; a permission is the user's");
+        assert_eq!(keys(Column::Doing), ["ENROLY-1"], "still on its card");
     }
 
     #[test]
